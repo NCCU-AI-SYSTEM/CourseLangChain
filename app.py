@@ -165,6 +165,7 @@ async def _stream_answer(question: str, session_id: str | None):
             if item is _STREAM_DONE:
                 break
             if isinstance(item, Exception):
+                # astream 本身不 raise(L2),走到這裡代表 harness 之外出錯,例如建構 agent 失敗。
                 # traceback 進 log(與 GlitchTip),前端只拿到類別名稱與 request id
                 logger.error("agent stream failed", exc_info=item, extra=question_fields(question))
                 yield _error_event(item)
