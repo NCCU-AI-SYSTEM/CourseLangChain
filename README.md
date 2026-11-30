@@ -63,6 +63,24 @@ score(course) = 1/(60 + BM25名次) + 1/(60 + 向量名次)
 資料庫用 `paradedb/paradedb` 官方 image,`pg_search` 與 `pgvector` 都已內建預編,
 不需要自己編任何擴充。
 
+### `SEARCH_BACKEND=v4`(course_search)
+
+上面是預設的舊路徑(`SEARCH_BACKEND=legacy`)。`v4` 改用 `course_search/`,程式來自
+scheduling_test v5.0(`2dd2834`)的查詢端,資料是成品裡的 `v4` schema(CourseDataPrep `prep.v4`
+建的)。改回 `legacy` 並重啟就回退。
+
+- `retrieve_tool(query, top_k)` 吃學生的原句。規劃器(`V4_PLANNER_MODEL`,預設 `gemma4:e4b`,走
+  OpenAI 相容端點)只填主題、指名課程與老師、系所、偏好、意圖;星期、時段、語言、學分、課別、
+  通識類別由規則(`course_search/slots.py`)抽。Brain Agent 不再有 `text_to_sql_tool`。
+- 只用 e5 向量(`v4_embed_model`),不跑字元 BM25;前 20 名在 GPU 上用 Qwen3-Reranker-0.6B 重排。
+- 有上傳成績單時,從 session profile 組出學生身分,過濾修不了的班別並標註限本系、必修灌檔等。
+- GPU 優先:`V4_DEVICE=auto` 在有 CUDA 且可用 VRAM >= 4 GB 時用 cuda(e5 用 fp16、開重排),
+  否則 cpu(fp32、不重排);`V4_DEVICE` / `V4_RERANK` 可強制。選擇與原因寫進 log,也在
+  `GET /api/health` 回傳。
+- 啟動時載入一次;成品的文件文字雜湊或向量模型跟這份程式對不上就拒絕啟動。
+- 回傳格式與舊路徑相同(`parse_formatted_docs` 與前端不用改)。第一行是規劃器的解讀,每門課下一行
+  縮排的是註記(注意事項、符合與未符合的條件、偏好依據),解析時會略過。
+
 ## 資料從哪裡來
 
 `course-data-prep` 負責準備資料,而且**自己帶一個 PostgreSQL**(port 5433,與這裡的 5432
@@ -119,6 +137,12 @@ uv run python -m tests.test_schedule_tool
 uv run python -m tests.test_regression_fixes
 uv run python -m tests.test_harness_integration
 uv run python -m tests.test_user_profile
+```
+
+`course_search/`(SEARCH_BACKEND=v4)的測試是 `tests/test_cs_*.py`,同樣逐支跑,不需要資料庫或 GPU:
+
+```sh
+for t in tests/test_cs_*.py; do uv run python -m tests.$(basename $t .py); done
 ```
 
 ## 前端
