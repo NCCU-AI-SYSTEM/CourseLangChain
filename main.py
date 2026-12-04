@@ -205,12 +205,21 @@ class CourseLangGraph:
             "recursion_limit": self.executor.recursion_limit,
         }
         seen_ids: set[str] = set()
+        running_tools: set[str] = set()  # run_id of tools that have started but not ended
         async for event in self.brain_agent.astream_events(
             {"messages": [{"role": "user", "content": text}]},
             config=config,
             version="v2",
         ):
             kind = event.get("event")
+            if kind == "on_tool_start":
+                running_tools.add(event.get("run_id"))
+            elif kind == "on_tool_end":
+                running_tools.discard(event.get("run_id"))
+            if kind == "on_chat_model_end" and running_tools.intersection(event.get("parent_ids") or ()):
+                # 工具內部自己呼叫的 LLM(例如 text_to_sql 把時間限制轉成 JSON)也會觸發
+                # on_chat_model_end,而且沒有 tool_calls —— 不攔的話那串 JSON 會被當成答案送出
+                continue
             if kind == "on_chat_model_end":
                 # 只送「最終答案」那一則。ReAct 迴圈裡每一次 LLM 呼叫都會產生文字,
                 # 但帶 tool_calls 的那些是過程,不該進畫面 —— 小模型常把工具呼叫
