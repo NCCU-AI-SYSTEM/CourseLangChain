@@ -6,9 +6,13 @@ standalone 風格(自帶 check + 報表)。**測試資料全為去識別化假�
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import tempfile
+from pathlib import Path
+
+import yaml
 
 from tools.transcript_parser import parse_transcript
 
@@ -307,6 +311,22 @@ def test_tool_missing_file() -> None:
     check("可選" in out or "未提供" in out, "提示為可選功能")
 
 
+def _contract_term() -> str:
+    """本學期:contract.yaml 的 course_year + course_semester,user_profile_tool 也是照這個判斷。"""
+    c = yaml.safe_load((Path(__file__).resolve().parents[1] / "contract.yaml").read_text(encoding="utf-8"))
+    return f"{c['course_year']}{c['course_semester']}"
+
+
+def _in_progress_as(export: list, term: str) -> list:
+    """FAKE 的本學期在修課(1142)搬到 term,其他學期不動。"""
+    out = copy.deepcopy(export)
+    for year in out[0]["課業學習"]["gradeRecordList"]:
+        for r in year["GradeRecords"]:
+            if r["academicYearSemester"] == "1142":
+                r["academicYearSemester"] = term
+    return out
+
+
 def test_tool_happy_and_privacy() -> None:
     print("[user_profile_tool 正常讀檔 + 隱私]")
     from tools.user_profile import user_profile_tool
@@ -314,7 +334,7 @@ def test_tool_happy_and_privacy() -> None:
     fd, path = tempfile.mkstemp(suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(FAKE, f, ensure_ascii=False)
+            json.dump(_in_progress_as(FAKE, _contract_term()), f, ensure_ascii=False)
         out = user_profile_tool.invoke({"record_path": path})
     finally:
         os.remove(path)
