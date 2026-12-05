@@ -13,6 +13,7 @@ from tools.schedule_tool import schedule_tool
 from tools.text_to_sql import text_to_sql_tool
 from tools.user_profile import user_profile_tool
 
+from paths import SEARCH_BACKEND
 from utils.llm import get_chat_llm
 
 
@@ -122,6 +123,50 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 - 只能根據工具回傳的內容生成課程資訊,禁止捏造課名/時間/老師/syllabus 等任何欄位。
 - 若工具回傳「找不到」之類訊息 → 直接回覆「抱歉,沒有找到符合條件的課程」。
 """
+
+# SEARCH_BACKEND=v4:retrieve_tool 直接吃學生的原句,條件由規劃器與規則解析(course_search/),
+# 所以沒有 text_to_sql_tool、沒有兩段式流程、也沒有「時間過濾條件無效」的重試。由舊 prompt 逐段替換而來,
+# 舊 prompt 改了這幾段的字,import 時就會失敗,不會靜靜地留下提到不存在工具的說明。
+_V4_REPLACEMENTS = [
+    ("""1. text_to_sql_tool(user_input: str) -> str
+   將時間限制轉成 SQL WHERE 子句。回傳值要當作下一步 retrieve_tool 的 sql_filter。
+2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
+   檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
+   查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
+3. course_detail_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
+   檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。查課與排課都用這個;排課時 top_k 建議 20。
+   query 傳學生的需求原句:時段、星期、學分、授課語言、通識類別、評量方式、系所、老師、課名與否定都留在句子裡,
+   由工具解析,不要自己拆成關鍵字。query 要能單獨看懂:接續上文的追問要補成完整一句
+   (前一句問機器學習、這句說「那星期四的呢」→ 傳「星期四的機器學習」)。
+   回傳的第一行是「規劃器解讀」(主題、指名、偏好、意圖、放寬、指名查不到);有放寬或指名查不到時,回答時先講。
+   某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)要一併告訴學生;
+   符合／未符合的條件與偏好依據是推薦理由,可以用來說明為什麼推薦這門。
+2. course_detail_tool"""),
+    ("\n4. schedule_tool(", "\n3. schedule_tool("),
+    ("\n5. my_schedule_tool(", "\n4. my_schedule_tool("),
+    ("\n6. preference_order_tool(", "\n5. preference_order_tool("),
+    ("\n7. user_profile_tool(", "\n6. user_profile_tool("),
+    ("""- 若有時間限制 → 先 text_to_sql_tool,再 retrieve_tool(keyword, sql_filter=...)
+- 若 retrieve_tool 回傳「ERROR: 時間過濾條件無效」→ 重新執行 text_to_sql_tool 一次,再用修正後的 sql_filter 重試 retrieve_tool
+- 若無時間限制 → 直接 retrieve_tool(keyword)
+""", """- 呼叫 retrieve_tool(query),query 是學生這句的完整需求(時間等條件一起留著)。
+"""),
+    ("1. retrieve_tool(keyword, top_k=20) 取得候選課程清單", "1. retrieve_tool(query, top_k=20) 取得候選課程清單"),
+    ("- 查詢類(意圖 B/C)同一輪每個工具最多呼叫一次;但 retrieve_tool 回傳「ERROR: 時間過濾條件無效」時,允許重新執行 text_to_sql_tool 一次後再呼叫 retrieve_tool。排課",
+     "- 查詢類(意圖 B/C)同一輪每個工具最多呼叫一次。排課"),
+]
+
+
+def _v4_prompt(prompt: str) -> str:
+    for old, new in _V4_REPLACEMENTS:
+        if prompt.count(old) != 1:
+            raise RuntimeError(f"brain_agent v4 prompt: legacy text not found once: {old[:40]!r}")
+        prompt = prompt.replace(old, new)
+    return prompt
+
+
+SYSTEM_PROMPT_V4 = _v4_prompt(SYSTEM_PROMPT)
+
 
 # 外部 MCP 工具(校內網站檢索)的說明與意圖 E。**只在工具真的載入時才接到 SYSTEM_PROMPT 後面**
 # —— prompt 提到不存在的工具,模型會照樣去「呼叫」它,或乾脆捏造它的回傳。
@@ -254,7 +299,7 @@ def build_brain_agent():
     修課狀況,落地存檔會牴觸「僅本次使用、不儲存」的隱私承諾。程序重啟即清空。
     """
     local_tools = [
-        text_to_sql_tool,
+        *([] if SEARCH_BACKEND == "v4" else [text_to_sql_tool]),
         retrieve_tool,
         course_detail_tool,
         schedule_tool,
@@ -273,7 +318,8 @@ def build_brain_agent():
         model=_get_chat_llm(),
         tools=[*local_tools, *web_tools, *moodle],
         prompt=SystemMessage(
-            content=SYSTEM_PROMPT + _campus_web_prompt(web_tools) + _moodle_prompt(moodle)
+            content=(SYSTEM_PROMPT_V4 if SEARCH_BACKEND == "v4" else SYSTEM_PROMPT)
+            + _campus_web_prompt(web_tools) + _moodle_prompt(moodle)
         ),
         pre_model_hook=_trim_history,
         checkpointer=InMemorySaver(),
