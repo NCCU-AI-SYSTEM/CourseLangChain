@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from tools.mcp_tools import CAMPUS_WEB_STATUS, load_mcp_tools, tool_status
+from tools.mcp_tools import CAMPUS_WEB_ALLOWED_TOOLS, CAMPUS_WEB_STATUS, load_mcp_tools, tool_status
 
 _PASS = 0
 _FAIL = 0
@@ -77,6 +77,10 @@ def test_load_and_call(url: str) -> list:
     out = asyncio.run(tool.ainvoke({"query": "註冊組在哪裡"}))
     check(isinstance(out, str), f"非同步呼叫回 str(實際 {type(out).__name__})")
     check("來源: https://aca.nccu.edu.tw" in str(out), "回傳含來源網址")
+    check(
+        str(out).startswith("<<外部資料:") and "校內網站" in str(out).splitlines()[0],
+        "網頁內容包進外部資料標記,標記寫明來源(spotlighting)",
+    )
 
     out = tool.invoke({"query": "休學要怎麼辦"})
     check(
@@ -94,7 +98,7 @@ def test_load_and_call(url: str) -> list:
     check("找不到" in out, "查無資料時回白話訊息")
 
     out = tool.invoke({"query": "   "})
-    check(out.startswith("ERROR:"), "server 端回的 ERROR 字串原樣轉交")
+    check(out.startswith("ERROR:"), "server 端回的 ERROR 字串原樣轉交(不包標記,維持工具合約)")
 
     out = tool.invoke({"query": "註冊組", "max_results": "not-a-number"})
     check(
@@ -111,6 +115,20 @@ def test_reserved_name(url: str) -> None:
     print("[與本地工具撞名]")
     tools = load_mcp_tools(url, reserved_names={"search_campus_web"})
     check(all(t.name != "search_campus_web" for t in tools), "撞名的外部工具被略過")
+
+
+def test_allowlist(url: str) -> None:
+    print("[工具白名單:預設拒絕]")
+    check(
+        load_mcp_tools(url, allowed=frozenset()) == [],
+        "白名單是空的 → 對方提供的工具一個都不收",
+    )
+    names = [t.name for t in load_mcp_tools(url, allowed=frozenset({"search_campus_web"}))]
+    check(names == ["search_campus_web"], f"白名單內的工具照常載入(實際:{names})")
+    check(
+        "search_campus_web" in CAMPUS_WEB_ALLOWED_TOOLS,
+        "校內網站的預設白名單包含 stub 提供的工具(否則上面幾組測試都會是空的)",
+    )
 
 
 def test_prompt(tools: list) -> None:
@@ -148,6 +166,7 @@ if __name__ == "__main__":
     try:
         tools = test_load_and_call(url)
         test_reserved_name(url)
+        test_allowlist(url)
         test_prompt(tools)
         test_server_dies_mid_session(url, proc)
     finally:

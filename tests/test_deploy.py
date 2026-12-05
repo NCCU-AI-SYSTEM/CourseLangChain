@@ -24,6 +24,7 @@ from ops import pg_swap as S
 
 _PASS = 0
 _FAIL = 0
+_SKIP = 0
 
 
 def check(cond: bool, msg: str) -> None:
@@ -154,6 +155,8 @@ def test_swap_contract_file() -> None:
 def _db_test() -> str | None:
     url = os.environ.get("DEPLOY_TEST_DATABASE_URL")
     if not url or not os.environ.get("DEPLOY_PSQL"):
+        global _SKIP
+        _SKIP += 1
         print("[整合測試] 略過:沒有 DEPLOY_TEST_DATABASE_URL / DEPLOY_PSQL")
         return None
     return url
@@ -297,5 +300,6 @@ if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             fn()
-    print(f"\n{_PASS} passed, {_FAIL} failed")
+    # 結果行的格式是 tests/__main__.py 認的那一種;印成別的樣子,整批測試會把這個檔當成失敗
+    print(f"\n結果:{_PASS} passed, {_FAIL} failed, {_SKIP} skipped")
     raise SystemExit(1 if _FAIL else 0)
