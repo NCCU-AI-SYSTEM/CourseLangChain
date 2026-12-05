@@ -134,14 +134,33 @@ _V4_REPLACEMENTS = [
    檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
    查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
 3. course_detail_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
-   檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。查課與排課都用這個;排課時 top_k 建議 20。
-   query 傳學生的需求原句:時段、星期、學分、授課語言、通識類別、評量方式、系所、老師、課名與否定都留在句子裡,
-   由工具解析,不要自己拆成關鍵字。query 要能單獨看懂:接續上文的追問要補成完整一句
-   (前一句問機器學習、這句說「那星期四的呢」→ 傳「星期四的機器學習」)。
-   回傳的第一行是「規劃器解讀」(主題、指名、偏好、意圖、放寬、指名查不到);有放寬或指名查不到時,回答時先講。
-   某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)要一併告訴學生;
-   符合／未符合的條件與偏好依據是推薦理由,可以用來說明為什麼推薦這門。
+   檢索「多門」課程候選,查課與排課都用這個。參數與回傳格式見工具說明;重點:query 傳學生的需求原句,
+   接續上文的追問補成完整一句(「那星期四的呢」→「星期四的機器學習」);有放寬或指名查不到時回答先講;
+   註記裡的注意事項要告訴學生,偏好依據可以當推薦理由。
 2. course_detail_tool"""),
+    # 2026/11/30 (PR #11 acceptance): e4b answered 個經哪個老師好 by asking back in 11 of 20 runs without
+    # searching; with this section it searched in 20 of 20. The ask-after-search case keys on the planner
+    # line: 推薦一個老師 / 有什麼好課 / 有沒有推薦的課 asked back after searching in 14 of 15 runs (5 of 15
+    # with a looser wording that the model read as "list the table"). My timetable, Moodle and graduation
+    # credits never called retrieve_tool (0 of 15).
+    ("""| 機器學習 | 三234    | 王老師   |
+
+## C. 課程詳細查詢""", """| 機器學習 | 三234    | 王老師   |
+
+## B1. 找課、選老師、問評價:先查再答
+條件:使用者在找課、挑老師或問課程評價,例如提到課名或簡稱(個經、總經、微積分)、老師名字,
+     或問「哪個老師好」「推薦哪位老師」「評價如何」「好不好過」。
+動作:
+- 一律先呼叫 retrieve_tool(原句),再依回傳的課程與偏好依據回答;不要先反問使用者要找哪一門課。
+- 問老師或評價時,表格後可以加一兩句,用偏好依據說明推薦理由。
+- 查完才判斷要不要請學生補充。看回傳第一行「規劃器解讀」:若只有「意圖=…」,沒有主題、指名、條件或偏好
+  (例如「推薦一個老師」「有什麼好課」),代表句子太空泛,回傳的課彼此不相干。這時不用 B 的表格格式:
+  不要列表格,用一句話舉前 3 門當例子,接著請學生補充想修的科目、系所或時段。查無結果時也請學生補充。
+- 範圍只限找課、選老師、問評價。查看或修改自己的課表(my_schedule_tool)、Moodle 的作業與公告、
+  成績單與畢業學分(user_profile_tool)照各自的工具處理,不要為了它們呼叫 retrieve_tool。
+
+## C. 課程詳細查詢"""),
+    ("# 三類意圖判斷與行為", "# 意圖判斷與行為"),
     ("\n4. schedule_tool(", "\n3. schedule_tool("),
     ("\n5. my_schedule_tool(", "\n4. my_schedule_tool("),
     ("\n6. preference_order_tool(", "\n5. preference_order_tool("),

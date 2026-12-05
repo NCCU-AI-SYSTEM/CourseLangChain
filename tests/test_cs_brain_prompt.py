@@ -48,5 +48,32 @@ def test_tool_lists_per_backend():
     assert "text_to_sql_tool" in legacy and "retrieve_tool" in legacy
 
 
+def test_v4_prompt_searches_before_asking():
+    """Course and teacher questions go to retrieve_tool first; the rule stays out of the legacy prompt and
+    names the conversations it must not trigger (own timetable, Moodle, transcript)."""
+    a = _agent("v4")
+    p = a["v4"]
+    rule = p[p.index("## B1."):p.index("## C.")]
+    for word in ("個經", "哪個老師好", "retrieve_tool", "不要先反問", "查無結果", "補充", "規劃器解讀", "不要列表格"):
+        assert word in rule, word
+    for word in ("my_schedule_tool", "Moodle", "user_profile_tool"):
+        assert word in rule, word
+    assert "## B1." not in a["legacy"]
+
+
+def test_v4_prompt_does_not_repeat_the_retrieve_tool_schema():
+    """The retrieve_tool docstring reaches the model as the tool schema; the v4 prompt only points at it."""
+    p = _agent("v4")["v4"]
+    assert "某門課下一行開頭空兩格" not in p and "參數與回傳格式見工具說明" in p
+
+
+def test_tool_docstrings_name_existing_tools():
+    """query_courses_tool was renamed to retrieve_tool long ago; the schemas still named it."""
+    from tools.course_detail import course_detail_tool
+    from tools.my_schedule import my_schedule_tool
+    for t in (course_detail_tool, my_schedule_tool):
+        assert "query_courses_tool" not in t.description, t.name
+
+
 if __name__ == "__main__":
     run(globals())

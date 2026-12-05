@@ -37,7 +37,7 @@ def test_check_release_refuses_another_model_or_text():
     with raises(ReleaseMismatch, match="v4_embed_model"):
         check_release(b, "e5-large-instruct", HF, TEXTS)
     b = _bundle(**{"embedding_hf_id:e5-large-instruct": HF, "embedding_text_hash:e5-large-instruct": "0" * 16})
-    with raises(ReleaseMismatch, match="search_text.py"):
+    with raises(ReleaseMismatch, match="not the one the vectors"):
         check_release(b, "e5-large-instruct", HF, TEXTS)
 
 

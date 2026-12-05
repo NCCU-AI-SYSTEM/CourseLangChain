@@ -60,20 +60,28 @@ _QUERY_ITEMS = [  # longest first; 上台報告 must win over 報告
     ("期中考", r"期中考|期中測驗|期中評量|期中(?![報作專])"),
     ("期末考", r"期末考|期末測驗|期末評量|期末(?![報作專])"),
     ("小考", r"小考|隨堂考|quiz"),
-    ("ALL_EXAMS", r"考試|考"),
+    # 考 means every exam only as 考試 / 考卷, or as a bare 考 right after the trigger (不考, 要考,
+    # 不想考期中; ^ is the window start, and the exam items above are already blanked out). Any
+    # other 考 is part of another word: 考察, 考核, 報考, 參考書, 考古題 (r211), 備考 (2026/12/04).
+    ("ALL_EXAMS", r"(?<!參)考[試卷]|^考(?![\u4e00-\u9fff])"),
     ("作業", r"作業|功課"),
     ("專題實作", r"專題|實作"),
 ]
 # groups: 1 negation, 2 exclusive (只), 3 positive. 不 alone counts only before an exam word
 # (不考試), not before 考慮 / 考量 (2026/11/30)
 _TRIGGER = re.compile(r"(不要|不用|不需要|不必|沒有|免|避開|不想|別|無|不(?=考(?![慮量究古])))"
-                      r"|(只有|只要|只交|只)|(要有|需要有|想要有|包含|有)")
+                      r"|(只有|只要|只交|只)|(要有|需要有|想要有|包含|有|需要(?=考)|要(?=考))")
 _STOP = re.compile(r"[，,。；;！!？?的課]|也|但")
 _NEG_AHEAD = re.compile(r"不|沒|免|別|無")   # 只交報告不考試: the 只 clause ends where the negation starts
 _QUANT = re.compile(r"太多|很多|多|少|一點")
 # what 只考試 rules out: graded written / oral / project work. 作業 is left alone because
 # almost every course has some, and students saying 只考試 rarely mean no homework.
 _GRADED_WORK = ("書面報告", "口頭報告", "專題實作")
+# 期末不用考試的 (r039), 期中不想考, 期中期末都不考: 期中 / 期末 right before a negative trigger,
+# at most one character apart, is outside the window but says which exam the bare 考試 / 考
+# means (2026/12/04). Only that word is narrowed: 期末不用交報告 is untouched.
+_TERM_BEFORE = re.compile(r"((?:期中|期末)(?:[和跟與及、]?(?:期中|期末))?)[^，,。；;！!？?\s]?$")
+_TERM_EXAM = {"期中": "期中考", "期末": "期末考"}
 
 
 def _window_items(window: str) -> list[str]:
@@ -111,6 +119,11 @@ def parse_query(query: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         if _QUANT.search(window):
             continue
         raw = _window_items(window)
+        if set(raw) & EXAM_ITEMS:   # 不想考期中: the 考 before 期中 is not every exam (2026/12/04)
+            raw = [it for it in raw if it != "ALL_EXAMS"]
+        if m.group(1) and "ALL_EXAMS" in raw and (term := _TERM_BEFORE.search(q, 0, m.start())):
+            named = [_TERM_EXAM[t] for t in re.findall("期中|期末", term.group(1))]
+            raw = [x for it in raw for x in (named if it == "ALL_EXAMS" else [it])]
         if m.group(2):
             if raw:
                 yes, no = _exclusive(raw)

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from course_search.llm import ChatResult, chat, parse_json_object
 from course_search.condition_result import ConditionResult
-from course_search.planner import ASPECTS, Plan, with_assessment
+from course_search.planner import ASPECTS, Plan, grounded_prefs, with_assessment
 from course_search.slots import clean_units, extract
 
 # examples written for this prompt, none taken from the R-set, T1 or T2. They also lengthen the fixed
@@ -49,7 +49,7 @@ OPEN_PROMPT = """你是政大選課助理的查詢規劃器。把學生的一句
 - need：想學的主題或內容，去掉時間、語言、學分、系所、課別、評價詞、老師名、課名；沒有就空字串。
 - named_course：明確提到的課名，沒有就 null。 named_teacher：明確提到的老師姓名，沒有就 null。
 - unit：學生要找某個系開的課時，填系所簡稱如 ["法律"]；學生在說自己是外院、外系、非本系、某系的人時不算，填 []。
-- prefs：偏好 {"aspect", "want": "low"|"high"}，aspect 限 workload（涼＝low）、grading（甜＝high）、difficulty、attendance（點名）、group_work（分組）、teaching、usefulness、popularity（熱門）、interaction（討論互動多＝high，純講授＝low）。
+- prefs：偏好 {"aspect", "want": "low"|"high"}，aspect 限 workload（涼＝low）、grading（甜＝high）、difficulty、attendance（點名）、group_work（分組）、teaching、usefulness、popularity（熱門）、interaction（只在學生明說討論、互動、純講授、老師一直講這類字時才填，互動多＝high，純講授＝low；授課語言等其他條件不要推成 interaction）。
 - intents：search、lookup、review、eligibility、enroll_chance、compare、out_of_scope，可多選。
 
 範例
@@ -83,8 +83,8 @@ def to_plan(d: dict | None, query: str, units: set[str], seconds: float) -> Plan
     unit = clean_units([str(u) for u in d.get("unit") or [] if str(u).strip()], query, units)
     if unit:
         must["unit"] = unit
-    prefs = [p for p in d.get("prefs") or [] if isinstance(p, dict) and p.get("aspect") in ASPECTS
-             and p.get("want") in ("low", "high")]
+    prefs = grounded_prefs([p for p in d.get("prefs") or [] if isinstance(p, dict) and p.get("aspect") in ASPECTS
+                            and p.get("want") in ("low", "high")], query)
     p = Plan(need=(d.get("need") or "").strip(), named_course=d.get("named_course") or None,
              named_teacher=d.get("named_teacher") or None,
              cond=ConditionResult(must=must, must_not=rules.must_not), prefs=prefs,

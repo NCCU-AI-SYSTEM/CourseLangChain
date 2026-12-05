@@ -43,7 +43,7 @@ def my_schedule_tool(
 
     參數:
     - action: "view" 查看 / "add" 加課 / "remove" 移除 / "clear" 清空
-    - course_id: action 為 add 或 remove 時必填,13 位課程代碼(照抄 query_courses_tool 的結果)
+    - course_id: action 為 add 或 remove 時必填,13 位課程代碼(照抄 retrieve_tool 的結果)
 
     加課時若與課表現有課程衝堂、或加入的是同一門課的另一個班(一張課表只能有一門),
     會**自動移除舊的那幾門**再加入新課,並在回覆中說明移除原因。

@@ -48,6 +48,7 @@ class StructBundle:
     embeddings: dict[str, np.ndarray] = field(default_factory=dict)   # model -> (n, d) aligned with catalog
     meta: dict[str, str] = field(default_factory=dict)
     units: "UnitTable | None" = None               # names <-> codes for identity resolution
+    doc_texts: dict[str, str] = field(default_factory=dict)  # v4.doc.doc: the text each vector was built from
 
 
 def _hour(hhmm: str, end: bool) -> int:
@@ -212,6 +213,11 @@ def load_struct_pg(dsn: str, include_cancelled: bool = False, embedding_models: 
         con.close()
         raise FileNotFoundError("no v4 schema in this database: run CourseDataPrep's prep.load_v4 or restore a release")
     con.execute("SET search_path = v4, public")
+    # The documents exactly as the vectors were built from them. Recomputing doc_text() here would
+    # not give the same text: rows that tie on week come back from PostgreSQL in another order
+    # than the build's rowid order (ctid does not follow it), which reorders 週次主題 (115-1: 4
+    # courses, found 2026/11/30 on the first full release).
+    doc_texts = dict(con.execute("SELECT course_id, doc FROM doc").fetchall())
 
     def embeddings(cat: list[CatalogCourse]) -> dict[str, np.ndarray]:
         embs = {}
@@ -225,7 +231,9 @@ def load_struct_pg(dsn: str, include_cancelled: bool = False, embedding_models: 
             embs[model] = m
         return embs
 
-    return _load(con, include_cancelled, embeddings)
+    bundle = _load(con, include_cancelled, embeddings)
+    bundle.doc_texts = doc_texts
+    return bundle
 
 
 def _load(con, include_cancelled: bool, embeddings) -> StructBundle:

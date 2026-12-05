@@ -1,9 +1,14 @@
 """The search service: load one release once, then plan and search each query.
 
 Startup refuses to serve when the release cannot be searched correctly:
-- the documents' text hash (v4.meta embedding_text_hash) differs from doc_text() here, i.e.
-  the query side and the stored vectors were built from different document texts;
+- the stored documents (v4.doc.doc, the texts the vectors were built from, in catalogue order)
+  do not hash to v4.meta embedding_text_hash: the catalogue loaded here is not the one the
+  vectors are aligned with;
 - the vectors' model (v4.meta embedding_hf_id) is not contract.yaml's v4_embed_model.
+
+The reranker reads the stored texts too, not doc_text() recomputed from the rows: rows that tie
+on week come back from PostgreSQL in another order than at build time, so the recomputed text
+can differ (course_search.store).
 
 The device and reranking choice (course_search.device) and its reason are logged and kept on
 the instance (runtime) for the health check.
@@ -23,7 +28,6 @@ from course_search.pipeline import Config, Hit, V4Search
 from course_search.planner import Plan
 from course_search.planner_open import plan_open
 from course_search.profile import from_session_profile
-from course_search.search_text import doc_text
 from course_search.store import StructBundle, load_struct_pg
 
 logger = logging.getLogger(__name__)
@@ -49,8 +53,8 @@ def check_release(bundle: StructBundle, model_name: str, hf_id: str, texts: list
     stored, here = meta.get(f"embedding_text_hash:{model_name}"), text_hash(texts)
     if stored != here:
         raise ReleaseMismatch(
-            f"v4 document text hash {stored!r} differs from this code's doc_text() ({here!r}): "
-            "course_search/search_text.py must match CourseDataPrep src/prep/v4/search_text.py")
+            f"v4 document text hash {stored!r} differs from the loaded documents ({here!r}): the catalogue "
+            "here is not the one the vectors were built for")
 
 
 @dataclass
@@ -76,14 +80,19 @@ class CourseSearch:
         logger.info("course_search runtime: %s", rt.reason)
         spec = spec_for(hf_id)
         bundle = load_struct_pg(dsn, embedding_models=(spec.name,))
-        check_release(bundle, spec.name, hf_id, [doc_text(c) for c in bundle.catalog])
+        missing = [c.course_id for c in bundle.catalog if c.course_id not in bundle.doc_texts]
+        if missing:
+            raise ReleaseMismatch(f"{len(missing)} courses have no v4.doc row, e.g. {missing[:3]}")
+        texts = [bundle.doc_texts[c.course_id] for c in bundle.catalog]
+        check_release(bundle, spec.name, hf_id, texts)
         if encoder is None:
             encoder = Encoder(spec, rt.device, rt.dtype)
         if reranker is None and rt.rerank:
             from course_search.reranker import QwenReranker
 
             reranker = QwenReranker("0.6B", max_len=512, device=rt.device)
-        search = V4Search(bundle.catalog, encoder, reranker, bundle.aspects, offerings=bundle.offerings,
+        search = V4Search(bundle.catalog, encoder, reranker, bundle.aspects,
+                          doc_fn=lambda c: bundle.doc_texts[c.course_id], offerings=bundle.offerings,
                           doc_emb=bundle.embeddings[spec.name], aliases=bundle.aliases, assess=bundle.assess)
         logger.info("course_search loaded %d courses, semester %s", len(bundle.catalog),
                     bundle.meta.get("semester"))

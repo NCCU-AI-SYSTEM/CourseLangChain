@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -102,6 +102,7 @@ class V4Search:
         self.reranker = reranker
         self.aspects = aspects or {}
         self.names = [_norm(c.course.name) for c in catalog]
+        self.name_set = set(self.names)
         self.aliases = aliases or {}
         self.assess = [assess[c.course_id] if assess and c.course_id in assess
                        else profile_from([lbl for lbl, _ in c.grading.get("items", [])], c.course.evaluation)
@@ -147,11 +148,25 @@ class V4Search:
         m = np.array([teacher_match(name, c.course.teacher) for c in self.cat])
         return m if m.any() else None
 
+    def _named_from_need(self, plan: Plan) -> Plan:
+        """need that is exactly one course's full name is also named_course when a teacher is named
+        and named_course is empty: 統計學黃琴唐跟徐漢陽選誰 came back as need=統計學 (r193,
+        2026/12/04), and _named_teachers then checks the teachers against that course. need stays:
+        with need empty a named course skips the reranker, which dropped r193's nDCG@10 to 0.92.
+        Without a named teacher the need stays a topic only: e4b puts 機器學習, 國際關係 or the
+        course a student wants a substitute for in need too, and a named course skips conditions."""
+        if plan.named_course or not plan.named_teacher or not plan.need:
+            return plan
+        if _norm(plan.need) not in self.name_set:
+            return plan
+        return replace(plan, named_course=plan.need)
+
     def _named_teachers(self, plan: Plan) -> tuple[str, str]:
         """(teachers to filter by, notice for the student). With a named course too, a named
         teacher who does not teach it this term leaves the filter: 統計學黃琴唐跟徐漢陽選誰 returned
         their 法制史 and 土耳其文史專題 (r193, 2026/11/30). The check ignores conditions, since a
-        condition does not make the teacher stop teaching the course."""
+        condition does not make the teacher stop teaching the course. A need that is a full course
+        name arrives here as named_course (_named_from_need)."""
         if not plan.named_course:
             return plan.named_teacher or "", ""
         forms = self._named_forms(plan.named_course)
@@ -177,6 +192,7 @@ class V4Search:
     def search(self, plan: Plan, raw_query: str, k: int = 10, cfg: Config = Config(),
                profile: StudentProfile | None = None, current: list[CatalogCourse] | None = None,
                identity: StudentIdentity | None = None) -> list[Hit]:
+        plan = self._named_from_need(plan)
         t0 = time.time()
         n = len(self.cat)
         mask = np.ones(n, dtype=bool)
