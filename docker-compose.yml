@@ -45,6 +45,16 @@ services:
       EMBED_DEVICE: ${EMBED_DEVICE:-cpu}
       RRF_K: ${RRF_K:-60}
       RRF_CANDIDATES: ${RRF_CANDIDATES:-50}
+      # 檢索後端(paths.py)。v4 = course_search 的 v5 設定;規劃器預設走上面同一個端點。
+      SEARCH_BACKEND: ${SEARCH_BACKEND:-legacy}
+      V4_PLANNER_MODEL: ${V4_PLANNER_MODEL:-gemma4:e4b}
+      V4_PLANNER_BASE_URL: ${DOCKER_V4_PLANNER_BASE_URL:-${DOCKER_OPENAI_BASE_URL:-http://host.docker.internal:4000/v1}}
+      V4_PLANNER_API_KEY: ${V4_PLANNER_API_KEY:-${OPENAI_API_KEY:-}}
+      V4_PLANNER_EXTRA: ${V4_PLANNER_EXTRA:-}
+      # GPU 優先、沒有可用 VRAM 才退回 CPU。這個映像的 torch 是 CPU 版,容器裡 auto 一律選 cpu;
+      # GPU 版映像還沒做(見 docs/SETUP.md)。
+      V4_DEVICE: ${V4_DEVICE:-auto}
+      V4_RERANK: ${V4_RERANK:-auto}
       AGENT_TIMEOUT_SEC: ${AGENT_TIMEOUT_SEC:-600}
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-8}
       # 外部 MCP 工具(校內網站檢索)。容器裡的 localhost 是容器自己,所以吃 DOCKER_ 開頭那個;

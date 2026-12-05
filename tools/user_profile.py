@@ -81,7 +81,7 @@ def _format_profile(p: dict) -> str:
             "## 排課建議",
             "- 排課 / 查課時請排除下列「已修過 + 本學期已選」的課,不要放進 schedule_tool",
             f"- 排除課號(主要依據):{_join(exclude_codes)}",
-            "- 比對方式:query_courses_tool 回傳的 course_id 是 13 碼(學年+學期+課號),"
+            "- 比對方式:retrieve_tool 回傳的 course_id 是 13 碼(學年+學期+課號),"
             "**後 9 碼**等於上面任一課號就是同一門課,必須排除",
             f"- 排除課名(輔助,防止課號缺漏):{_join(exclude_names)}",
             "- 若畢業尚缺某類別,優先往該類別補課",

@@ -13,7 +13,7 @@ from tools.mcp_tools import moodle_enabled, verify_moodle_login
 from langfuse import get_client
 from langfuse.langchain import CallbackHandler
 
-from paths import check_contract
+from paths import SEARCH_BACKEND, check_contract
 
 load_dotenv(override=True)  # paths.py already did this; kept for direct runs
 
@@ -25,8 +25,16 @@ os.environ.setdefault("LANGFUSE_SECRET_KEY", os.getenv("LANGFUSE_SECRET_KEY") or
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """開機就驗資料契約 —— 讓它在啟動時大聲失敗,而不是等到第一個查詢才炸。"""
+    """開機就驗資料契約 —— 讓它在啟動時大聲失敗,而不是等到第一個查詢才炸。
+
+    SEARCH_BACKEND=v4 時也在這裡載入 course_search(v4 schema、e5、GPU 上的重排):
+    成品與這份程式的文件文字或向量模型對不上就拒絕啟動,裝置選擇與原因寫進 log。
+    """
     check_contract()
+    if SEARCH_BACKEND == "v4":
+        from tools.retrieve import get_engine
+
+        get_engine()
     yield
 
 
@@ -181,6 +189,18 @@ def _require_session(session_id: str | None) -> str:
     if not session_id:
         raise HTTPException(status_code=400, detail="缺少 session_id")
     return session_id
+
+
+@app.get("/api/health")
+async def get_health():
+    """檢索後端與實際選到的裝置(cuda / cpu)、重排開關與原因;舊路徑只回 backend。"""
+    if SEARCH_BACKEND != "v4":
+        return {"search_backend": SEARCH_BACKEND}
+    from tools.retrieve import get_engine
+
+    engine = get_engine()
+    return {"search_backend": SEARCH_BACKEND, "runtime": engine.runtime.as_dict(),
+            "courses": len(engine.bundle.catalog), "semester": engine.bundle.meta.get("semester")}
 
 
 @app.get("/api/terms")

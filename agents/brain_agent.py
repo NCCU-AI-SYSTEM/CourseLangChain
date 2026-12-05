@@ -13,6 +13,7 @@ from tools.schedule_tool import schedule_tool
 from tools.text_to_sql import text_to_sql_tool
 from tools.user_profile import user_profile_tool
 
+from paths import SEARCH_BACKEND
 from utils.llm import get_chat_llm
 
 
@@ -122,6 +123,69 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 - 只能根據工具回傳的內容生成課程資訊,禁止捏造課名/時間/老師/syllabus 等任何欄位。
 - 若工具回傳「找不到」之類訊息 → 直接回覆「抱歉,沒有找到符合條件的課程」。
 """
+
+# SEARCH_BACKEND=v4:retrieve_tool 直接吃學生的原句,條件由規劃器與規則解析(course_search/),
+# 所以沒有 text_to_sql_tool、沒有兩段式流程、也沒有「時間過濾條件無效」的重試。由舊 prompt 逐段替換而來,
+# 舊 prompt 改了這幾段的字,import 時就會失敗,不會靜靜地留下提到不存在工具的說明。
+_V4_REPLACEMENTS = [
+    ("""1. text_to_sql_tool(user_input: str) -> str
+   將時間限制轉成 SQL WHERE 子句。回傳值要當作下一步 retrieve_tool 的 sql_filter。
+2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
+   檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
+   查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
+3. course_detail_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
+   檢索「多門」課程候選,查課與排課都用這個。參數與回傳格式見工具說明;重點:query 傳學生的需求原句,
+   接續上文的追問補成完整一句(「那星期四的呢」→「星期四的機器學習」);有放寬或指名查不到時回答先講;
+   註記裡的注意事項要告訴學生,偏好依據可以當推薦理由。
+2. course_detail_tool"""),
+    # 2026/11/30 (PR #11 acceptance): e4b answered 個經哪個老師好 by asking back in 11 of 20 runs without
+    # searching; with this section it searched in 20 of 20. The ask-after-search case keys on the planner
+    # line: 推薦一個老師 / 有什麼好課 / 有沒有推薦的課 asked back after searching in 14 of 15 runs (5 of 15
+    # with a looser wording that the model read as "list the table"). My timetable, Moodle and graduation
+    # credits never called retrieve_tool (0 of 15).
+    ("""| 機器學習 | 三234    | 王老師   |
+
+## C. 課程詳細查詢""", """| 機器學習 | 三234    | 王老師   |
+
+## B1. 找課、選老師、問評價:先查再答
+條件:使用者在找課、挑老師或問課程評價,例如提到課名或簡稱(個經、總經、微積分)、老師名字,
+     或問「哪個老師好」「推薦哪位老師」「評價如何」「好不好過」。
+動作:
+- 一律先呼叫 retrieve_tool(原句),再依回傳的課程與偏好依據回答;不要先反問使用者要找哪一門課。
+- 問老師或評價時,表格後可以加一兩句,用偏好依據說明推薦理由。
+- 查完才判斷要不要請學生補充。看回傳第一行「規劃器解讀」:若只有「意圖=…」,沒有主題、指名、條件或偏好
+  (例如「推薦一個老師」「有什麼好課」),代表句子太空泛,回傳的課彼此不相干。這時不用 B 的表格格式:
+  不要列表格,用一句話舉前 3 門當例子,接著請學生補充想修的科目、系所或時段。查無結果時也請學生補充。
+- 範圍只限找課、選老師、問評價。查看或修改自己的課表(my_schedule_tool)、Moodle 的作業與公告、
+  成績單與畢業學分(user_profile_tool)照各自的工具處理,不要為了它們呼叫 retrieve_tool。
+
+## C. 課程詳細查詢"""),
+    ("# 三類意圖判斷與行為", "# 意圖判斷與行為"),
+    ("\n4. schedule_tool(", "\n3. schedule_tool("),
+    ("\n5. my_schedule_tool(", "\n4. my_schedule_tool("),
+    ("\n6. preference_order_tool(", "\n5. preference_order_tool("),
+    ("\n7. user_profile_tool(", "\n6. user_profile_tool("),
+    ("""- 若有時間限制 → 先 text_to_sql_tool,再 retrieve_tool(keyword, sql_filter=...)
+- 若 retrieve_tool 回傳「ERROR: 時間過濾條件無效」→ 重新執行 text_to_sql_tool 一次,再用修正後的 sql_filter 重試 retrieve_tool
+- 若無時間限制 → 直接 retrieve_tool(keyword)
+""", """- 呼叫 retrieve_tool(query),query 是學生這句的完整需求(時間等條件一起留著)。
+"""),
+    ("1. retrieve_tool(keyword, top_k=20) 取得候選課程清單", "1. retrieve_tool(query, top_k=20) 取得候選課程清單"),
+    ("- 查詢類(意圖 B/C)同一輪每個工具最多呼叫一次;但 retrieve_tool 回傳「ERROR: 時間過濾條件無效」時,允許重新執行 text_to_sql_tool 一次後再呼叫 retrieve_tool。排課",
+     "- 查詢類(意圖 B/C)同一輪每個工具最多呼叫一次。排課"),
+]
+
+
+def _v4_prompt(prompt: str) -> str:
+    for old, new in _V4_REPLACEMENTS:
+        if prompt.count(old) != 1:
+            raise RuntimeError(f"brain_agent v4 prompt: legacy text not found once: {old[:40]!r}")
+        prompt = prompt.replace(old, new)
+    return prompt
+
+
+SYSTEM_PROMPT_V4 = _v4_prompt(SYSTEM_PROMPT)
+
 
 # 外部 MCP 工具(校內網站檢索)的說明與意圖 E。**只在工具真的載入時才接到 SYSTEM_PROMPT 後面**
 # —— prompt 提到不存在的工具,模型會照樣去「呼叫」它,或乾脆捏造它的回傳。
@@ -254,7 +318,7 @@ def build_brain_agent():
     修課狀況,落地存檔會牴觸「僅本次使用、不儲存」的隱私承諾。程序重啟即清空。
     """
     local_tools = [
-        text_to_sql_tool,
+        *([] if SEARCH_BACKEND == "v4" else [text_to_sql_tool]),
         retrieve_tool,
         course_detail_tool,
         schedule_tool,
@@ -273,7 +337,8 @@ def build_brain_agent():
         model=_get_chat_llm(),
         tools=[*local_tools, *web_tools, *moodle],
         prompt=SystemMessage(
-            content=SYSTEM_PROMPT + _campus_web_prompt(web_tools) + _moodle_prompt(moodle)
+            content=(SYSTEM_PROMPT_V4 if SEARCH_BACKEND == "v4" else SYSTEM_PROMPT)
+            + _campus_web_prompt(web_tools) + _moodle_prompt(moodle)
         ),
         pre_model_hook=_trim_history,
         checkpointer=InMemorySaver(),

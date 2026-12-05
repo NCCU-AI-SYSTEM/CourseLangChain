@@ -43,6 +43,12 @@ SQLITE_EMBED_MODEL: str = CONTRACT["sqlite_embed_model"]
 COURSE_YEAR: str = str(CONTRACT["course_year"])
 COURSE_SEMESTER: str = str(CONTRACT["course_semester"])
 
+# The v4 schema (SEARCH_BACKEND=v4). Queries are encoded with this model; a mismatch ranks
+# nonsense without erroring, so check_contract compares these too.
+V4_EMBED_MODEL: str = CONTRACT["v4_embed_model"]
+V4_EMBED_DIM: int = int(CONTRACT["v4_embed_dim"])
+V4_BM25_TOKENS: str = CONTRACT["v4_bm25_tokens"]
+
 # ── LLM (env) ────────────────────────────────────────────────────────────────
 
 # 所有 LLM 都走 OpenAI 相容 API(LiteLLM proxy / Gemini / Ollama /v1 / vLLM / OpenAI)。
@@ -93,6 +99,29 @@ DATABASE_URL = os.getenv(
     "DATABASE_URL",
     "postgresql://postgres:postgres@localhost:5432/academic",
 )
+
+# ── Search backend (env) ─────────────────────────────────────────────────────
+
+# legacy = BM25 + bge 切段向量 RRF,條件由 text_to_sql_tool 產生(tools/retrieve.py 舊路徑)。
+# v4     = v5 設定(course_search/):規劃器 + 規則、e5 向量、GPU 上重排。
+# 預設 legacy,驗收過才切 v4;改回 legacy 並重啟就回退。
+SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "legacy").strip().lower()
+if SEARCH_BACKEND not in ("legacy", "v4"):
+    raise ValueError(f"SEARCH_BACKEND={SEARCH_BACKEND!r}: expected legacy or v4")
+
+# 規劃器:小模型,只填主題、指名、系所、偏好、意圖(course_search/planner_open.py)。
+# 端點預設跟 Brain Agent 同一個(OpenAI 相容);LiteLLM 要多加一條這個模型的路由。
+V4_PLANNER_MODEL = os.getenv("V4_PLANNER_MODEL", "gemma4:e4b")
+V4_PLANNER_BASE_URL = os.getenv("V4_PLANNER_BASE_URL", OPENAI_BASE_URL)
+V4_PLANNER_API_KEY = os.getenv("V4_PLANNER_API_KEY", OPENAI_API_KEY or "")
+# 併進請求本體的欄位。預設關掉 thinking(PORTING.md §5 量過 Ollama /v1 的 reasoning_effort: none)。
+V4_PLANNER_EXTRA: dict = json.loads(os.getenv("V4_PLANNER_EXTRA") or '{"reasoning_effort": "none"}')
+
+# GPU 優先、沒有可用 VRAM 才退回 CPU(course_search/device.py)。
+#   V4_DEVICE  auto(預設):有 CUDA 且可用 VRAM >= 4 GB 才用 cuda;cuda / cpu 強制
+#   V4_RERANK  auto(預設):cuda 才重排;on / off 強制
+V4_DEVICE = os.getenv("V4_DEVICE", "auto")
+V4_RERANK = os.getenv("V4_RERANK", "auto")
 
 # ── Retrieval tuning ─────────────────────────────────────────────────────────
 
@@ -199,6 +228,9 @@ def _check_pg_contract() -> None:
             "embed_dim": EMBED_DIM,
             "course_year": COURSE_YEAR,
             "course_semester": COURSE_SEMESTER,
+            "v4_embed_model": V4_EMBED_MODEL,
+            "v4_embed_dim": V4_EMBED_DIM,
+            "v4_bm25_tokens": V4_BM25_TOKENS,
         },
         source="PostgreSQL schema_meta",
     )

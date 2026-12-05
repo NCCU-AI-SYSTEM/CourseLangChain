@@ -1,12 +1,16 @@
 """retrieve_tool — course candidate retrieval, returns 13-digit course_ids.
 
-Two backends, both BM25 + vector fused with RRF:
+SEARCH_BACKEND picks the implementation (paths.py):
 
-- USE_SQLITE=false (default, the supported one): PostgreSQL, fused in SQL.
-- USE_SQLITE=true  (deprecated): data.db + faiss_index/, fused by EnsembleRetriever.
+- legacy (default): BM25 + vector fused with RRF, conditions from text_to_sql_tool as sql_filter.
+  - USE_SQLITE=false (the supported one): PostgreSQL, fused in SQL.
+  - USE_SQLITE=true  (deprecated): data.db + faiss_index/, fused by EnsembleRetriever.
+- v4: course_search (scheduling_test v5.0 setting). retrieve_tool(query, top_k) takes the
+  student's sentence; the planner and rules read its conditions, the student's identity comes
+  from session_profile.
 
-Same output format, but the two use different embedding models, so rankings differ —
-don't diff them row by row. Data artifacts come from the course-data-prep repo.
+Same line format in every backend, so parse_formatted_docs and the frontend's courses event
+work unchanged. Data artifacts come from the course-data-prep repo.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ from warnings import deprecated
 from langchain_classic.retrievers.ensemble import EnsembleRetriever
 from langchain_community.retrievers import BM25Retriever
 from langchain_core.documents import Document
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from paths import (
@@ -28,6 +33,7 @@ from paths import (
     COURSE_YEAR,
     DATA_DB,
     FAISS_INDEX_DIR,
+    SEARCH_BACKEND,
     SQLITE_DEPRECATION_MSG,
     USE_SQLITE,
 )
@@ -396,11 +402,171 @@ def _pg_retrieve(keyword: str, top_k: int, sql_filter: str) -> str:
     return _format_rows(rows, top_k) + _TIME_LEGEND
 
 
+# ── v4 path (SEARCH_BACKEND=v4, course_search) ──────────────────────────────────
+
+_engine = None
+_engine_lock = threading.Lock()
+
+_RELAX_ZH = {"unit": "系所", "kind": "課別", "point": "學分", "lmt_kind": "通識類別", "hour_range": "時段",
+             "weekday": "星期", "course_lang": "授課語言"}
+# review / syllabus aspects (1-5) the planner's prefs name; low / high as the student means them
+_ASPECT_ZH = {"workload": "負擔", "grading": "給分", "difficulty": "難度", "attendance": "點名", "group_work": "分組",
+              "teaching": "教學評價", "usefulness": "實用", "popularity": "熱門", "interaction": "互動"}
+_WANT_ZH = {"low": "低", "high": "高"}
+# Flag kinds (course_search.access / eligibility / pipeline) as the student reads them
+_FLAG_ZH = {
+    "dept_only": "限本系（加簽可解）", "dept_or_minor": "限本系及輔系、雙主修", "assigned": "必修灌檔，非你的班（自選名額少）",
+    "assigned_target": "必修灌檔", "level_target": "開給其他學制", "target": "開給其他系級", "allocated": "分派",
+    "prerequisite": "有先修規定", "first_class": "第一堂課必須出席", "assessment_unknown": "大綱未註明評分方式",
+}
+
+
+def get_engine():
+    """The course_search engine, loaded once (release check, e5, reranker on GPU)."""
+    global _engine
+    if _engine is None:
+        with _engine_lock:
+            if _engine is None:
+                from course_search.engine import CourseSearch
+
+                from paths import DATABASE_URL, V4_DEVICE, V4_EMBED_MODEL, V4_PLANNER_MODEL, V4_RERANK
+
+                _engine = CourseSearch.load(DATABASE_URL, V4_EMBED_MODEL, V4_PLANNER_MODEL, V4_DEVICE, V4_RERANK)
+    return _engine
+
+
+def _hit_notes(hit) -> list[str]:
+    flags = list(hit.flags) + list(hit.access.flags if hit.access else ())
+    notes = []
+    for f in flags:
+        if f.kind == "named_teacher_missing" or f.level == "block":
+            continue
+        label = _FLAG_ZH.get(f.kind)
+        if label is None:
+            continue
+        head = label.split("，")[0].split("（")[0]           # 必修灌檔，非你的班… -> 必修灌檔
+        detail = f.detail.removeprefix(head).lstrip("：:，, ") if f.detail else ""
+        text = f"{label}：{detail}" if detail and detail not in label else label
+        if text not in notes:
+            notes.append(text)
+    return notes
+
+
+def _zh(dims) -> str:
+    """Dimension names, or check() clause keys (must:weekday / not:hour_range), as the student reads them."""
+    out = []
+    for d in dims:
+        side, _, dim = d.rpartition(":")
+        out.append(("避開" if side == "not" else "") + _RELAX_ZH.get(dim, dim))
+    return "、".join(out)
+
+
+def _plan_line(result) -> str:
+    """The planner's reading of the sentence, so the agent can tell the student what was searched."""
+    plan = result.plan
+    parts = []
+    if plan is not None:
+        if plan.need:
+            parts.append(f"主題={plan.need}")
+        if plan.named_course:
+            parts.append(f"指名課程={plan.named_course}")
+        if plan.named_teacher:
+            parts.append(f"指名老師={plan.named_teacher}")
+        if plan.prefs:
+            parts.append("偏好=" + "、".join(f"{_ASPECT_ZH.get(x['aspect'], x['aspect'])}{_WANT_ZH.get(x['want'], x['want'])}"
+                                            for x in plan.prefs))
+        if plan.intents:
+            parts.append("意圖=" + "、".join(plan.intents))
+    relaxed = result.hits[0].relaxed if result.hits else []
+    if relaxed:
+        parts.append(f"放寬={_zh(relaxed)}（符合全部條件的課不夠）")
+    if result.notice:
+        parts.append(f"指名查不到={result.notice}")
+    if result.planner_error:
+        parts.append("規劃器沒有回應，只用原句與規則搜尋")
+    return "規劃器解讀：" + ("｜".join(parts) if parts else "無特定條件")
+
+
+def _pref_note(hit, plan, aspects: dict) -> str:
+    if plan is None or not plan.prefs:
+        return ""
+    a = aspects.get(hit.course_id, {})
+    vals = [f"{_ASPECT_ZH.get(x['aspect'], x['aspect'])} {a[x['aspect']]:g}/5" for x in plan.prefs
+            if a.get(x["aspect"]) is not None]
+    return f"偏好依據：{'、'.join(vals)}（加分 {hit.pref:+.2f}）" if vals else "偏好依據：沒有這些面向的資料"
+
+
+def format_v4(result, engine, top_k: int) -> str:
+    """Lines in the legacy format. First line: the planner's reading. Under each course, indented:
+    notes (restrictions, 大綱未註明), conditions met / unmet after relaxing, the preference basis."""
+    head = [_plan_line(result)]
+    aspects = getattr(engine, "aspects", {}) or {}
+    lines = []
+    for i, h in enumerate(result.hits[:top_k], 1):
+        c = engine.course(h.course_id)
+        if c is None:
+            continue
+        x = c.course
+        lines.append(f"{i}. {x.name}｜course_id: {h.course_id}｜時間: {x.time_raw or '未定'}"
+                     f"｜老師: {x.teacher or 'N/A'}｜學分: {x.point:g}")
+        notes = _hit_notes(h)
+        if h.matched:
+            notes.append(f"符合：{_zh(h.matched)}")
+        met_dims = {m.rpartition(":")[2] for m in h.matched}
+        unmet = [d for d in h.relaxed if d not in met_dims]
+        if unmet:
+            notes.append(f"未符合（已放寬）：{_zh(unmet)}")
+        pref = _pref_note(h, result.plan, aspects)
+        if pref:
+            notes.append(pref)
+        if notes:
+            lines.append("  " + "；".join(notes))
+    if not lines:
+        return "\n".join(head + ["找不到符合條件的課程。"])
+    return "\n".join(head + lines) + _TIME_LEGEND
+
+
+def _v4_retrieve(query: str, top_k: int, session_id: str) -> str:
+    from tools.session_profile import get_profile
+
+    engine = get_engine()
+    result = engine.query(query, top_k, get_profile(session_id) if session_id else None)
+    return format_v4(result, engine, top_k)
+
+
+def _session_of(config: RunnableConfig | None) -> str:
+    return ((config or {}).get("configurable") or {}).get("thread_id") or ""
+
+
+@tool("retrieve_tool")
+def _retrieve_tool_v4(query: str, top_k: int = 10, config: RunnableConfig = None) -> str:
+    """檢索符合學生需求的課程候選清單(查課與排課都用這個)。
+
+    參數:
+    - query: 學生的需求原句。時段、星期、學分、授課語言、通識類別、評量方式、系所、老師、課名與否定
+      都留在句子裡,由工具解析,不要自己拆成關鍵字。要能單獨看懂:接續上文的追問要補成完整一句
+      (前一句問機器學習、這句說那星期四的呢 → 傳 星期四的機器學習)。
+    - top_k: 最多回傳幾門候選(查課用預設即可;排課建議 20)
+
+    回傳:編號候選清單,每門含 **course_id(13 位)**、課名、時間、老師、學分。
+    第一行是規劃器的解讀(主題、指名、偏好、意圖、放寬了哪些條件、指名查不到的老師)。
+    其中有放寬或指名查不到時,回答時先告訴學生。
+    某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)、符合與未符合的條件、
+    偏好依據(評鑑面向分數)。注意事項要一併告訴學生。
+    要排課時,把這些 course_id 用逗號接起來傳給 schedule_tool。
+    """
+    try:
+        return _v4_retrieve(query, top_k, _session_of(config))
+    except Exception as e:
+        logger.exception("v4 retrieve failed")
+        return f"ERROR: 檢索時發生錯誤:{e}"
+
+
 # ── Tool ──────────────────────────────────────────────────────────────────────
 
 
-@tool
-def retrieve_tool(keyword: str, top_k: int = 10, sql_filter: str = "") -> str:
+@tool("retrieve_tool")
+def _retrieve_tool_legacy(keyword: str, top_k: int = 10, sql_filter: str = "") -> str:
     """檢索符合條件的課程候選清單(查課與排課都用這個)。
 
     參數:
@@ -426,4 +592,5 @@ def retrieve_tool(keyword: str, top_k: int = 10, sql_filter: str = "") -> str:
         return f"ERROR: 檢索時發生錯誤:{e}"
 
 
+retrieve_tool = _retrieve_tool_v4 if SEARCH_BACKEND == "v4" else _retrieve_tool_legacy
 register_tool(retrieve_tool)
