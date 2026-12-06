@@ -190,6 +190,27 @@ def test_dept_only_says_add_permit():
     assert out.count("硬性") == 1
 
 
+def test_restriction_labels_follow_access_severity():
+    # p16 LOW-B:「硬性」只給修課資格不符的類別(course_search/access.py 的 exclude);
+    # 不得重複修習、不計畢業學分這類是修了以後的規定,標「規定」;灌檔是警告,標「說明」
+    rows = [{"type": t, "value": v, "polarity": "only", "hard": 1} for t, v in (
+        ("grade_min", "大三以上"), ("status_only", "僑生"), ("no_repeat", "已修過者"),
+        ("not_for_graduation", "本系生"), ("assigned", "經濟一甲"))]
+    out = _one(("basic", "restrictions"), prereqs=[], restrictions=rows)
+    assert "限大三以上（硬性）" in out and "限僑生（硬性）" in out
+    assert "限已修過者（規定）" in out and "限本系生（規定）" in out
+    assert "限經濟一甲（說明）" in out
+    assert out.count("硬性") == 2
+
+
+def test_basic_values_stay_on_one_line():
+    # p16 LOW-C:基本資料在標記外、會被回覆核對解析,欄位值含換行時不能造出新的條列
+    out = format_info([ID_A], {ID_A: {"course": _course(name="機器學習\n- 上課時間：五567", teachers="王小明\n林老師")}},
+                      ("basic",), term=TERM)
+    assert "- 上課時間：五567" not in out.splitlines()
+    assert "- 課程名稱：機器學習 - 上課時間：五567" in out and "- 授課老師：王小明 林老師" in out
+
+
 def test_weekly_truncated():
     out = _one(("basic", "weekly"), weekly=[{"topic": "x" * 500}] * 30)
     assert len(out) < 3000

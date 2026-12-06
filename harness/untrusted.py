@@ -119,7 +119,10 @@ def strip_untrusted(text: str) -> str:
     給要從工具輸出取事實的程式用(例如回覆核對的證據):外部來源寫成跟資料庫欄位一樣的格式,
     也不能當成資料庫的事實。
     """
-    return _WRAPPED_ANYWHERE.sub("", text or "")
+    out = _WRAPPED_ANYWHERE.sub("", text or "")
+    # 沒有結束標記的包裝(例如輸出被截斷):開頭標記之後全部拿掉,寧可少留也不讓外部文字留下來
+    cut = out.find(_TAG_OPEN + ":")
+    return out if cut < 0 else out[:cut]
 
 
 def unwrap_untrusted(text: str) -> str:

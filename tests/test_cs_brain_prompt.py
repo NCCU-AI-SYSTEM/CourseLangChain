@@ -124,6 +124,7 @@ def test_prompts_read_courses_with_course_info_only():
             assert field in p, (name, field)
         assert "非本學期" in p, name
         assert "加簽可解" in c and "外系不能修" in c, name         # p16 MEDIUM-3: 限本系 is a warning
+        assert "規定" in c and "資格" in c, name                  # p16 LOW-B: 硬性 means eligibility only
         assert "<<外部資料" in c, name                            # p16 LOW-5: do not copy the marker lines
     assert "course_info_tool" in a["tools"] and "course_detail_tool" not in a["tools"]
 

@@ -92,6 +92,11 @@ _RESTRICTION_TYPES = {
     "teaching_staff": "授課師資", "open_to": "開放對象", "other": "其他",
 }
 _POLARITY = {"only": "限", "not": "不得", "info": ""}
+# 修課資格不符就不能修的類別,對應 course_search/access.py SEVERITY 的 exclude(使用者 2026/10/19 議定)。
+# 其他 hard 的限制(不得重複修習、不計畢業學分…)是修了以後的規定,不是資格。
+_ELIGIBILITY = frozenset({"college_only", "status_only", "special_class", "degree_only", "grade_min"})
+# 只是警告:限本系可加簽;灌檔不是你的班時自選名額少(access.py 的 warn)。
+_WARN_LABEL = {"dept_only": "加簽可解", "assigned": "說明"}
 
 
 def parse_course_ids(raw: str) -> tuple[list[str], list[str], int]:
@@ -152,17 +157,22 @@ def _num(x: float | int | str | None) -> str:
     return str(int(f)) if f.is_integer() else f"{f:g}"
 
 
+def _one_line(value: object, empty: str = "－") -> str:
+    """基本資料在標記外、會被回覆核對解析:值裡的換行收成空白,不能造出新的條列。"""
+    return " ".join(str(value or "").split()) or empty
+
+
 def _basic(cid: str, c: dict) -> list[str]:
-    kind = c.get("ge_category") or c.get("kind_label") or "－"
+    kind = _one_line(c.get("ge_category") or c.get("kind_label"))
     count, limit = c.get("enroll_count"), c.get("enroll_limit")
     people = f"{_num(count)}/{_num(limit)}" if limit else "－"
     lines = [
-        f"- 課程名稱：{c.get('name') or '－'}",
+        f"- 課程名稱：{_one_line(c.get('name'))}",
         f"- 課程編號：{cid}",
-        f"- 授課老師：{c.get('teachers') or '－'}",
-        f"- 上課時間：{c.get('time_raw') or '未定'}",
-        f"- 語言：{c.get('lang') or '－'}｜類別：{kind}｜開課單位：{c.get('dept_name') or '－'}"
-        f"｜教室：{c.get('classroom_raw') or '－'}｜選課結果人數/上限：{people}",
+        f"- 授課老師：{_one_line(c.get('teachers'))}",
+        f"- 上課時間：{_one_line(c.get('time_raw'), '未定')}",
+        f"- 語言：{_one_line(c.get('lang'))}｜類別：{kind}｜開課單位：{_one_line(c.get('dept_name'))}"
+        f"｜教室：{_one_line(c.get('classroom_raw'))}｜選課結果人數/上限：{people}",
     ]
     if c.get("credits") is not None:
         # 學分不明時不寫:回覆核對會把回覆的學分「更正」成這裡的值
@@ -170,7 +180,7 @@ def _basic(cid: str, c: dict) -> list[str]:
     if c.get("cancelled"):
         lines.append("- 狀態：本學期停開")
     if c.get("url"):
-        lines.append(f"- 大綱：{c['url']}")
+        lines.append(f"- 大綱：{_one_line(c['url'])}")
     return lines
 
 
@@ -194,11 +204,20 @@ def _aspects(scores: dict[str, float]) -> list[str]:
     return ["- 面向分數(1–5,越大越多): " + "、".join(parts)]
 
 
+def _restriction_level(r: dict) -> str:
+    """硬性:資格不符不能修。規定:修了以後的限制。加簽可解、說明:警告或資訊。"""
+    kind = r.get("type") or ""
+    if kind in _WARN_LABEL:
+        return _WARN_LABEL[kind]
+    if not r.get("hard"):
+        return "說明"
+    return "硬性" if kind in _ELIGIBILITY else "規定"
+
+
 def _restriction(r: dict) -> str:
     label = _RESTRICTION_TYPES.get(r.get("type") or "", r.get("type") or "其他")
     pol = _POLARITY.get(r.get("polarity") or "", "")
-    # 限本系只是警告,外系生加簽可以修(使用者 2026/10/19 決策,說法同 retrieve_tool 的 dept_only)
-    hard = "加簽可解" if r.get("type") == "dept_only" else ("硬性" if r.get("hard") else "說明")
+    hard = _restriction_level(r)
     value = _cut(r.get("value"), 30)
     return f"{label}: {pol}{value}（{hard}）" if value else f"{label}（{hard}）"
 

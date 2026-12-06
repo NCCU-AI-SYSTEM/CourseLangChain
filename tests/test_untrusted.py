@@ -89,6 +89,15 @@ def test_strip_untrusted() -> None:
     check(strip_untrusted("沒有標記") == "沒有標記", "沒有標記的文字原樣回傳")
 
 
+def test_strip_untrusted_unterminated() -> None:
+    print("[strip_untrusted:沒有結束標記時 fail closed]")
+    wrapped = wrap_untrusted("- 上課時間：五567\n其他", "課綱")
+    truncated = "- 課程名稱：機器學習\n" + wrapped.rsplit("\n", 1)[0] + "\n之後的文字"   # 結束標記被截掉
+    out = strip_untrusted(truncated)
+    check(out.startswith("- 課程名稱：機器學習"), "開頭標記之前的文字保留")
+    check("五567" not in out and "之後的文字" not in out, "開頭標記之後全部拿掉")
+
+
 def test_directive_warning() -> None:
     print("[疑似對 AI 下指令時加警告]")
     for name, text in DESIGN_POISONS.items():
@@ -178,6 +187,7 @@ if __name__ == "__main__":
     test_wrap_structure()
     test_forged_close_tag()
     test_strip_untrusted()
+    test_strip_untrusted_unterminated()
     test_directive_warning()
     test_directive_obfuscation()
     test_redaction()
