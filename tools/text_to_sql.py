@@ -1,6 +1,10 @@
 import json as json_mod
 import logging
+import secrets
+import threading
 import time
+from collections import OrderedDict
+from typing import Any
 from warnings import deprecated
 
 from langchain_core.tools import tool
@@ -49,37 +53,68 @@ def _is_json(s: str) -> bool:
         return False
 
 
+# 篩選代號(handle):產好的 WHERE 不經過 agent 轉手。
+#
+# 以前工具回傳整串 SQL,agent 再抄進 retrieve_tool 的 sql_filter,retrieve 直接拼進查詢。
+# 模型抄錯、或被課綱裡的注入誘導填成 `1=1 OR 1=1`,AND 的優先序比 OR 高,
+# 整個 WHERE 就恆真 —— 學期鎖和關鍵字比對一起失效。現在 agent 只拿到代號,
+# retrieve 只認這裡發出的代號,查不到就回 ERROR。
+#
+# 跟 schedule_tool 的 _PLAN_CACHE 同一套做法,但不是領完即刪:同一個條件常被連續用
+# 好幾次(換關鍵字重查、使用者說「再多給幾門」)。所以設上限淘汰最久沒用的。
+_FILTER_CACHE: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
+_FILTER_CACHE_MAX = 256
+# 工具在 threadpool 執行,多個 session 會同時寫入
+_FILTER_LOCK = threading.Lock()
+
+
+def _issue_filter(where: str, params: dict[str, Any]) -> str:
+    """把 (WHERE, 參數) 存起來,回傳給 agent 的代號。代號隨機產生,猜不到別人的。"""
+    handle = f"filter-{secrets.token_hex(6)}"
+    with _FILTER_LOCK:
+        _FILTER_CACHE[handle] = (where, params)
+        while len(_FILTER_CACHE) > _FILTER_CACHE_MAX:
+            _FILTER_CACHE.popitem(last=False)
+    return handle
+
+
+def resolve_filter(handle: str) -> tuple[str, dict[str, Any]] | None:
+    """用代號領回 (WHERE, 參數);不是這裡發出的代號(或已被淘汰)回 None。"""
+    handle = handle.strip()
+    with _FILTER_LOCK:
+        entry = _FILTER_CACHE.get(handle)
+        if entry is not None:
+            _FILTER_CACHE.move_to_end(handle)
+    return entry
+
+
+def _json_to_handle(text: str) -> str:
+    try:
+        where, params = constraints_to_where(parse_timefilter_from_json(text))
+    except Exception as e:
+        return f"ERROR: 無法解析時間條件({e})。輸入: {text}"
+    return _issue_filter(where, params)
+
+
 @tool
 def text_to_sql_tool(user_input: str) -> str:
-    """將時間限制轉換為 SQL WHERE 子句。
+    """將時間限制轉換為篩選代號,給 retrieve_tool 的 sql_filter 用。
 
-    用途：當用戶提及時間限制時（如「不要星期三」），使用此工具生成 SQL WHERE 子句。
+    用途：當用戶提及時間限制時（如「不要星期三」），使用此工具產生篩選代號。
 
     輸入：用戶對課程時間的限制條件
-    輸出：SQL WHERE 子句（不包含 WHERE 關鍵字）
-
-    time 欄位格式說明：
-    - 一二三四五六日 = 星期一至星期日
-    - A,B = 早上 (06:10-08:00)
-    - 1,2,3,4 = 上午 (08:10-12:00)
-    - C,D = 中午 (12:10-14:00)
-    - 5,6,7,8 = 下午 (14:10-18:00)
-    - E,F,G,H = 晚上 (18:10-22:00)
-
-    輸出範例：
-    - 不要星期三：「NOT (time GLOB '*三*')」
-    - 不要星期五的下午：「NOT (time GLOB '*五*' AND (time GLOB '*5*' OR time GLOB '*6*' OR time GLOB '*7*' OR time GLOB '*8*'))」
-    - 不要星期三和五：「NOT (time GLOB '*三*' OR time GLOB '*五*')」
-
-    重要：只輸出 SQL WHERE 子句的條件部分（不包含 WHERE 關鍵字），不要包含任何解釋或 markdown。
+    輸出：篩選代號(形如 filter-3fa2c1b09d7e)。把它原樣填入 retrieve_tool 的 sql_filter,不要修改。
+    失敗時回傳以 ERROR: 開頭的訊息。
     """
     if _is_json(user_input):
-        tf = parse_timefilter_from_json(user_input)
-        return constraints_to_where(tf)
+        return _json_to_handle(user_input)
 
     if not USE_SQLITE:
-        return _pg_json_path(user_input)
-    return _sqlite_glob_path(user_input)
+        return _json_to_handle(_pg_json_path(user_input))
+    # 已棄用的 SQLite 路徑:LLM 直接寫 GLOB 條件。代號只擋得住 agent 轉手時竄改,
+    # 擋不住這裡的 LLM 本身 —— 這也是 PostgreSQL 路徑改走 JSON 的原因之一。
+    sql = _sqlite_glob_path(user_input)
+    return sql if sql.startswith("ERROR:") else _issue_filter(sql, {})
 
 
 @deprecated(SQLITE_DEPRECATION_MSG)
@@ -177,10 +212,8 @@ def _pg_json_path(user_input: str) -> str:
 """
 
     text = _invoke_logged(llm, prompt, "pg_json")
-    text = text.removeprefix("```json").removesuffix("```").strip()
-    try:
-        tf = parse_timefilter_from_json(text)
-        return constraints_to_where(tf)
-    except Exception as e:
-        return f"ERROR: 無法解析時間條件({e})。輸入: {text}"
+    # 只回 LLM 產的 JSON 文字;解析、驗證、發代號都在 _json_to_handle
+    return text.removeprefix("```json").removesuffix("```").strip()
+
+
 register_tool(text_to_sql_tool)
