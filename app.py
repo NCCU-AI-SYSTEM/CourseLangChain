@@ -1,24 +1,35 @@
-import asyncio
-from contextlib import asynccontextmanager
-
-from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
-import json
-import logging
-import os
+# Logging first: everything imported below may log while importing, and the lifespan's
+# startup messages (device choice, CPU fallback preload) were lost while logging was only
+# configured once main.py got imported by the first /api/ask.
 from dotenv import load_dotenv
 
-from tools import course_info, session_moodle, session_profile, session_schedule
-from tools.mcp_tools import moodle_enabled, verify_moodle_login
+load_dotenv(override=True)
 
-from langfuse import get_client
-from langfuse.langchain import CallbackHandler
+import observability  # noqa: E402
 
-from paths import SEARCH_BACKEND, USE_SQLITE, check_contract
+observability.setup()
+
+import asyncio  # noqa: E402
+from contextlib import asynccontextmanager  # noqa: E402
+
+from fastapi import Body, FastAPI, HTTPException  # noqa: E402
+from fastapi.responses import StreamingResponse  # noqa: E402
+import json  # noqa: E402
+import logging  # noqa: E402
+import os  # noqa: E402
+
+from observability.context import add_secret, question_fields, request_id, set_session  # noqa: E402
+from observability.middleware import RequestContextMiddleware  # noqa: E402
+
+from tools import course_info, session_moodle, session_profile, session_schedule  # noqa: E402
+from tools.mcp_tools import moodle_enabled, verify_moodle_login  # noqa: E402
+
+from langfuse import get_client  # noqa: E402
+from langfuse.langchain import CallbackHandler  # noqa: E402
+
+from paths import SEARCH_BACKEND, USE_SQLITE, check_contract  # noqa: E402
 
 logger = logging.getLogger(__name__)
-
-load_dotenv(override=True)  # paths.py already did this; kept for direct runs
 
 os.environ.setdefault(
     "LANGFUSE_BASE_URL", os.getenv("LANGFUSE_BASE_URL", "http://localhost:3000")
@@ -45,14 +56,32 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+# Also answers unhandled exceptions (500 with the request id, traceback in the log and
+# GlitchTip); see observability/middleware.py for why not app.exception_handler(Exception).
+app.add_middleware(RequestContextMiddleware)
+
 
 public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
 secret_key = os.getenv("LANGFUSE_SECRET_KEY")
 if public_key and secret_key:
     langfuse_handler = CallbackHandler()
-    print(f"Langfuse tracing enabled: {os.getenv('LANGFUSE_BASE_URL')}")
+    logger.info("Langfuse tracing enabled", extra={"langfuse_base_url": os.getenv("LANGFUSE_BASE_URL")})
 else:
     langfuse_handler = None
+
+
+def _error_event(exc: BaseException) -> str:
+    """The SSE event for a failed answer: a readable message, the exception class and the
+    request id. Never str(exc): it can carry internal URLs, SQL or file paths."""
+    msg = f"抱歉,系統發生錯誤,暫時無法處理您的要求。({type(exc).__name__})"
+    payload = {"data": msg, "error": type(exc).__name__, "request_id": request_id.get()}
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _meta_event() -> str:
+    """First event of every answer: the request id, for the error message and bug reports.
+    Front ends that do not know the "meta" type ignore it."""
+    return f"data: {json.dumps({'type': 'meta', 'request_id': request_id.get()})}\n\n"
 
 
 _agent = None
@@ -99,7 +128,28 @@ async def _pump_agent(agent, question: str, session_id: str | None, queue: async
 
 
 async def generate_streaming(question: str, session_id: str | None = None):
-    """Generator for streaming response（帶心跳，避免長時間沉默被 proxy 切斷）。"""
+    """Generator for streaming response（帶心跳，避免長時間沉默被 proxy 切斷）。
+
+    Anything that fails here (also before the agent starts, e.g. building it) is answered as
+    an error event: the response has already started, so an exception escaping the
+    generator would only reach uvicorn, which logs it without the request id or redaction.
+    """
+    yield _meta_event()
+    inner = _stream_answer(question, session_id)
+    try:
+        async for event in inner:
+            yield event
+    except Exception as e:  # noqa: BLE001 - the response is already under way
+        logger.error("agent stream failed", exc_info=e, extra=question_fields(question))
+        yield _error_event(e)
+        yield f"data: {json.dumps({'data': 'SPECIAL_END_TOKEN'})}\n\n"
+    finally:
+        # closing the tab closes this generator; close the inner one now (its finally cancels
+        # the agent task) instead of whenever the interpreter finalises it
+        await inner.aclose()
+
+
+async def _stream_answer(question: str, session_id: str | None):
     agent = get_agent()
     queue: asyncio.Queue = asyncio.Queue()
     pump = asyncio.create_task(_pump_agent(agent, question, session_id, queue))
@@ -115,9 +165,9 @@ async def generate_streaming(question: str, session_id: str | None = None):
             if item is _STREAM_DONE:
                 break
             if isinstance(item, Exception):
-                # 用 data 欄位回可讀訊息、error 欄位放原文(前端兩個都會顯示)
-                msg = f"抱歉,系統發生錯誤,暫時無法處理您的要求。({type(item).__name__})"
-                yield f"data: {json.dumps({'data': msg, 'error': str(item)})}\n\n"
+                # traceback 進 log(與 GlitchTip),前端只拿到類別名稱與 request id
+                logger.error("agent stream failed", exc_info=item, extra=question_fields(question))
+                yield _error_event(item)
                 continue
             if not item:
                 continue
@@ -138,13 +188,13 @@ async def generate_streaming(question: str, session_id: str | None = None):
 
 async def generate_non_streaming(question: str, session_id: str | None = None):
     """Generator for non-streaming response (single chunk)."""
-    agent = get_agent()
+    yield _meta_event()
     try:
-        result = agent.invoke(question, thread_id=session_id)
+        result = get_agent().invoke(question, thread_id=session_id)
         yield f"data: {json.dumps({'data': result})}\n\n"
     except Exception as e:
-        msg = f"抱歉,系統發生錯誤,暫時無法處理您的要求。({type(e).__name__})"
-        yield f"data: {json.dumps({'data': msg, 'error': str(e)})}\n\n"
+        logger.error("agent invoke failed", exc_info=e, extra=question_fields(question))
+        yield _error_event(e)
 
     if langfuse_handler:
         get_client().flush()
@@ -161,6 +211,9 @@ async def main(question: str = "你好", stream: bool = True, session_id: str | 
         session_id: 對話識別碼。同一個 session_id 的多輪會共用上下文
             (追問「那第二門課的課綱?」要靠它)。不帶則視為一次性提問、無記憶。
     """
+    _register_session(session_id)
+    add_secret(question)
+    logger.info("ask", extra={"stream": stream, **question_fields(question)})
     gen = (
         generate_streaming(question, session_id)
         if stream
@@ -191,9 +244,19 @@ def _schedule_payload(session_id: str) -> dict:
     }
 
 
+def _register_session(session_id: str | None) -> None:
+    """Session context for the logs: its hash, and its secrets to redact. The Moodle student id
+    and password stored at login are secrets of every later request of the session too: an
+    MCP error message in a later answer can carry them."""
+    set_session(session_id)
+    if session_id:
+        add_secret(*session_moodle.secrets_for(session_id))
+
+
 def _require_session(session_id: str | None) -> str:
     if not session_id:
         raise HTTPException(status_code=400, detail="缺少 session_id")
+    _register_session(session_id)   # POST routes carry it in the body, which the middleware does not read
     return session_id
 
 
@@ -401,8 +464,10 @@ async def upload_profile(payload: dict = Body(...)):
         profile = session_profile.set_profile(session_id, record, current_term=_current_term())
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception:
-        raise HTTPException(status_code=400, detail="成績單解析失敗,請確認檔案格式")
+    except Exception as e:
+        # 只記例外類別:成績單內容不能進 log
+        logger.warning("transcript parse failed", extra={"exc_type": type(e).__name__})
+        raise HTTPException(status_code=400, detail="成績單解析失敗,請確認檔案格式") from None
 
     return session_profile.summary(profile)
 
@@ -431,6 +496,7 @@ async def login_moodle(payload: dict = Body(...)):
     session_id = _require_session(payload.get("session_id"))
     username = str(payload.get("username") or "").strip()
     password = str(payload.get("password") or "")
+    add_secret(username, password)
     if not username or not password:
         raise HTTPException(status_code=400, detail="請輸入學號與密碼")
     if len(username) > 32 or len(password) > 128:
@@ -463,4 +529,6 @@ async def logout_moodle(session_id: str | None = None):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # log_config=None: keep the JSON logging set up above; access_log=False: the middleware
+    # writes the access line without the query string (which holds the question)
+    uvicorn.run(app, host="0.0.0.0", port=8000, log_config=None, access_log=False)

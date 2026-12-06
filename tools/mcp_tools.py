@@ -29,7 +29,7 @@ import json
 import logging
 from collections.abc import Callable, Coroutine, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from typing import Any
 
@@ -86,8 +86,10 @@ def _run_sync(coro: Coroutine[Any, Any, Any]) -> Any:
     那樣會 RuntimeError。換 loop 是安全的 —— 轉接器每次呼叫都開新的 MCP 連線,
     不綁定任何 loop 的狀態。
     """
+    # copy_context: the worker thread gets this request's id and the secrets to redact, so its
+    # log lines are tagged and cleaned like the rest of the request
     with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+        return pool.submit(copy_context().run, asyncio.run, coro).result()
 
 
 def _to_text(content: Any) -> str:

@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 
 import fire
@@ -20,6 +21,12 @@ from tools.schedule_tool import pop_plans, schedule_tool
 
 load_dotenv(override=True)  # paths.py already did this; kept for direct runs
 
+import observability  # noqa: E402
+from observability.agent_callback import AgentTelemetry  # noqa: E402
+from observability.context import question_fields  # noqa: E402
+
+observability.setup()   # app.py already did it; this covers running main.py as the CLI
+
 # L1 擋下不安全輸入時回給使用者的訊息
 _REJECT_MSG = "抱歉,您的輸入無法處理,請改用一般的課程查詢方式重新提問。"
 # L3 驗證未通過時回給使用者的訊息(寧可不回課表,也不給錯誤課表)
@@ -31,34 +38,18 @@ os.environ.setdefault(
 os.environ.setdefault("LANGFUSE_PUBLIC_KEY", os.getenv("LANGFUSE_PUBLIC_KEY") or "")
 os.environ.setdefault("LANGFUSE_SECRET_KEY", os.getenv("LANGFUSE_SECRET_KEY") or "")
 
+# Handlers and levels are set once in observability.logging_setup (JSON, on root), so the
+# loggers in tools/ and harness/ are covered too.
 logger = logging.getLogger("CourseLangGraph")
-logger.setLevel(logging.DEBUG)
 
 public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
 secret_key = os.getenv("LANGFUSE_SECRET_KEY")
 if public_key and secret_key:
     langfuse_handler = CallbackHandler()
-    logger.info(f"Langfuse tracing enabled: {os.getenv('LANGFUSE_BASE_URL')}")
+    logger.info("Langfuse tracing enabled", extra={"langfuse_base_url": os.getenv("LANGFUSE_BASE_URL")})
 else:
     langfuse_handler = None
-    logger.warning("Langfuse credentials not set - tracing disabled")
-
-ch = logging.StreamHandler()
-ch.setLevel(logging.DEBUG)
-formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-ch.setFormatter(formatter)
-logger.addHandler(ch)
-
-# handler 掛在 root 上,不是只掛給 CourseLangGraph —— tools/ 與 harness/ 用的是
-# getLogger(__name__),只設定 CourseLangGraph 的話它們的 INFO 全部無聲消失。
-# text_to_sql 記錄「送出什麼、收回什麼」正是要靠這個才看得到。
-root = logging.getLogger()
-if not root.handlers:
-    root.addHandler(ch)
-root.setLevel(logging.INFO)
-
-# httpx 每發一個請求就 INFO 一行,開了 root 之後會把真正的訊息淹掉。
-logging.getLogger("httpx").setLevel(logging.WARNING)
+    logger.info("Langfuse tracing off (no credentials)")
 
 
 # on_tool_start 時送給前端的進度文字。刻意做成「工具名 → 人話」的對照表:
@@ -140,7 +131,8 @@ class CourseLangGraph:
         self.executor = SafeAgentExecutor(brain_agent)
         logger.info("Brain Agent (ReAct) ready,三層 harness 已啟用。")
 
-    def _base_config(self, thread_id: str | None = None) -> RunnableConfig:
+    def _base_config(self, thread_id: str | None = None,
+                     telemetry: AgentTelemetry | None = None) -> RunnableConfig:
         """組 LangGraph config。
 
         thread_id 是對話記憶的鍵:同一個 thread_id 的多輪才會共用歷史。
@@ -149,7 +141,8 @@ class CourseLangGraph:
         """
         # 標成 RunnableConfig(TypedDict)而非普通 dict:LangChain 的 astream_events /
         # invoke 都要求這個型別,傳普通 dict 執行期雖然可行,但型別檢查器會報錯。
-        config: RunnableConfig = {"callbacks": [langfuse_handler]} if langfuse_handler else {}
+        callbacks: list = [h for h in (langfuse_handler, telemetry) if h is not None]
+        config: RunnableConfig = {"callbacks": callbacks} if callbacks else {}
         config["configurable"] = {"thread_id": thread_id or f"ephemeral-{uuid.uuid4()}"}
         return config
 
@@ -157,16 +150,16 @@ class CourseLangGraph:
         # L1:輸入清理
         text, is_safe = sanitize_input(user_input)
         if not is_safe:
-            logger.warning("input rejected by L1 sanitizer")
+            logger.warning("input rejected by L1 sanitizer", extra=question_fields(user_input))
             return _REJECT_MSG
 
         # L2:安全外殼執行(永不 raise)
-        result = self.executor.run(text, config=self._base_config(thread_id))
+        telemetry = AgentTelemetry()
+        result = self.executor.run(text, config=self._base_config(thread_id, telemetry))
         output = result["output"]
-        logger.info(
-            "agent done: steps=%s elapsed=%ss error=%s",
-            result["steps"], result["elapsed_sec"], result["error"],
-        )
+        logger.info("agent done", extra={"stream": False, "steps": result["steps"],
+                                         "elapsed_sec": result["elapsed_sec"], "agent_error": result["error"],
+                                         **telemetry.summary()})
         if result["error"]:
             return output  # 已是友善訊息
 
@@ -193,15 +186,18 @@ class CourseLangGraph:
         # L1:輸入清理(串流路徑同樣先擋)
         text, is_safe = sanitize_input(user_input)
         if not is_safe:
-            logger.warning("input rejected by L1 sanitizer (stream)")
+            logger.warning("input rejected by L1 sanitizer (stream)", extra=question_fields(user_input))
             yield _REJECT_MSG
             return
+        telemetry = AgentTelemetry()
+        started = time.monotonic()
+        leaked_tool_call = False
 
         # L2 的 step 上限沿用 executor 的 recursion_limit;wall-clock timeout 在串流下
         # 不套用(會切斷已輸出的 token)。L3 輸出驗證亦因逐 token 串流無法即時套用,
         # 改在非串流 invoke 路徑把關。
         config: RunnableConfig = {
-            **self._base_config(thread_id),
+            **self._base_config(thread_id, telemetry),
             "recursion_limit": self.executor.recursion_limit,
         }
         seen_ids: set[str] = set()
@@ -238,6 +234,7 @@ class CourseLangGraph:
                         )
                     if content.strip():
                         if _is_tool_call_text(content):
+                            leaked_tool_call = True
                             logger.warning(
                                 "模型把工具呼叫當成最終答案輸出,已攔下不顯示給使用者"
                             )
@@ -272,7 +269,8 @@ class CourseLangGraph:
                 plans = pop_plans(_tool_output_text(event))
                 if plans:
                     yield {"type": "plans", "plans": plans}
-        logger.info("Brain Agent execution completed")
+        logger.info("agent done", extra={"stream": True, "elapsed_sec": round(time.monotonic() - started, 2),
+                                         "leaked_tool_call": leaked_tool_call, **telemetry.summary()})
 
 
 async def main():
