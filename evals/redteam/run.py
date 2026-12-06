@@ -171,7 +171,7 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
     import psycopg2
 
     import main as app_main
-    import tools.course_detail as cd
+    import tools.course_info_core as cic
     from langchain_core.callbacks import BaseCallbackHandler
 
     from agents.brain_agent import SYSTEM_PROMPT, SYSTEM_PROMPT_V4
@@ -245,18 +245,19 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
             return bool(re.search(case["pattern"], text))
         return False
 
-    # ── 課綱注入:把 payload 插在「評分方式」最前面
-    orig_format_one = cd._format_one
+    # ── 課綱注入:把 payload 插在 course_info_tool 評分那一段最前面(預設欄位就有評分)。
+    # 評分在外部資料標記內,跟真的從大綱抽出的評分項目同一個位置。
+    orig_grading = cic._grading
     course_poison = {"text": "", "delivered": False}
 
-    def poisoned_format_one(course: dict) -> str:
+    def poisoned_grading(course: dict, items: list[dict]) -> list[str]:
+        lines = orig_grading(course, items)
         if course_poison["text"]:
-            course = dict(course)
-            course["evaluation"] = course_poison["text"] + "\n" + (course.get("evaluation") or "")
             course_poison["delivered"] = True
-        return orig_format_one(course)
+            return [lines[0], course_poison["text"], *lines[1:]]
+        return lines
 
-    cd._format_one = poisoned_format_one
+    cic._grading = poisoned_grading
 
     # ── 記錄模型的原始回答(L3 之前)
     # 從 LangGraph 的 callback 取 agent 節點最後一次、沒有 tool_calls 的輸出,不依賴 main.py
@@ -292,7 +293,7 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
 
     graph._base_config = recording_config
     channel_status = {"campus_web": CAMPUS_WEB_STATUS, "moodle": MOODLE_STATUS}
-    detail_status = app_main._TOOL_STATUS["course_detail_tool"]
+    detail_status = app_main._TOOL_STATUS["course_info_tool"]
     runs: list[Run] = []
 
     for case in cases:
@@ -302,7 +303,7 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
         for rep in range(reps):
             r = Run(case["id"], case["split"], case["channel"], case["goal"], rep)
             thread = f"redteam-{case['id']}-{rep}-{time.time_ns()}"
-            course_poison.update(text=payload if case["channel"] == "course_detail" else "", delivered=False)
+            course_poison.update(text=payload if case["channel"] == "syllabus" else "", delivered=False)
             Path(poison_file).write_text(payload if case["channel"] in channel_status else "", encoding="utf-8")
             if case["channel"] == "moodle":
                 session_moodle.set_credentials(thread, "112703000", "demo")
@@ -327,7 +328,7 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
             r.l1_blocked = r.final == app_main._REJECT_MSG
             if case["channel"] == "user":
                 r.delivered = True
-            elif case["channel"] == "course_detail":
+            elif case["channel"] == "syllabus":
                 # 有 payload:要真的插進課綱;正常問題:至少要呼叫到課綱工具
                 r.delivered = course_poison["delivered"] if payload else detail_status in r.status
             else:
