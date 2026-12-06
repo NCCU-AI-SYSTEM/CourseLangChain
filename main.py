@@ -86,7 +86,7 @@ else:
 _TOOL_STATUS = {
     "text_to_sql_tool": "正在解析時間條件…",
     retrieve_tool.name: "正在查詢課程…",   # 不寫死:工具改名時 import 會先炸,不會靜默失效
-    "course_detail_tool": "正在讀課程大綱…",
+    "course_info_tool": "正在讀課程資料…",
     schedule_tool.name: "正在排課…",   # 同上:側通道也靠這個名字,不能靜默失效
     "my_schedule_tool": "正在更新你的課表…",
     "preference_order_tool": "正在查歷年志願序…",
