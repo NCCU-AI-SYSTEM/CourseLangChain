@@ -28,10 +28,10 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 
 # 可用工具
 1. text_to_sql_tool(user_input: str) -> str
-   將時間限制轉成 SQL WHERE 子句。回傳值要當作下一步 retrieve_tool 的 sql_filter。
+   將時間限制轉成篩選代號(形如 filter-3fa2c1b09d7e)。回傳值要原樣當作下一步 retrieve_tool 的 sql_filter。
 2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
    檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
-   查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
+   查課與排課都用這個。有時間限制時把 text_to_sql_tool 回傳的代號原樣帶入 sql_filter;排課時 top_k 建議 20。
 3. course_detail_tool(course_name: str, course_id: Optional[str]) -> str
    查詢「單一門」課的詳細資料(教學內容、評分、教科書、上課方式、備註等)。
    若使用者是在前一輪課表結果之後追問某門課,務必把該課的 course_id 一起帶入,以免比對到多筆同名課。
@@ -134,10 +134,10 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 # 舊 prompt 改了這幾段的字,import 時就會失敗,不會靜靜地留下提到不存在工具的說明。
 _V4_REPLACEMENTS = [
     ("""1. text_to_sql_tool(user_input: str) -> str
-   將時間限制轉成 SQL WHERE 子句。回傳值要當作下一步 retrieve_tool 的 sql_filter。
+   將時間限制轉成篩選代號(形如 filter-3fa2c1b09d7e)。回傳值要原樣當作下一步 retrieve_tool 的 sql_filter。
 2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
    檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
-   查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
+   查課與排課都用這個。有時間限制時把 text_to_sql_tool 回傳的代號原樣帶入 sql_filter;排課時 top_k 建議 20。
 3. course_detail_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
    檢索「多門」課程候選,查課與排課都用這個。參數與回傳格式見工具說明;重點:query 傳學生的需求原句,
    接續上文的追問補成完整一句(「那星期四的呢」→「星期四的機器學習」);回傳第二行的檢索狀態照通用規則處理;

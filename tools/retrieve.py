@@ -43,6 +43,7 @@ from tools.course_code import is_course_id
 from utils.zh_tokenize import tokenize
 
 from .registry import register_tool
+from .text_to_sql import resolve_filter
 
 logger = logging.getLogger(__name__)
 
@@ -369,15 +370,18 @@ LIMIT %(top_k)s
 """
 
 
-def _pg_retrieve(keyword: str, top_k: int, sql_filter: str) -> str:
+def _pg_retrieve(keyword: str, top_k: int, where: str, filter_params: dict) -> str:
     import psycopg2
     import psycopg2.extras
 
     from paths import DATABASE_URL, RRF_CANDIDATES, RRF_K
 
-    filter_sql = f" AND {sql_filter.replace('%', '%%')}" if sql_filter else ""
+    # where 來自 constraints_to_where:字串值已是 %(f_xxx)s 佔位,不能再把 % 跳脫。
+    # 加括號讓整串條件跟前面的學期鎖是 AND 關係,不會被條件裡的 OR 拆開。
+    filter_sql = f" AND ({where})" if where else ""
 
     params = {
+        **filter_params,
         "bm25_q": keyword,
         "year": COURSE_YEAR,
         "sem": COURSE_SEMESTER,
@@ -961,7 +965,8 @@ def _retrieve_tool_legacy(keyword: str, top_k: int = 10, sql_filter: str = "") -
     參數:
     - keyword: 想找的課程描述(如「人工智慧」「資料庫」)
     - top_k: 最多回傳幾門候選(查課用預設即可;排課建議 20)
-    - sql_filter: 可選的 SQL WHERE 子句(由 text_to_sql_tool 產生),用來過濾時段;沒有就留空
+    - sql_filter: 可選的篩選代號(text_to_sql_tool 的回傳值,形如 filter-3fa2c1b09d7e),
+      原樣填入,用來過濾時段;沒有時間限制就留空
 
     回傳:編號候選清單,每門含 **course_id(13 位)**、課名、時間、老師、學分。
     要排課時,把這些 course_id 用逗號接起來傳給 schedule_tool。
@@ -969,10 +974,20 @@ def _retrieve_tool_legacy(keyword: str, top_k: int = 10, sql_filter: str = "") -
     try:
         if sql_filter and sql_filter.startswith("ERROR:"):
             return f"ERROR: 時間過濾條件無效，請重新執行 text_to_sql_tool。原始錯誤: {sql_filter[len('ERROR:'):]}"
+        # 只接受 text_to_sql_tool 發出的代號,不接受 SQL —— 見 text_to_sql.py 的 _FILTER_CACHE
+        where, filter_params = "", {}
+        if sql_filter.strip():
+            resolved = resolve_filter(sql_filter)
+            if resolved is None:
+                return (
+                    "ERROR: 時間過濾條件無效，請重新執行 text_to_sql_tool。"
+                    "sql_filter 只接受 text_to_sql_tool 回傳的篩選代號,請原樣填入。"
+                )
+            where, filter_params = resolved
         if USE_SQLITE:
-            return _sqlite_retrieve(keyword, top_k, sql_filter)
+            return _sqlite_retrieve(keyword, top_k, where)
         else:
-            return _pg_retrieve(keyword, top_k, sql_filter)
+            return _pg_retrieve(keyword, top_k, where, filter_params)
     except FileNotFoundError as e:
         return f"ERROR: 找不到檢索索引({e.filename or e})。{_MISSING_ARTIFACT_HINT}"
     except sqlite3.Error as e:

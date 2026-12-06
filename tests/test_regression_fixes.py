@@ -116,15 +116,15 @@ def test_query_courses_sql_filter() -> None:
     if not db_available():
         skip(DB_SKIP_REASON)
         return
-    from tools.constraints import constraints_to_where, parse_timefilter_from_json
     from tools.retrieve import retrieve_tool
+    from tools.text_to_sql import text_to_sql_tool
 
-    # 用 text_to_sql 實際會產出的格式(JSON 條件 → constraints_to_where)。
+    # 用 text_to_sql 實際會產出的東西(JSON 條件 → 篩選代號;JSON 輸入不經過 LLM)。
     # 以前寫死 SQLite 的 `time GLOB '*三*'`,換到 PostgreSQL 後每次都是語法錯誤,
     # 而 ERROR 被當成「查無結果」略過 —— 這條回歸測試從換資料庫起就沒有真正跑過。
-    flt = constraints_to_where(parse_timefilter_from_json(
-        '{"include_times": [{"weekday": 3, "start_hour": 0, "end_hour": 24}]}'
-    ))
+    flt = text_to_sql_tool.invoke(
+        {"user_input": '{"include_times": [{"weekday": 3, "start_hour": 0, "end_hour": 24}]}'}
+    )
 
     def ids_for(kw: str) -> list[str] | None:
         out = retrieve_tool.invoke({"keyword": kw, "sql_filter": flt, "top_k": 5})
