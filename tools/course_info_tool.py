@@ -36,7 +36,11 @@ from .registry import register_tool
 
 logger = logging.getLogger(__name__)
 
+_CONNECT_TIMEOUT_SEC = 3
 _STATEMENT_TIMEOUT_MS = 3000
+# 連線參數一次設好:連不上 3 秒放棄;每句 SQL 3 秒;交易一律唯讀。最多 8 句(含檢查表存在),
+# 最壞約 25 秒,遠低於 harness 的總時限(AGENT_TIMEOUT_SEC,預設 600)。
+_CONNECT_OPTIONS = f"-c statement_timeout={_STATEMENT_TIMEOUT_MS} -c default_transaction_read_only=on"
 TERM = f"{COURSE_YEAR}{COURSE_SEMESTER}"
 
 _COURSE_SQL = """
@@ -59,6 +63,10 @@ _CHILD_SQL = {
                                       "WHERE course_id = ANY(%s) ORDER BY course_id, week"),
 }
 _PREREQ_SQL = "SELECT course_id, mention FROM v4.prereq WHERE course_id = ANY(%s)"
+
+class V4DataMissing(Exception):
+    """資料庫沒有 v4 schema(資料包太舊)。訊息直接回給模型。"""
+
 
 _NO_V4 = ("ERROR: 資料庫裡沒有 v4 結構化資料(v4.course)。"
           "請用 ops.deploy 換上 contract 第 9 版以後的資料包。")
@@ -111,13 +119,12 @@ def fetch_info(ids: list[str], fields: tuple[str, ...]) -> dict[str, dict]:
     import psycopg2
     import psycopg2.extras
 
-    conn = psycopg2.connect(DATABASE_URL)
+    conn = psycopg2.connect(DATABASE_URL, connect_timeout=_CONNECT_TIMEOUT_SEC, options=_CONNECT_OPTIONS)
     conn.set_session(readonly=True)
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        cur.execute("SET statement_timeout = %s", (_STATEMENT_TIMEOUT_MS,))
         if not _table_exists(cur, "v4.course"):
-            raise LookupError(_NO_V4)
+            raise V4DataMissing(_NO_V4)
         cur.execute(_COURSE_SQL, (ids,))
         data = {r["course_id"]: {"course": dict(r)} for r in cur.fetchall()}
         if not data:
@@ -183,7 +190,7 @@ def course_info_tool(course_ids: str, fields: str = "") -> str:
         data = fetch_info(current, wanted) if current else {}
         body = format_info(ids, data, wanted, term=TERM)
         return "\n".join(notes + [body]) if notes else body
-    except LookupError as e:
+    except V4DataMissing as e:
         return str(e)
     except Exception as e:  # noqa: BLE001 — tool 合約:失敗回字串
         logger.exception("course_info_tool failed")
