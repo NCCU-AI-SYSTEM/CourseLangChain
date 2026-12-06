@@ -72,6 +72,9 @@ scheduling_test v5.0(`2dd2834`)的查詢端,資料是成品裡的 `v4` schema(Co
 - `retrieve_tool(query, top_k)` 吃學生的原句。規劃器(`V4_PLANNER_MODEL`,預設 `gemma4:e4b`,走
   OpenAI 相容端點)只填主題、指名課程與老師、系所、偏好、意圖;星期、時段、語言、學分、課別、
   通識類別由規則(`course_search/slots.py`)抽。Brain Agent 不再有 `text_to_sql_tool`。
+- 規劃器一次請求最多等 `V4_PLANNER_TIMEOUT` 秒(預設 20,含 429 重試)。端點停掉、卡住或回傳壞掉時,
+  只用原句與規則搜尋,log 記一行 warning,回傳第一行寫「規劃器沒有回應」。這個上限只管規劃器;
+  Brain Agent 的 LLM 呼叫走 `utils/llm.py`,不受影響。
 - 只用 e5 向量(`v4_embed_model`),不跑字元 BM25;前 20 名在 GPU 上用 Qwen3-Reranker-0.6B 重排。
 - 有上傳成績單時,從 session profile 組出學生身分,過濾修不了的班別並標註限本系、必修灌檔等。
 - GPU 優先:`V4_DEVICE=auto` 在有 CUDA 且可用 VRAM >= 4 GB 時用 cuda(e5 用 fp16、開重排),
