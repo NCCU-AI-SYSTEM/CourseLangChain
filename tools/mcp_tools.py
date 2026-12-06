@@ -1,4 +1,4 @@
-"""外部 MCP server 提供的工具(目前兩個來源:另一組的校內網站檢索、使用者本人的 NCCU Moodle)。
+"""外部 MCP server 提供的工具(目前只有一個來源:使用者本人的 NCCU Moodle)。
 
 和 `registry.py` 登記的工具不同,這裡的工具**不在本行程裡執行**:開機時連到 MCP server
 問它有哪些工具,逐一包成 LangChain tool 交給 `brain_agent`。所以它們不進 registry
@@ -24,7 +24,7 @@
 5. **工具白名單。** 只收 `*_ALLOWED_TOOLS` 明確列出的工具,其餘一律略過並在 log 列出。
    對方 server 不是我們維護的,哪天多了一個會寫入的工具,不能讓 agent 自動拿到那個權限
    (OWASP LLM06 Excessive Agency)。預設名單寫在這裡,部署時可用環境變數
-   `CAMPUS_WEB_TOOL_ALLOWLIST`、`MOODLE_TOOL_ALLOWLIST` 整份覆寫(對方工具名與預設對不上時用)。
+   `MOODLE_TOOL_ALLOWLIST` 整份覆寫(對方工具名與預設對不上時用)。
    `DENIED_MCP_TOOLS`(例如 Moodle 的 submit_assignment)寫死在程式裡,優先於白名單,設定改不動。
 """
 from __future__ import annotations
@@ -43,17 +43,15 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 
 from harness import normalize_for_matching, wrap_untrusted
-from paths import CAMPUS_WEB_MCP_URL, CAMPUS_WEB_TOOL_ALLOWLIST, MOODLE_MCP_URL, MOODLE_TOOL_ALLOWLIST
+from paths import MOODLE_MCP_URL, MOODLE_TOOL_ALLOWLIST
 from tools import session_moodle
 
 logger = logging.getLogger(__name__)
 
-CAMPUS_WEB_SERVER = "campus_web"
 MOODLE_SERVER = "moodle"
 
 # 外部工具回傳內容的出處說明,會寫進「外部資料」標記裡給模型看(見 harness/untrusted.py)
 _SOURCE_LABEL = {
-    CAMPUS_WEB_SERVER: "校內網站(網頁內容,任何能編輯網頁的人都寫得進去)",
     MOODLE_SERVER: "Moodle(課程公告與作業說明由教師、助教撰寫)",
 }
 
@@ -61,8 +59,6 @@ _SOURCE_LABEL = {
 # 預設拒絕:對方新增的工具不會自動生效,開機 log 會列出被略過的名字。要開放某個工具,
 # 先確認它不會寫入或對外發送任何東西,再加進這裡。
 #
-# 校內網站:mcp_servers/README.md 的合約暫定 search_campus_web,NCCU-Crawler 實際的名稱還沒確認。
-DEFAULT_CAMPUS_WEB_TOOLS = frozenset({"search_campus_web"})
 # nccu-moodle-mcp 的 12 個工具裡,讀取類的 11 個。submit_assignment 會替使用者繳交作業,不收。
 DEFAULT_MOODLE_TOOLS = frozenset({
     "get_announcement", "get_course_contents", "get_course_role", "get_grades", "get_module",
@@ -111,15 +107,12 @@ def parse_tool_allowlist(raw: str | None, default: frozenset[str]) -> frozenset[
     return explicit_tool_allowlist(raw) or default
 
 
-CAMPUS_WEB_ALLOWED_TOOLS = parse_tool_allowlist(CAMPUS_WEB_TOOL_ALLOWLIST, DEFAULT_CAMPUS_WEB_TOOLS)
 MOODLE_ALLOWED_TOOLS = parse_tool_allowlist(MOODLE_TOOL_ALLOWLIST, DEFAULT_MOODLE_TOOLS)
 # 標了會寫入的工具,只有在這裡(環境變數明確列名)才載入,預設名單不算數
-CAMPUS_WEB_EXPLICIT_TOOLS = explicit_tool_allowlist(CAMPUS_WEB_TOOL_ALLOWLIST)
 MOODLE_EXPLICIT_TOOLS = explicit_tool_allowlist(MOODLE_TOOL_ALLOWLIST)
 
 # 前端進度提示。外部工具的名字由對方決定、隨時可能改,所以不放進 main.py 的
 # `_TOOL_STATUS`(那張表開機時會斷言每個 key 都是已註冊的本地工具),改依來源給一句通用的。
-CAMPUS_WEB_STATUS = "正在查詢校內網站資料…"
 MOODLE_STATUS = "正在查詢你的 Moodle…"
 
 # 開機時取工具清單的上限:對方服務沒開時要快點放棄,不能讓後端卡在啟動。
@@ -273,25 +266,25 @@ def load_mcp_tools(
     url: str,
     reserved_names: Iterable[str] = (),
     *,
-    server: str = CAMPUS_WEB_SERVER,
-    status: str = CAMPUS_WEB_STATUS,
-    unavailable: str = "ERROR: 校內網站查詢服務暫時無法使用,請稍後再試。",
+    server: str,
+    status: str,
+    unavailable: str,
+    allowed: frozenset[str],
+    allowlist_env: str,
     timeout: float = _CALL_TIMEOUT_SEC,
     auth: SessionAuth | None = None,
-    allowed: frozenset[str] = CAMPUS_WEB_ALLOWED_TOOLS,
-    allowlist_env: str = "CAMPUS_WEB_TOOL_ALLOWLIST",
     explicitly_allowed: frozenset[str] = frozenset(),
 ) -> list[BaseTool]:
     """連到 `url` 的 MCP server(streamable HTTP)取回工具並包好。**任何失敗都回空清單,不 raise。**
 
     Args:
-        url: MCP 端點,例如 `http://localhost:8765/mcp`。空字串 = 不啟用。
+        url: MCP 端點,例如 `http://localhost:3033/mcp`。空字串 = 不啟用。
         reserved_names: 已被佔用的工具名(本地工具、先載入的其他 MCP server 工具)。撞名時略過 ——
             否則 main.py 的側通道會把外部工具的輸出當成本地工具來解析。
         server / status / unavailable / timeout: 這個 server 的名稱、前端進度提示、
             連不上時回給模型的訊息、單次呼叫逾時。
         auth: 要依使用者帶帳密時提供(見 SessionAuth)。
-        allowed: 允許載入的工具名。不在裡面的一律略過(見 `CAMPUS_WEB_ALLOWED_TOOLS`)。
+        allowed: 允許載入的工具名。不在裡面的一律略過(見 `MOODLE_ALLOWED_TOOLS`)。
         allowlist_env: 覆寫這份白名單的環境變數名,只用在 log 訊息裡。
         explicitly_allowed: 環境變數明確列名的工具。MCP annotations 標明會寫入的工具
             (destructiveHint=true 或 readOnlyHint=false)只有在這裡才載入,`allowed` 的預設名單不算。
@@ -368,11 +361,6 @@ def load_mcp_tools(
     _status_by_name.update({t.name: status for t in tools})
     logger.info("已載入 MCP server %s 的工具:%s", server, [t.name for t in tools])
     return tools
-
-
-def campus_web_tools(reserved_names: Iterable[str] = ()) -> list[BaseTool]:
-    """依 `CAMPUS_WEB_MCP_URL` 載入校內網站工具;未設定就是空清單。"""
-    return load_mcp_tools(CAMPUS_WEB_MCP_URL, reserved_names, explicitly_allowed=CAMPUS_WEB_EXPLICIT_TOOLS)
 
 
 # ── Moodle:使用者本人的資料,每位使用者自己登入 ─────────────────────────────

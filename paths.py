@@ -67,20 +67,15 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL")
 
 # ── External MCP tools (env) ─────────────────────────────────────────────────
 
-# 另一組維護的校內網站檢索服務(MCP streamable HTTP 端點,例如 http://localhost:8765/mcp)。
-# 留空 = 不啟用:agent 只有本地的課程工具,行為與加入 MCP 之前完全相同。
-# 設了但連不上也只會 log 警告、照常啟動(見 tools/mcp_tools.py)。
-CAMPUS_WEB_MCP_URL = os.getenv("CAMPUS_WEB_MCP_URL", "").strip()
-
 # 使用者本人的 NCCU Moodle(Daniel 維護的 nccu-moodle-mcp,例如 http://localhost:3033/mcp)。
 # 帳密**不在這裡**:每位使用者在網頁上自己登入,只存在後端記憶體(見 tools/session_moodle.py)。
-# 留空 = 不啟用。
+# 留空 = 不啟用:agent 只有本地的課程工具,行為與加入 MCP 之前完全相同。
+# 設了但連不上也只會 log 警告、照常啟動(見 tools/mcp_tools.py)。
 MOODLE_MCP_URL = os.getenv("MOODLE_MCP_URL", "").strip()
 
-# 外部 MCP 工具的白名單覆寫,逗號分隔的工具名。留空 = 用 tools/mcp_tools.py 的預設名單;
+# Moodle MCP 的白名單覆寫,逗號分隔的工具名。留空 = 用 tools/mcp_tools.py 的預設名單;
 # 設了就整份取代預設。只放確認過是唯讀的工具;tools/mcp_tools.py 的 DENIED_MCP_TOOLS(例如 Moodle 的
 # submit_assignment)優先於這裡,列進來也不會載入。
-CAMPUS_WEB_TOOL_ALLOWLIST = os.getenv("CAMPUS_WEB_TOOL_ALLOWLIST", "")
 MOODLE_TOOL_ALLOWLIST = os.getenv("MOODLE_TOOL_ALLOWLIST", "")
 
 # ── Data files ───────────────────────────────────────────────────────────────
