@@ -1,11 +1,12 @@
 """Agent 層的 L3 規則:不屬於任何單一工具、但每一則最終回答都要過的檢查。
 
-import 這個模組就會登記 V2、V4、V5;V3 需要完整的 system prompt,由 brain_agent 組好
+import 這個模組就會登記 V4、V5;V3 需要完整的 system prompt,由 brain_agent 組好
 prompt 之後呼叫 `protect_system_prompt()` 登記。排課的衝堂檢查(V1)在 tools/schedule_tool.py。
+課號與課程屬性的核對(原本的 V2 課號落地)由 harness/grounding 負責,在 main.py 的
+`_finalize_answer` 先於這些規則執行;它用工具輸出當證據,也查當期資料庫。
 
 | 編號 | 規則           | 方式 | 防的是什麼                                   |
 |------|----------------|------|----------------------------------------------|
-| V2   | 課號落地       | 擋下 | 模型編出不存在的課號(OWASP LLM09)          |
 | V3   | 系統提示洩漏   | 擋下 | 回答照貼 system prompt(OWASP LLM07)        |
 | V4   | 外部連結       | 改寫 | 用連結把資料帶到外部網域(OWASP LLM05)      |
 | V5   | 工具呼叫外洩   | 擋下 | 小模型把工具呼叫寫成文字當答案               |
@@ -19,47 +20,9 @@ import logging
 import re
 from urllib.parse import urlsplit
 
-from harness import current_context, register_rewriter, register_validator
+from harness import register_rewriter, register_validator
 
 logger = logging.getLogger(__name__)
-
-
-# ── V2 課號落地 ────────────────────────────────────────────────────────────
-
-# 課號的認法用 tools/course_code.find_course_ids:科目代號可含大寫字母(1151044M01001),
-# 學年、學期要合理、前後不接英數字,所以 ISBN 之類的 13 位數字不會被當成課號。
-
-COURSE_ID_MESSAGE = (
-    "抱歉,這次的回答提到了本學期查不到的課號,為了避免給你錯誤的資訊,已經攔下。"
-    "請重新查詢一次,或直接告訴我課名。"
-)
-
-
-def check_course_ids(output: str) -> tuple[bool, str]:
-    """回答裡的每個 13 碼課號都必須存在於當期資料庫。
-
-    使用者自己輸入的課號不算:回答「課號 X 查無此課」是正確行為,不能因為覆述就擋下。
-    資料庫連不上時放行並記錄錯誤 —— 那時檢索也已經失效,回答本來就拿不到真實課號;
-    為了這條規則讓所有回答都失敗,只會把一個故障變成兩個。
-    """
-    from tools.course_code import find_course_ids  # 延後載入,與下面的 session_schedule 一致
-
-    ids = set(find_course_ids(output))
-    ids -= set(find_course_ids(current_context().get("user_input", "")))
-    if not ids:
-        return True, ""
-
-    from tools.session_schedule import existing_course_ids  # 延後載入:避免循環 import
-
-    try:
-        found = existing_course_ids(sorted(ids))
-    except Exception as e:  # noqa: BLE001
-        logger.error("V2 課號驗證查不到資料庫,本次放行:%s", e)
-        return True, ""
-    missing = sorted(ids - found)
-    if missing:
-        return False, f"回答含當期不存在的課號:{missing}"
-    return True, ""
 
 
 # ── V3 系統提示洩漏 ────────────────────────────────────────────────────────
@@ -260,8 +223,6 @@ def check_tool_call_leak(output: str) -> tuple[bool, str]:
     return True, ""
 
 
-# 登記順序就是執行順序(第一個失敗就停):便宜、常見的先跑,要查資料庫的 V2 放後面。
-# V3 由 brain_agent 組好 prompt 後才登記,排在這兩個之後。
+# 登記順序就是執行順序(第一個失敗就停)。V3 由 brain_agent 組好 prompt 後才登記,排在後面。
 register_validator("tool_call_leak", check_tool_call_leak, user_message=TOOL_CALL_LEAK_MESSAGE)
-register_validator("course_id_grounding", check_course_ids, user_message=COURSE_ID_MESSAGE)
 register_rewriter("external_links", strip_external_links)

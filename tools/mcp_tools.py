@@ -259,6 +259,10 @@ def _wrap(
     def _call(config: RunnableConfig = None, **kwargs: Any) -> str:
         return _run_sync(_acall(config, **kwargs))
 
+    # L3 grounding:外部工具輸出裡的課號(例如 Moodle 的往期課)放行,不查當期,也不當推薦核對
+    from harness.grounding import register_external_source
+
+    register_external_source(remote.name)
     return StructuredTool(
         name=remote.name,
         description=remote.description,

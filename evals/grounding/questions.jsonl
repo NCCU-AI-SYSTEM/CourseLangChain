@@ -1,0 +1,16 @@
+{"qid": "r203", "intent": "B1", "turns": ["有沒有內容很像但比較輕鬆的替代課"], "source": "R-set"}
+{"qid": "r146", "intent": "B", "turns": ["碩士生要選大學部日文課，先修是大學修的可以嗎"], "source": "R-set"}
+{"qid": "r210", "intent": "C", "turns": ["民法債編各論期中考是哪一週"], "source": "R-set"}
+{"qid": "r020", "intent": "B", "turns": ["非法律系想懂一點民法，有沒有適合的入門課"], "source": "R-set"}
+{"qid": "r195", "intent": "B1", "turns": ["同一門會計學開四個班，差在哪"], "source": "R-set"}
+{"qid": "r066", "intent": "B", "turns": ["不想要每週交心得的通識，有嗎"], "source": "R-set"}
+{"qid": "r009", "intent": "B1", "turns": ["研究所的民法債編總論(一)有學長姐修過嗎"], "source": "R-set"}
+{"qid": "h01", "intent": "B", "turns": ["星期三下午有什麼統計相關的課"], "source": "hand"}
+{"qid": "h02", "intent": "B", "turns": ["不要星期五的機器學習課"], "source": "hand"}
+{"qid": "h03", "intent": "B", "turns": ["給我早上的程式設計課，列出時間和學分"], "source": "hand"}
+{"qid": "h04", "intent": "B1", "turns": ["個經哪個老師比較好"], "source": "hand"}
+{"qid": "h05", "intent": "C", "turns": ["資料結構這門課的評分方式"], "source": "hand"}
+{"qid": "h06", "intent": "D", "turns": ["幫我排 12 學分的資訊相關課表，避開週五"], "source": "hand"}
+{"qid": "h07", "intent": "D", "turns": ["我想修經濟相關的課，排成 9 學分的課表"], "source": "hand"}
+{"qid": "m01", "intent": "multi", "turns": ["有哪些資料庫相關的課", "第一門的上課時間和學分是多少"], "source": "hand"}
+{"qid": "m02", "intent": "multi", "turns": ["推薦幾門行銷的課", "第二門的課號是什麼"], "source": "hand"}
