@@ -21,6 +21,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 
 from harness.untrusted import wrap_untrusted
@@ -162,6 +163,19 @@ def _one_line(value: object, empty: str = "－") -> str:
     return " ".join(str(value or "").split()) or empty
 
 
+def _teachers(raw: object) -> str:
+    """v4.course.teachers 是 JSON 陣列文字(["林基煌", "屠美亞"]),寫成 林基煌、屠美亞。"""
+    text = str(raw or "").strip()
+    if text.startswith("["):
+        try:
+            names = json.loads(text)
+        except ValueError:
+            names = None
+        if isinstance(names, list):
+            return _one_line("、".join(str(n).strip() for n in names if str(n).strip()))
+    return _one_line(text)
+
+
 def _basic(cid: str, c: dict) -> list[str]:
     kind = _one_line(c.get("ge_category") or c.get("kind_label"))
     count, limit = c.get("enroll_count"), c.get("enroll_limit")
@@ -169,7 +183,7 @@ def _basic(cid: str, c: dict) -> list[str]:
     lines = [
         f"- 課程名稱：{_one_line(c.get('name'))}",
         f"- 課程編號：{cid}",
-        f"- 授課老師：{_one_line(c.get('teachers'))}",
+        f"- 授課老師：{_teachers(c.get('teachers'))}",
         f"- 上課時間：{_one_line(c.get('time_raw'), '未定')}",
         f"- 語言：{_one_line(c.get('lang'))}｜類別：{kind}｜開課單位：{_one_line(c.get('dept_name'))}"
         f"｜教室：{_one_line(c.get('classroom_raw'))}｜選課結果人數/上限：{people}",

@@ -259,6 +259,14 @@ def test_free_text_inside_marker():
         assert text in inside and text not in before, text
 
 
+def test_teachers_json_array_joined():
+    # v4.course.teachers 是 JSON 陣列文字(hopelab 真資料庫:全部都是);要寫成跟 public.course 一樣的人名
+    out = format_info([ID_A], {ID_A: {"course": _course(teachers='["林基煌", "屠美亞"]')}}, ("basic",), term=TERM)
+    assert "- 授課老師：林基煌、屠美亞" in out.splitlines()
+    out = format_info([ID_A], {ID_A: {"course": _course(teachers="[]")}}, ("basic",), term=TERM)
+    assert "- 授課老師：－" in out.splitlines()
+
+
 def test_unknown_credits_line_omitted():
     # p16 LOW-3:學分不明時不寫「學分：?」,否則回覆核對會把回覆的學分「更正」成 ?
     out = format_info([ID_A], {ID_A: {"course": _course(credits=None)}}, ("basic",), term=TERM)
@@ -310,7 +318,10 @@ def test_tool_reports_ignored_fields():
 # ── fetch_info 用假連線(不需要資料庫) ─────────────────────────────────────
 
 class _FakeCursor:
-    """依 SQL 開頭回假資料;記下每一句 SQL 與參數。"""
+    """依 SQL 開頭回假資料;記下每一句 SQL 與參數。
+
+    跟 fetch_info 用的 RealDictCursor 一樣,每一列都是 dict(欄名 -> 值),不能用位置取值。
+    """
 
     def __init__(self, db: dict) -> None:
         self.db, self.sql, self._rows = db, [], []
@@ -318,7 +329,8 @@ class _FakeCursor:
     def execute(self, sql: str, params=None) -> None:
         self.sql.append((sql, params))
         if "to_regclass" in sql:
-            self._rows = [(params[0] in self.db["tables"],)]
+            alias = sql.rsplit(" AS ", 1)[1].strip() if " AS " in sql else "?column?"
+            self._rows = [{alias: params[0] in self.db["tables"]}]
         elif "FROM v4.course" in sql:
             self._rows = [r for r in self.db["course"] if r["course_id"] in params[0]]
         elif "FROM public.course" in sql:
