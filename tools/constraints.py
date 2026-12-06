@@ -15,9 +15,55 @@ LANGS = frozenset({
     "中文", "英文", "日文", "德文", "韓文", "土耳其文", "阿拉伯文",
     "西班牙文", "法文", "俄文", "泰文", "越南文", "印尼文", "其他",
 })
-KINDS = (1, 2, 3, 4)
 _POINT_MAX = 20  # 當期學分是 0~4;這只是擋 NaN / Infinity 與明顯亂填
 _UNIT_MAX_LEN = 30
+
+# 課程類別 → WHERE 條件。模型只填中文類別,代碼對照只存在這裡。
+#
+# kind 的意義是從 115-1 資料逐一查出來的,不是看欄位名猜的:
+#   1 = 必修(104 門體育課也在這裡)   2 = 選修   3 = 群修(系上分群選修)
+#   4 = 通識(lmtkind 標示中文/外文/人文/社會/自然/資訊/書院通識)   0 = 跨領域通識
+# 舊版讓模型直接填數字,prompt 又寫成「3=通識、4=體育」:結果「通識課」篩出的全是
+# 群修、「體育課」篩出的全是通識,而且「通識」本來就橫跨兩個代碼,一個數字表達不了。
+#
+# 體育用課名判斷:體育課全部以「體育」開頭(開課單位都是體育室),kind 卻和系必修
+# 一樣是 1。所以「必修」要扣掉體育 —— 使用者說必修,指的是系上的必修。
+# 用 substr 而不是 LIKE '體育%':WHERE 會和 %(f_xxx)s 參數一起送進 psycopg2,
+# 裸的 % 會被當成佔位符的開頭。
+CATEGORY_SQL: dict[str, str] = {
+    "必修": "(kind = 1 AND substr(name, 1, 2) <> '體育')",
+    "選修": "kind = 2",
+    "群修": "kind = 3",
+    "通識": "kind IN (0, 4)",
+    "體育": "substr(name, 1, 2) = '體育'",
+}
+_CATEGORY_ALIASES = {
+    "系必修": "必修",
+    "專業必修": "必修",
+    "專業選修": "選修",
+    "專業群修": "群修",
+    "跨領域通識": "通識",
+}
+# 模型常把沒問到的欄位填成「不限」之類的值,這些視同沒填,不是錯誤
+_CATEGORY_UNSET = frozenset({"不限", "無", "全部", "任何", "任意", "none", "null"})
+
+
+def _normalize_category(value: Any) -> str | None:
+    """模型填的類別 → CATEGORY_SQL 的 key;沒填回 None,不認得的值 raise。"""
+    if not isinstance(value, str):
+        raise ValueError(f"category 必須是字串,收到 {value!r}")
+    v = value.strip()
+    if not v or v.lower() in _CATEGORY_UNSET:
+        return None
+    # 「通識課」「群修課程」:去掉尾巴的課 / 課程
+    for suffix in ("課程", "課"):
+        if v.endswith(suffix) and len(v) > len(suffix):
+            v = v[: -len(suffix)]
+            break
+    v = _CATEGORY_ALIASES.get(v, v)
+    if v not in CATEGORY_SQL:
+        raise ValueError(f"category 必須是 {'、'.join(CATEGORY_SQL)} 之一,收到 {value!r}")
+    return v
 
 
 def _as_int(value: Any, lo: int, hi: int, name: str) -> int:
@@ -56,7 +102,7 @@ class TimeFilter:
     include_times: list[TimeSlot] | None = None
     exclude_times: list[TimeSlot] | None = None
     lang: str | None = None
-    kind: int | None = None
+    category: str | None = None
     point_min: float | None = None
     point_max: float | None = None
     unit: str | None = None
@@ -69,8 +115,8 @@ class TimeFilter:
         # 空字串視同沒填:模型常把沒問到的欄位填成 ""
         if self.lang and (not isinstance(self.lang, str) or self.lang not in LANGS):
             raise ValueError(f"lang 必須是 {'、'.join(sorted(LANGS))} 之一,收到 {self.lang!r}")
-        if self.kind is not None and (isinstance(self.kind, bool) or self.kind not in KINDS):
-            raise ValueError(f"kind 必須是 {KINDS} 之一,收到 {self.kind!r}")
+        if self.category is not None:
+            self.category = _normalize_category(self.category)
         if self.point_min is not None:
             self.point_min = _as_point(self.point_min, "point_min")
         if self.point_max is not None:
@@ -149,8 +195,9 @@ def constraints_to_where(tf: TimeFilter | None) -> tuple[str, dict[str, Any]]:
     if tf.lang:
         clauses.append("lang = %(f_lang)s")
         params["f_lang"] = tf.lang
-    if tf.kind is not None:
-        clauses.append(f"kind = {tf.kind}")
+    if tf.category:
+        # 值已在 TimeFilter 建構時正規化成 CATEGORY_SQL 的 key,這裡取的是寫死的 SQL
+        clauses.append(CATEGORY_SQL[tf.category])
     if tf.point_min is not None:
         clauses.append(f"point >= {tf.point_min}")
     if tf.point_max is not None:
@@ -185,16 +232,10 @@ def parse_timefilter_from_json(json_str: str) -> TimeFilter:
         "include_times": _parse_slots("include_times"),
         "exclude_times": _parse_slots("exclude_times"),
     }
-    for key in ("lang", "kind", "point_min", "point_max", "unit"):
+    # 舊版的數字欄位 kind 不再讀取(見 CATEGORY_SQL):模型若照舊填,當作沒填。
+    # 以前 kind=0 這種「沒問到卻填了 0」的值曾讓「晚上的課」從 294 門悄悄變成 6 門。
+    for key in ("lang", "category", "point_min", "point_max", "unit"):
         if data.get(key) is not None:
             kwargs[key] = data[key]
-
-    # 模型常把沒問到的可選欄位填成 0 / "" / null 一併回傳。空字串靠
-    # constraints_to_where 的 truthy 檢查就擋掉了,但 kind 用的是 `is not None`,
-    # 所以 kind=0 會變成真的 `AND kind = 0` —— 而 0 在資料裡存在(115-1 有 46 門),
-    # 於是「晚上的課」從 294 門悄悄變成 6 門,沒有任何錯誤訊息。
-    kind = kwargs.get("kind")
-    if isinstance(kind, bool) or kind not in KINDS:
-        kwargs.pop("kind", None)
 
     return TimeFilter(**kwargs)

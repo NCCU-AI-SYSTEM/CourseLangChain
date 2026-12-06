@@ -92,17 +92,18 @@ def _json_to_handle(text: str) -> str:
     try:
         where, params = constraints_to_where(parse_timefilter_from_json(text))
     except Exception as e:
-        return f"ERROR: 無法解析時間條件({e})。輸入: {text}"
+        return f"ERROR: 無法解析篩選條件({e})。輸入: {text}"
     return _issue_filter(where, params)
 
 
 @tool
 def text_to_sql_tool(user_input: str) -> str:
-    """將時間限制轉換為篩選代號,給 retrieve_tool 的 sql_filter 用。
+    """將時間、課程類別等篩選條件轉換為篩選代號,給 retrieve_tool 的 sql_filter 用。
 
-    用途：當用戶提及時間限制時（如「不要星期三」），使用此工具產生篩選代號。
+    用途：當用戶提及時間限制（如「不要星期三」）、課程類別（必修 / 選修 / 群修 / 通識 / 體育）、
+    授課語言或學分條件時，使用此工具產生篩選代號。
 
-    輸入：用戶對課程時間的限制條件
+    輸入：用戶的篩選條件(照使用者原話即可)
     輸出：篩選代號(形如 filter-3fa2c1b09d7e)。把它原樣填入 retrieve_tool 的 sql_filter,不要修改。
     失敗時回傳以 ERROR: 開頭的訊息。
     """
@@ -171,7 +172,8 @@ def _pg_json_path(user_input: str) -> str:
         西班牙文 法文 俄文 泰文 越南文 印尼文 其他
       (外語學院與日研、亞際等系所會用該語言開專業課,例如「國際關係理論」是日文授課、
        「韓國地理」是韓文授課 —— 不是只有語言課才會有中文以外的值)
-  "kind": int(1=必修, 2=選修, 3=通識, 4=體育;不確定就整個不要填),
+  "category": 課程類別,只能填下列其中一個:必修 選修 群修 通識 體育
+      (群修 = 系上分群選修的課;通識 = 通識課,含跨領域通識;使用者沒提到類別就整個不要填),
   "point_min": float,
   "point_max": float,
   "unit": str(開課單位關鍵字)
@@ -201,7 +203,9 @@ def _pg_json_path(user_input: str) -> str:
 - "只能上早上的課" → {{"include_times": [{{"start_hour": 8, "end_hour": 12}}]}}
 - "我想上下午的課" → {{"include_times": [{{"start_hour": 13, "end_hour": 18}}]}}
 - "英文授課,3學分以上" → {{"lang": "英文", "point_min": 3}}
-- "不要星期三下午,選修" → {{"exclude_times": [{{"weekday": 3, "start_hour": 13, "end_hour": 18}}], "kind": 2}}
+- "不要星期三下午,選修" → {{"exclude_times": [{{"weekday": 3, "start_hour": 13, "end_hour": 18}}], "category": "選修"}}
+- "我想找通識課" → {{"category": "通識"}}
+- "星期二的體育課" → {{"include_times": [{{"weekday": 2, "start_hour": 0, "end_hour": 24}}], "category": "體育"}}
 
 用戶限制：{user_input}
 
