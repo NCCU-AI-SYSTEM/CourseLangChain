@@ -51,6 +51,7 @@ services:
       V4_PLANNER_BASE_URL: ${DOCKER_V4_PLANNER_BASE_URL:-${DOCKER_OPENAI_BASE_URL:-http://host.docker.internal:4000/v1}}
       V4_PLANNER_API_KEY: ${V4_PLANNER_API_KEY:-${OPENAI_API_KEY:-}}
       V4_PLANNER_EXTRA: ${V4_PLANNER_EXTRA:-}
+      V4_PLANNER_TIMEOUT: ${V4_PLANNER_TIMEOUT:-20}
       # GPU 優先、沒有可用 VRAM 才退回 CPU。這個映像的 torch 是 CPU 版,容器裡 auto 一律選 cpu;
       # GPU 版映像還沒做(見 docs/SETUP.md)。
       V4_DEVICE: ${V4_DEVICE:-auto}

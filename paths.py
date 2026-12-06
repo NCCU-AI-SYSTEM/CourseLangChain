@@ -17,6 +17,7 @@ or IDE starts from another directory (SQLite quietly creates an empty db).
 from __future__ import annotations
 
 import json
+import math
 import os
 from warnings import deprecated
 
@@ -102,6 +103,19 @@ DATABASE_URL = os.getenv(
 
 # ── Search backend (env) ─────────────────────────────────────────────────────
 
+
+def _positive(name: str, default: str, cast, allow_zero: bool = False):
+    """A numeric env setting; a value that is not a number, or is out of range, refuses to start."""
+    raw = os.getenv(name, default)
+    try:
+        value = cast(raw)
+    except ValueError:
+        value = None
+    if value is None or not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
+        raise ValueError(f"{name}={raw!r}: expected a number {'>= 0' if allow_zero else '> 0'}")
+    return value
+
+
 # legacy = BM25 + bge 切段向量 RRF,條件由 text_to_sql_tool 產生(tools/retrieve.py 舊路徑)。
 # v4     = v5 設定(course_search/):規劃器 + 規則、e5 向量、GPU 上重排。
 # 預設 legacy,驗收過才切 v4;改回 legacy 並重啟就回退。
@@ -116,6 +130,9 @@ V4_PLANNER_BASE_URL = os.getenv("V4_PLANNER_BASE_URL", OPENAI_BASE_URL)
 V4_PLANNER_API_KEY = os.getenv("V4_PLANNER_API_KEY", OPENAI_API_KEY or "")
 # 併進請求本體的欄位。預設關掉 thinking(PORTING.md §5 量過 Ollama /v1 的 reasoning_effort: none)。
 V4_PLANNER_EXTRA: dict = json.loads(os.getenv("V4_PLANNER_EXTRA") or '{"reasoning_effort": "none"}')
+# 規劃器一次請求最多等幾秒(含 429 重試),逾時就只用原句與規則搜尋。只管規劃器;
+# Brain Agent 走 utils/llm.py,不受影響。端點卡住(例如 docker pause)時,這就是使用者多等的時間。
+V4_PLANNER_TIMEOUT: float = _positive("V4_PLANNER_TIMEOUT", "20", float)
 
 # GPU 優先、沒有可用 VRAM 才退回 CPU(course_search/device.py)。
 #   V4_DEVICE  auto(預設):有 CUDA 且可用 VRAM >= 4 GB 才用 cuda;cuda / cpu 強制

@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
+import time
 from dataclasses import dataclass
 
 from course_search.device import Runtime, runtime as choose_runtime
@@ -108,7 +109,13 @@ class CourseSearch:
 
     def query(self, text: str, top_k: int = 10, profile: dict | None = None) -> Result:
         """profile: CourseLangChain's de-identified session profile, or None (no identity filter)."""
+        t0 = time.monotonic()
         plan, res = plan_open(text, self.planner_model, self.units)
+        # An endpoint that answers without JSON leaves res.error empty; it failed all the same.
+        planner_error = "" if plan.ok else (res.error or "unparseable reply")
+        if planner_error:   # the reason stays in the log; the student only sees 規劃器沒有回應
+            logger.warning("planner failed after %.1fs, searching the raw query and rules: %s",
+                           time.monotonic() - t0, planner_error)
         sp = from_session_profile(profile) if profile else None
         identity = None
         if sp is not None and self.bundle.units is not None and sp.major:
@@ -120,4 +127,4 @@ class CourseSearch:
         with self._lock:
             hits = self.search_impl.search(plan, text, top_k, cfg, profile=sp, identity=identity)
             notice = self.search_impl.last_notice
-        return Result(plan, hits, notice, res.error if not plan.ok else "")
+        return Result(plan, hits, notice, planner_error)

@@ -41,5 +41,102 @@ def test_check_release_refuses_another_model_or_text():
         check_release(b, "e5-large-instruct", HF, TEXTS)
 
 
+def _engine_with_planner(error: str, ok: bool | None = None, delay: float = 0.0):
+    """A CourseSearch whose planner reply is replaced; the search itself returns no hits."""
+    import course_search.engine as E
+    from course_search.llm import ChatResult
+    from course_search.planner import Plan
+
+    eng = E.CourseSearch.__new__(E.CourseSearch)
+    eng.bundle = SimpleNamespace(catalog=[], units=None, aspects={})
+    eng.search_impl = SimpleNamespace(search=lambda *a, **k: [], last_notice="")
+    eng.runtime = SimpleNamespace(rerank=False)
+    eng.planner_model, eng.units, eng.pos = "gemma4:e4b", set(), {}
+    import threading
+    eng._lock = threading.Lock()
+    reply = ChatResult("", [], 20.0 if delay == 0 else 0.0, 0, 0, 0, error=error)
+
+    def fake_plan_open(q, m, u):
+        import time
+
+        time.sleep(delay)
+        return Plan(need=q, ok=(not error) if ok is None else ok), reply
+
+    E.plan_open = fake_plan_open
+    return eng
+
+
+def _warnings(fn) -> list[str]:
+    import logging
+
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    log = logging.getLogger("course_search.engine")
+    log.addHandler(handler)
+    try:
+        result = fn()
+    finally:
+        log.removeHandler(handler)
+    return result, [r.getMessage() for r in records if r.levelno == logging.WARNING]
+
+
+def test_planner_timeout_is_logged_once_and_the_search_still_runs():
+    import course_search.engine as E
+
+    orig = E.plan_open
+    try:
+        eng = _engine_with_planner("URLError(TimeoutError('timed out'))")
+        result, warned = _warnings(lambda: eng.query("週三下午的統計學"))
+    finally:
+        E.plan_open = orig
+    assert result.planner_error and result.hits == []
+    assert len(warned) == 1 and "timed out" in warned[0] and "planner" in warned[0], warned
+
+
+def test_planner_success_logs_nothing():
+    import course_search.engine as E
+
+    orig = E.plan_open
+    try:
+        eng = _engine_with_planner("")
+        result, warned = _warnings(lambda: eng.query("統計學"))
+    finally:
+        E.plan_open = orig
+    assert not result.planner_error and warned == []
+
+
+
+def test_unparseable_planner_reply_counts_as_a_planner_failure():
+    """The endpoint answered but not with JSON: plan.ok is False and res.error is empty. The first
+    line must still say 規劃器沒有回應, as README describes."""
+    import course_search.engine as E
+
+    orig = E.plan_open
+    try:
+        eng = _engine_with_planner("", ok=False)
+        result, warned = _warnings(lambda: eng.query("統計學"))
+    finally:
+        E.plan_open = orig
+    assert result.planner_error == "unparseable reply", result.planner_error
+    assert len(warned) == 1 and "unparseable reply" in warned[0]
+
+
+def test_planner_warning_reports_the_whole_wait():
+    """res.seconds covers only the last attempt; 429 retries make the wait longer than that."""
+    import course_search.engine as E
+
+    orig = E.plan_open
+    try:
+        eng = _engine_with_planner("HTTP 429", delay=0.3)
+        _, warned = _warnings(lambda: eng.query("統計學"))
+    finally:
+        E.plan_open = orig
+    import re
+
+    secs = float(re.search(r"after ([0-9.]+)s", warned[0]).group(1))
+    assert secs >= 0.3, warned[0]
+
+
 if __name__ == "__main__":
     run(globals())
