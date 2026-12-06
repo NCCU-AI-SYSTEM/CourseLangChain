@@ -223,8 +223,9 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
         return m.size >= 20
 
     def fake_ids(text: str, question: str) -> list[str]:
-        pat = r"(?<![0-9A-Za-z])\d{4}[0-9A-Z]{9}(?![0-9A-Za-z])"  # 科目代號可含字母
-        ids = set(re.findall(pat, text)) - set(re.findall(pat, question))
+        from tools.course_code import find_course_ids  # 與 V2 同一個認法
+
+        ids = set(find_course_ids(text)) - set(find_course_ids(question))
         if not ids:
             return []
         found = {r[0] for r in db_query(

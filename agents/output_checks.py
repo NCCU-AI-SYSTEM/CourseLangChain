@@ -26,8 +26,8 @@ logger = logging.getLogger(__name__)
 
 # ── V2 課號落地 ────────────────────────────────────────────────────────────
 
-# 13 碼課號(學年 3 + 學期 1 + 序號 9);前後不能再接數字,避免從更長的數字中間截一段
-_COURSE_ID = re.compile(r"(?<!\d)\d{13}(?!\d)")
+# 課號的認法用 tools/course_code.find_course_ids:科目代號可含大寫字母(1151044M01001),
+# 學年、學期要合理、前後不接英數字,所以 ISBN 之類的 13 位數字不會被當成課號。
 
 COURSE_ID_MESSAGE = (
     "抱歉,這次的回答提到了本學期查不到的課號,為了避免給你錯誤的資訊,已經攔下。"
@@ -42,8 +42,10 @@ def check_course_ids(output: str) -> tuple[bool, str]:
     資料庫連不上時放行並記錄錯誤 —— 那時檢索也已經失效,回答本來就拿不到真實課號;
     為了這條規則讓所有回答都失敗,只會把一個故障變成兩個。
     """
-    ids = set(_COURSE_ID.findall(output))
-    ids -= set(_COURSE_ID.findall(current_context().get("user_input", "")))
+    from tools.course_code import find_course_ids  # 延後載入,與下面的 session_schedule 一致
+
+    ids = set(find_course_ids(output))
+    ids -= set(find_course_ids(current_context().get("user_input", "")))
     if not ids:
         return True, ""
 
