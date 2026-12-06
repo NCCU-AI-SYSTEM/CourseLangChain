@@ -21,22 +21,26 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from course_search.conditions import check as check_cond, satisfies
-from course_search.condition_result import ConditionResult
+from course_search.conditions import check as check_cond
 from course_search.access import Access, StudentIdentity, judge
 from course_search.assessment import AssessmentProfile, profile_from, verdict
-from course_search.catalog import CatalogCourse, offering_teachers, teacher_match
+from course_search.catalog import CatalogCourse, clean_teachers, offering_teachers, teacher_match
 from course_search.eligibility import Flag, check as check_elig
 from course_search.offering import Offering
 from course_search.planner import Plan
 from course_search.profile import StudentProfile
 from course_search.search_text import doc_text
 
-# least reliable first: unit strings are messy, kind/lmt_kind next; time and language
-# are the conditions students notice when violated, so they are dropped last
-# credits go before the GE category: 中文通識 2 學分 with only 3-credit 中文通識 courses must keep
-# 中文通識 and give up the credit count, not the other way round (2026/11/30, r136 / r224)
-RELAX_ORDER = ["unit", "kind", "point", "lmt_kind", "hour_range", "weekday", "course_lang"]
+# The relaxation ladder (P0-3, user 2026/12/06). unit is the one filter the LLM extracts (the
+# planner's prefs only re-score and never empty a list), so it goes first; the rule-extracted
+# conditions follow. Among those, kind/lmt_kind before time and language, which students notice
+# when violated. Credits go before the GE category: 中文通識 2 學分 with only 3-credit 中文通識
+# courses must keep 中文通識 and give up the credit count (2026/11/30, r136 / r224). The assessment
+# item (不要期中考) goes before the time of day and the weekday: a course with a midterm can still be
+# attended, one at another time may clash. Hard filters (identity exclusion, eligibility blocks) and
+# the named teacher are not on the ladder and are never relaxed.
+RELAX_ORDER = ["unit", "kind", "point", "lmt_kind", "assessment", "hour_range", "weekday", "course_lang"]
+ASSESSMENT = "assessment"
 
 
 
@@ -63,6 +67,28 @@ class Hit:
     pref: float = 0.0
     offering: Offering | None = None
     access: Access | None = None
+    violated: list[str] = field(default_factory=list)  # check() keys (must:point, not:hour_range) or "assessment"
+
+
+@dataclass
+class SearchDiag:
+    """How the ladder went, for the student: counts are after the hard filters.
+
+    total       courses in the catalogue
+    hard        (filter, courses left) for each hard filter applied, in order: identity (channels the
+                student cannot take), named_teacher, eligibility (already passed, time clash, grade)
+    after_hard  left after them
+    full        of those (of the named course's classes, for a named course), meeting every condition
+    alone       per condition dimension, how many meet that one alone
+    steps       (dimension relaxed, courses left) in ladder order; empty when nothing was relaxed.
+                Never filled when the hard filters leave nothing: no condition is to blame then.
+    """
+    total: int = 0
+    hard: list[tuple[str, int]] = field(default_factory=list)
+    after_hard: int = 0
+    full: int = 0
+    alone: dict[str, int] = field(default_factory=dict)
+    steps: list[tuple[str, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -109,6 +135,7 @@ class V4Search:
                        for c in catalog]
         self.timing: dict[str, float] = {}
         self.last_notice = ""   # what the last search could not honour, for the student (r193)
+        self.last_diag = SearchDiag()
 
     def _expand(self, text: str) -> tuple[str, list[str]]:
         if not self.aliases:
@@ -129,20 +156,61 @@ class V4Search:
         return [f for f in dict.fromkeys(forms) if f]
 
     # ── masks ────────────────────────────────────────────────────────────────
-    def _cond_mask(self, cond: ConditionResult, min_pool: int) -> tuple[np.ndarray, list[str]]:
-        must, must_not = dict(cond.must), dict(cond.must_not)
+    def _clauses(self, plan: Plan, cfg: Config) -> tuple[dict[str, np.ndarray], set[int]]:
+        """Per clause (check() key, or "assessment"), which courses pass it; and the courses whose
+        syllabus does not state the assessment. A syllabus that does not say passes: it stays in the
+        pool and ranks last (user, 2026/10/19)."""
+        n = len(self.cat)
+        out: dict[str, np.ndarray] = {}
+        if plan.cond.must or plan.cond.must_not:
+            for i, c in enumerate(self.cat):
+                for key, ok in check_cond(c.meta, plan.cond).items():
+                    out.setdefault(key, np.ones(n, dtype=bool))[i] = ok
+        unknown: set[int] = set()
+        if cfg.use_assessment and (plan.assess_must or plan.assess_not):
+            ok = np.ones(n, dtype=bool)
+            for i in range(n):
+                v = verdict(self.assess[i], plan.assess_must, plan.assess_not)
+                ok[i] = v != "violate"
+                if v == "unknown":
+                    unknown.add(i)
+            out[ASSESSMENT] = ok
+        return out, unknown
+
+    @staticmethod
+    def _dim(key: str) -> str:
+        return key.rpartition(":")[2]
+
+    def _ladder(self, base: np.ndarray, clauses: dict[str, np.ndarray], dims: list[str],
+                min_pool: int, scope: np.ndarray | None = None) -> tuple[np.ndarray, list[str], SearchDiag]:
+        """Relax one dimension at a time, in RELAX_ORDER, until min_pool courses are left in scope
+        (default: base, the courses that pass the hard filters) or nothing is left to relax.
+        Dimensions outside RELAX_ORDER are never relaxed. The mask returned is over base; scope only
+        decides when to stop (a named course counts its own classes, not the whole catalogue)."""
+        scope = base if scope is None else scope
+        by_dim = {d: np.logical_and.reduce([v for k, v in clauses.items() if self._dim(k) == d])
+                  for d in dims}
+
+        def pool(over: np.ndarray, active: list[str]) -> np.ndarray:
+            m = over.copy()
+            for d in active:
+                m &= by_dim[d]
+            return m
+
+        active = list(dims)
+        counted = pool(scope, active)
+        diag = SearchDiag(total=len(self.cat), after_hard=int(base.sum()), full=int(counted.sum()),
+                          alone={d: int((scope & by_dim[d]).sum()) for d in dims})
         relaxed: list[str] = []
-        while True:
-            c = ConditionResult(must=must, must_not=must_not)
-            mask = np.array([all(check_cond(x.meta, c).values()) for x in self.cat])
-            if mask.sum() >= min_pool or not (must or must_not):
-                return mask, relaxed
-            dim = next((d for d in RELAX_ORDER if d in must or d in must_not), None)
-            if dim is None:
-                return mask, relaxed
-            must.pop(dim, None)
-            must_not.pop(dim, None)
-            relaxed.append(dim)
+        while base.any() and counted.sum() < min_pool:
+            d = next((x for x in RELAX_ORDER if x in active), None)
+            if d is None:
+                break
+            active.remove(d)
+            relaxed.append(d)
+            counted = pool(scope, active)
+            diag.steps.append((d, int(counted.sum())))
+        return pool(base, active), relaxed, diag
 
     def _teacher_mask(self, name: str) -> np.ndarray | None:
         m = np.array([teacher_match(name, c.course.teacher) for c in self.cat])
@@ -155,11 +223,24 @@ class V4Search:
         with need empty a named course skips the reranker, which dropped r193's nDCG@10 to 0.92.
         Without a named teacher the need stays a topic only: e4b puts 機器學習, 國際關係 or the
         course a student wants a substitute for in need too, and a named course skips conditions."""
+        # 王小明老師 -> 王小明; 王老師 names nobody (pY r2 2026/12/07). Done here so the search and
+        # named_target (the premise check) read the same teacher.
+        cleaned = clean_teachers(plan.named_teacher) or None
+        if cleaned != plan.named_teacher:
+            plan = replace(plan, named_teacher=cleaned)
         if plan.named_course or not plan.named_teacher or not plan.need:
             return plan
         if _norm(plan.need) not in self.name_set:
             return plan
         return replace(plan, named_course=plan.need)
+
+    def named_target(self, plan: Plan) -> tuple[str | None, list[str], str | None]:
+        """(named course, the forms it may appear as, its number) as search() resolves them, for the
+        premise check: a need that is a full course name next to a named teacher counts as named."""
+        plan = self._named_from_need(plan)
+        if not plan.named_course:
+            return None, [], None
+        return plan.named_course, self._named_forms(plan.named_course), _numbering(plan.named_course)
 
     def _named_teachers(self, plan: Plan) -> tuple[str, str]:
         """(teachers to filter by, notice for the student). With a named course too, a named
@@ -195,41 +276,53 @@ class V4Search:
         plan = self._named_from_need(plan)
         t0 = time.time()
         n = len(self.cat)
-        mask = np.ones(n, dtype=bool)
-        relaxed: list[str] = []
-        skip_cond = cfg.named_skips_conditions and bool(plan.named_course)
-        if cfg.use_conditions and not skip_cond and (plan.cond.must or plan.cond.must_not):
-            mask, relaxed = self._cond_mask(plan.cond, cfg.relax_min)
-        self.timing["cond"] = time.time() - t0
-        ta = time.time()
+        # hard filters first; the ladder counts what is left after them (P0-3)
+        base = np.ones(n, dtype=bool)
+        hard: list[tuple[str, int]] = []
         access: dict[tuple, Access] = {}
         if identity is not None and self.offerings:
             access = {o.key: judge(o, identity) for o in self.offerings}
-            mask &= np.array([not access[self.off_of[cid].key].excluded if cid in self.off_of else True
+            base &= np.array([not access[self.off_of[cid].key].excluded if cid in self.off_of else True
                               for cid in self.ids])
-        self.timing["access"] = time.time() - ta
+            hard.append(("identity", int(base.sum())))
+        self.timing["access"] = time.time() - t0
         self.last_notice = ""
+        by_teacher = False
         if cfg.use_named and plan.named_teacher:
             teachers, self.last_notice = self._named_teachers(plan)
             tm = self._teacher_mask(teachers) if teachers else None
             if tm is not None:
-                mask &= tm
+                base &= tm
+                by_teacher = True
+                hard.append(("named_teacher", int(base.sum())))
         elig: dict[int, list[Flag]] = {}
         if cfg.use_eligibility and profile:
-            for i in np.flatnonzero(mask):
+            for i in np.flatnonzero(base):
                 f = check_elig(self.cat[i], profile, current)
                 if any(x.level == "block" for x in f):
-                    mask[i] = False
+                    base[i] = False
                 elif f:
                     elig[i] = f
-        unknown_assess: set[int] = set()
-        if cfg.use_assessment and (plan.assess_must or plan.assess_not):
-            for i in np.flatnonzero(mask):
-                v = verdict(self.assess[i], plan.assess_must, plan.assess_not)
-                if v == "violate":
-                    mask[i] = False
-                elif v == "unknown":
-                    unknown_assess.add(int(i))
+            hard.append(("eligibility", int(base.sum())))
+        tc = time.time()
+        clauses, unknown_assess = self._clauses(plan, cfg)
+        skip_cond = (not cfg.use_conditions) or (cfg.named_skips_conditions and bool(plan.named_course))
+        present = list(dict.fromkeys(self._dim(k) for k in clauses))
+        # a named course is looked up, not filtered by conditions; the assessment item still applies
+        dims = [d for d in present if d == ASSESSMENT or not skip_cond]
+        # One teacher or one named course rarely has relax_min courses: relax only when none of
+        # theirs meets the conditions (pY 2026/12/06), and count a named course's own classes.
+        min_pool, scope = cfg.relax_min, None
+        if by_teacher:
+            min_pool = 1
+        if plan.named_course and cfg.use_named:
+            forms, num = self._named_forms(plan.named_course), _numbering(plan.named_course)
+            own = np.array([self._is_named(i, forms, num) for i in range(n)]) & base
+            if own.any():
+                min_pool, scope = 1, own
+        mask, relaxed, self.last_diag = self._ladder(base, clauses, dims, min_pool, scope)
+        self.last_diag.hard = hard
+        self.timing["cond"] = time.time() - tc
         self.timing["filter"] = time.time() - t0
         self.timing["encode"] = 0.0
 
@@ -274,11 +367,13 @@ class V4Search:
                 flags.append(Flag("info", "assessment_unknown", "大綱未註明評分方式，無法確認是否符合"))
             if self.last_notice:
                 flags.append(Flag("info", "named_teacher_missing", self.last_notice))
-            hits.append(Hit(cid, scores[i] + cfg.pref_weight * p, matched, relaxed, flags, p))
+            violated = [key for key, ok in clauses.items() if not ok[i]]
+            hits.append(Hit(cid, scores[i] + cfg.pref_weight * p, matched, relaxed, flags, p, violated=violated))
         # Courses meeting every condition the student gave rank first. They differ from the
         # mask only after relaxation or a named lookup that skipped the filter: 禮拜五晚上 2 學分
         # relaxes to 3-credit courses, and the two 2-credit ones must still come first (2026/11/02).
-        full = {h.course_id for h in hits if satisfies(self.cat[self.pos[h.course_id]].meta, plan.cond)}
+        # A course that breaks only the assessment item counts as relaxed too (violated has it).
+        full = {h.course_id for h in hits if not h.violated}
         # syllabi that do not state the assessment rank after every clear match (user, 2026/10/19)
         hits.sort(key=lambda h: (h.course_id not in full,
                                  any(f.kind == "assessment_unknown" for f in h.flags), -h.score))
@@ -301,7 +396,7 @@ class V4Search:
             seen.add(off.key)
             a = access.get(off.key)
             out.append(Hit(a.channel.course_id if a else h.course_id, h.score, h.matched, h.relaxed,
-                           h.flags, h.pref, off, a))
+                           h.flags, h.pref, off, a, h.violated))
         return out
 
     @staticmethod
