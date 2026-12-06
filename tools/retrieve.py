@@ -624,11 +624,29 @@ def _pref_note(hit, plan, aspects: dict) -> str:
     return f"偏好依據：{'、'.join(vals)}（加分 {hit.pref:+.2f}）" if vals else "偏好依據：沒有這些面向的資料"
 
 
+def _low_flags(result, top_k: int) -> list[bool]:
+    """Per listed hit, below the relevance threshold of its score (course_search.relevance)."""
+    from course_search import relevance
+
+    return [relevance.is_low(h, result.plan, relevance.THRESHOLDS) for h in result.hits[:top_k]]
+
+
+def _evidence_line(h, c, result, engine, low: bool) -> str:
+    from course_search import relevance
+
+    assessment = getattr(engine, "assessment", None)
+    parts = relevance.evidence(h, c, assessment(h.course_id) if assessment else None, result.plan,
+                               list(getattr(result, "expansions", None) or []),
+                               relevance.by_named_teacher(getattr(result, "diag", None)))
+    return relevance.card_line(parts, low)
+
+
 def format_v4(result, engine, top_k: int) -> str:
     """Lines in the legacy format. First line: the planner's reading; second: the reason codes
     (course_search.status); then, when they apply, the premise check and the condition counts. Under
     each course, indented: notes (restrictions, 大綱未註明), conditions met and broken, the
-    preference basis. Only the numbered course lines match parse_formatted_docs."""
+    preference basis; then the 命中依據 line, led by 低相關 when the course is below the relevance
+    threshold (scores are never shown). Only the numbered course lines match parse_formatted_docs."""
     from course_search.status import status_line
 
     head = [_plan_line(result), status_line(result.codes or ["ok"])]
@@ -637,8 +655,9 @@ def format_v4(result, engine, top_k: int) -> str:
         premise = f"前提檢查：{result.notice}"
     head += [x for x in (premise, _condition_line(result)) if x]
     aspects = getattr(engine, "aspects", {}) or {}
+    lows = _low_flags(result, top_k)
     lines = []
-    for i, h in enumerate(result.hits[:top_k], 1):
+    for i, (h, low) in enumerate(zip(result.hits[:top_k], lows), 1):
         c = engine.course(h.course_id)
         if c is None:
             continue
@@ -660,6 +679,9 @@ def format_v4(result, engine, top_k: int) -> str:
             notes.append(pref)
         if notes:
             lines.append("  " + "；".join(notes))
+        card = _evidence_line(h, c, result, engine, low)
+        if card:
+            lines.append(card)
     if not lines:
         return "\n".join(head + ["沒有可列出的課程，原因見檢索狀態與條件檢查。"])
     return "\n".join(head + lines) + _TIME_LEGEND
@@ -671,7 +693,34 @@ def _v4_retrieve(query: str, top_k: int, session_id: str, engine=None, planned=N
 
     engine = engine if engine is not None else get_engine()
     result = engine.query(query, top_k, get_profile(session_id) if session_id else None, planned=planned)
+    _log_scores(query, engine, result, top_k)
     return format_v4(result, engine, top_k)
+
+
+# One line per search for finding out later why an answer went wrong: reason codes, what the ladder
+# relaxed and the scores of the listed courses. The question only as a hash (observability rule).
+# Not under tools.retrieve: that logger is the GPU/CPU routing, quiet below WARNING while it cools down.
+SCORE_LOGGER = "retrieve_scores"
+_score_logger = logging.getLogger(SCORE_LOGGER)
+
+
+def _log_scores(query: str, engine, result, top_k: int) -> None:
+    from course_search import relevance
+    from observability.context import hash_text
+
+    try:
+        hits = result.hits[:top_k]
+        diag = getattr(result, "diag", None)
+        _score_logger.info("retrieve scores", extra={
+            "question_hash": hash_text(query), "path": _path(engine),
+            "reranked": any(h.rerank_prob is not None for h in hits),
+            "threshold_version": relevance.THRESHOLDS.version,
+            "codes": list(result.codes or ["ok"]),
+            "relaxed": [name for name, _ in (diag.steps if diag else [])],
+            "hits": relevance.score_record(hits, _low_flags(result, top_k)),
+        })
+    except Exception:  # noqa: BLE001 - the log line must never cost the student the answer
+        _score_logger.exception("retrieve score log failed")
 
 
 # ── v5-gpu -> v5-cpu fallback ───────────────────────────────────────────────────
@@ -923,6 +972,9 @@ def _retrieve_tool_v4(query: str, top_k: int = 10, config: RunnableConfig = None
     「條件檢查」(符合全部條件幾門、各條件單獨幾門、依序放寬了什麼)。這兩行是回答開頭要告訴學生的事實。
     某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)、符合與未符合的條件
     (未符合附要求的值與這門課的值)、偏好依據(評鑑面向分數)。注意事項要一併告訴學生。
+    註記之後的「命中依據」說明這門課為什麼列出來(指名的課、課名含、每週主題有、大綱寫)。開頭是「低相關」時,
+    這門課和學生要的主題關聯不高,回答要先講。
+    這裡只有小卡片;大綱、評分細節、每週主題要用 course_info_tool(course_ids, fields) 以課號查。
     要排課時,把這些 course_id 用逗號接起來傳給 schedule_tool。
     """
     session_id = _session_of(config)
@@ -994,12 +1046,13 @@ register_tool(retrieve_tool)
 _PREMISE_SENTENCE = re.compile(r"(?:^前提檢查：|^|。)(?P<teacher>[^。：:=｜\n]+?) 本學期開的課：(?P<items>[^。\n]*)")
 _PREMISE_ITEM = re.compile(r"(?:^|[、：])(?P<name>[^、：]+?)（course_id (?P<id>\S+?)，(?P<time>[^）]*)）")
 _PLANNER_LINE = "規劃器解讀"
+_EVIDENCE_LINE = "命中依據"     # also repeats the student's topic words (PR-B)
 
 
 def _premise_facts(text: str) -> list[dict]:
     out = []
     for line in text.splitlines():
-        if line.lstrip().startswith(_PLANNER_LINE):
+        if line.lstrip().startswith((_PLANNER_LINE, _EVIDENCE_LINE)):
             continue
         for sentence in _PREMISE_SENTENCE.finditer(line):
             teacher = sentence.group("teacher").strip()
