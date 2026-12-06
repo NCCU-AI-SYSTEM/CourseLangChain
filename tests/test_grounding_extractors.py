@@ -194,7 +194,7 @@ def test_retrieve_premise_not_taken_from_planner_echo() -> None:
 
 
 def test_mcp_tools_are_registered_as_external_sources() -> None:
-    # tools/mcp_tools._wrap 包外部 MCP 工具時,登記成外部來源(Moodle、校內網站)
+    # tools/mcp_tools._wrap 包外部 MCP 工具時,登記成外部來源(目前只有 Moodle)
     from langchain_core.tools import StructuredTool
 
     from harness.grounding import is_external_source

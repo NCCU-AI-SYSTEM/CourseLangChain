@@ -32,7 +32,6 @@ flowchart LR
     BE -->|"SSE / REST"| FE["CourseLangChain-frontend<br/>網頁介面"]
     ALL["CourseLangChain-all<br/>部署"] -.->|"submodule"| BE
     ALL -.->|"submodule"| FE
-    CR["NCCU-Crawler<br/>校內網站檢索（另一組）"] -.->|"MCP，選用：CAMPUS_WEB_MCP_URL"| BE
     classDef here fill:#fde68a,stroke:#b45309,stroke-width:2px;
     class BE here;
 ```
@@ -164,8 +163,6 @@ CI 沒有資料庫，也不下載 embedding 模型。
 
 ### 已知問題
 
-- 校內網站 MCP 的工具名還沒跟 NCCU-Crawler 確認。白名單預設 `search_campus_web`，對不上時用
-  `CAMPUS_WEB_TOOL_ALLOWLIST` 覆寫（見下方外部 MCP 工具白名單）。
 - 排課方案的上課日以 Unicode 排序，會顯示成一三二四（`tools/scheduler.py` 的 `format_schedules_markdown` 與
   `plans_to_dicts`，兩處要一起改）。
 - 前端呼叫的 `/api/preference/*` 在 `main` 沒有路由，見上方 API 一節。
@@ -175,11 +172,10 @@ CI 沒有資料庫，也不下載 embedding 模型。
 ### 外部 MCP 工具白名單
 
 後端只載入白名單上的 MCP 工具（`tools/mcp_tools.py`），其餘略過，開機時記一行 warning 列出被略過的工具名。
-名稱對不上（例如校內網站實際的工具名不是預設那個）時，看這行 log 就知道。
+名稱對不上（例如 nccu-moodle-mcp 改了工具名）時，看這行 log 就知道。
 
 | 環境變數 | 預設 | 說明 |
 |---|---|---|
-| `CAMPUS_WEB_TOOL_ALLOWLIST` | `search_campus_web` | 校內網站 MCP 允許的工具，逗號分隔 |
 | `MOODLE_TOOL_ALLOWLIST` | nccu-moodle-mcp 的 11 個讀取工具（清單見 [mcp_servers/README.md](../mcp_servers/README.md#工具白名單)） | Moodle MCP 允許的工具，逗號分隔 |
 
 設了就整份取代預設，留空用預設。`submit_assignment`（替學生繳交作業）在程式寫死的 deny list（`DENIED_MCP_TOOLS`），

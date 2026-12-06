@@ -21,7 +21,7 @@ print(json.dumps({"tools": sorted(b.brain_agent.nodes["tools"].bound.tools_by_na
 def _agent(backend: str) -> dict:
     """Imported in a child process: the agent is built at import time from SEARCH_BACKEND and the LLM env."""
     env = {**os.environ, "SEARCH_BACKEND": backend, "OPENAI_API_KEY": "x", "OPENAI_MODEL": "m",
-           "CAMPUS_WEB_MCP_URL": "", "MOODLE_MCP_URL": ""}
+           "MOODLE_MCP_URL": ""}
     out = subprocess.run([sys.executable, "-c", _SNIPPET], env=env, capture_output=True, text=True, check=True)
     return json.loads(out.stdout.strip().splitlines()[-1])
 
