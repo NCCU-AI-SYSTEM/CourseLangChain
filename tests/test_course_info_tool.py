@@ -222,5 +222,62 @@ def test_basic_only_has_no_marker():
     assert not _OPEN.search(out)
 
 
+# ── 工具本身(不需要資料庫的路徑) ──────────────────────────────────────────
+
+def test_names_are_rejected_with_retrieve_hint():
+    from tools.course_info_tool import course_info_tool
+
+    out = course_info_tool.invoke({"course_ids": "機器學習"})
+    assert out.startswith("ERROR") and "retrieve_tool" in out and "機器學習" in out
+
+
+def test_other_term_only_does_not_touch_db():
+    # CI 的 DATABASE_URL 連不上:真的去連就會回「課程資料庫無法查詢」
+    import paths
+    from tools.course_info_tool import course_info_tool
+
+    old = "1142" if paths.COURSE_YEAR + paths.COURSE_SEMESTER != "1142" else "1141"
+    out = course_info_tool.invoke({"course_ids": f"{old}234567890"})
+    assert "非本學期" in out and "無法查詢" not in out and not out.startswith("ERROR")
+
+
+def test_tool_reports_ignored_fields():
+    from tools.course_info_tool import course_info_tool
+
+    out = course_info_tool.invoke({"course_ids": "1142234567890", "fields": "grading, password"})
+    assert "password" in out
+
+
+def test_fetch_against_db():
+    """有 v4 資料的資料庫才跑:確認固定 SQL 的表名、欄位名與真實 schema 對得上。"""
+    try:
+        import psycopg2
+
+        import paths
+
+        conn = psycopg2.connect(paths.DATABASE_URL, connect_timeout=3)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT to_regclass('v4.course') IS NOT NULL")
+            if not cur.fetchone()[0]:
+                return "資料庫沒有 v4 schema"
+            cur.execute("SELECT course_id FROM v4.course ORDER BY course_id LIMIT 4")
+            ids = [r[0] for r in cur.fetchall()]
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        return f"連不上資料庫 {type(e).__name__}"
+    import paths
+    from tools.course_info_tool import fetch_info
+
+    data = fetch_info(ids, ALL_FIELDS)
+    assert set(data) == set(ids)
+    assert all("syllabus" in data[c] for c in ids[:SYLLABUS_MAX_IDS])
+    assert all("syllabus" not in data[c] for c in ids[SYLLABUS_MAX_IDS:])
+    out = format_info(ids, data, ALL_FIELDS, term=paths.COURSE_YEAR + paths.COURSE_SEMESTER)
+    assert all(cid in out for cid in ids)
+    assert fetch_info(["1151000000000"], ("basic",)) == {}
+
+
 if __name__ == "__main__":
     run(globals())
