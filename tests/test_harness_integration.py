@@ -282,6 +282,62 @@ def test_stream_l2() -> None:
     check(out == ["這是最終答案"], f"工具內部 LLM 的輸出不被當成回答(實際:{out})")
 
 
+def test_stream_l2_failures_reach_the_browser_as_errors() -> None:
+    """L2 擋下的失敗,送到瀏覽器時要是錯誤事件(帶 error 與 request_id),前端才會顯示錯誤編號。
+
+    合併 harness-v2 之前,這些例外會一路丟到 app.py,送出 {"data", "error", "request_id"};
+    L2 把它們轉成友善訊息之後一度以一般回答送出,前端的錯誤編號因此不顯示。
+    模型最後沒回答的保底訊息不算錯誤,維持一般回答。
+    """
+    print("[串流 L2 的失敗:送到瀏覽器時是錯誤事件]")
+    import json
+
+    from fastapi.testclient import TestClient
+
+    import app as app_module
+    import main
+    from harness import EMPTY_MESSAGE, TIMEOUT_MESSAGE
+    from harness.agent_wrapper import ERROR_MESSAGE, RECURSION_MESSAGE
+
+    class GraphRecursionError(Exception):
+        pass
+
+    def browser_events(graph, timeout_sec: float = 5.0) -> tuple[list[dict], str]:
+        g = object.__new__(main.CourseLangGraph)
+        g.brain_agent = graph
+        g.executor = SafeAgentExecutor(graph, timeout_sec=timeout_sec)
+        original = app_module._agent
+        app_module._agent = g
+        try:
+            r = TestClient(app_module.app, raise_server_exceptions=False).get(
+                "/api/ask", params={"question": "幫我排課", "session_id": "s-l2"})
+        finally:
+            app_module._agent = original
+        events = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+        return events, r.headers.get("x-request-id", "")
+
+    status = {"event": "on_tool_start", "name": "text_to_sql_tool"}
+    cases = [
+        ("例外", _ScriptGraph(status, RuntimeError("postgresql://postgres:secret@db")), 5.0,
+         ERROR_MESSAGE, "RuntimeError"),
+        ("步數超限", _ScriptGraph(GraphRecursionError("limit")), 5.0, RECURSION_MESSAGE, "recursion_limit"),
+        ("逾時", _ScriptGraph(status, 1.0, _model_end("太晚了")), 0.2, TIMEOUT_MESSAGE, "timeout"),
+    ]
+    for name, graph, timeout_sec, message, code in cases:
+        events, rid = browser_events(graph, timeout_sec)
+        errors = [e for e in events if "error" in e]
+        check(errors == [{"data": message, "error": code, "request_id": rid}],
+              f"{name}:錯誤事件帶友善訊息、{code} 與 request_id(實際:{events})")
+        check(events[-1] == {"data": "SPECIAL_END_TOKEN"}, f"{name}:之後照樣送結束標記")
+        check(all("secret" not in json.dumps(e) for e in events), f"{name}:例外內容不送到瀏覽器")
+
+    events, _ = browser_events(_ScriptGraph(status, _model_end("   ")))
+    check({"data": EMPTY_MESSAGE} in events and not any("error" in e for e in events),
+          f"模型沒回答的保底訊息維持一般回答(實際:{events})")
+    events, _ = browser_events(_ScriptGraph(status, _model_end("答案")))
+    check({"data": "答案"} in events and not any("error" in e for e in events), "正常回答不帶 error")
+
+
 def test_describe_failure() -> None:
     print("[describe_failure:invoke 與 astream 共用]")
     from harness import TIMEOUT_MESSAGE, describe_failure
@@ -319,6 +375,7 @@ if __name__ == "__main__":
     test_invoke_l3_sees_user_input()
     test_stream_tool_call_leak()
     test_stream_l2()
+    test_stream_l2_failures_reach_the_browser_as_errors()
     test_describe_failure()
     test_brain_agent_wiring()
     print(f"\n結果:{_PASS} passed, {_FAIL} failed")
