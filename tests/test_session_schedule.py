@@ -184,12 +184,30 @@ def test_terms_and_id_normalize() -> None:
     check(store.normalize_course_id(A, "1131") == A, "13 碼原樣通過(不被學期覆寫)")
     check(store.normalize_course_id(f"  {nine} ", current) == A, "前後空白會被清掉")
     check(store.normalize_course_id("", current) == "", "空字串仍是空的(交給上層回錯誤)")
-    check(store.normalize_course_id("abcdefghi", current) == "abcdefghi", "非數字 9 碼不補")
+    check(store.normalize_course_id("044-01001", current) == "044-01001", "不是科目代號形狀的 9 碼不補")
 
     # 補齊後真的加得進課表
     store.clear_schedule(SID)
     r = store.add_course(SID, store.normalize_course_id(nine, current))
     check(r["ok"], "用 9 碼補齊後可以成功加課")
+    store.clear_schedule(SID)
+
+    # 科目代號含大寫字母的課(例 044M01001、ZU1850001)也要補得起來、加得進去
+    with psycopg2.connect(DATABASE_URL) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id FROM public.course WHERE y = %s AND s = %s AND id ~ '[A-Z]' "
+            "AND time_raw IS NOT NULL AND time_raw <> '' ORDER BY id LIMIT 1",
+            (COURSE_YEAR, COURSE_SEMESTER),
+        )
+        row = cur.fetchone()
+    if row is None:
+        print("  - 略過:這學期沒有含字母的課號")
+        return
+    letter_id = row[0]
+    check(store.normalize_course_id(letter_id[4:].lower(), current) == letter_id,
+          f"含字母的 9 碼(小寫貼上也行)補成 {letter_id}")
+    r = store.add_course(SID, store.normalize_course_id(letter_id[4:], current))
+    check(r["ok"], f"含字母的課 {letter_id} 可以加進課表")
     store.clear_schedule(SID)
 
 
