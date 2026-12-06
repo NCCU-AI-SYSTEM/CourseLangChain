@@ -97,6 +97,74 @@ scheduling_test v5.0(`2dd2834`)的查詢端,資料是成品裡的 `v4` schema(Co
 - 回傳格式與舊路徑相同(`parse_formatted_docs` 與前端不用改)。第一行是規劃器的解讀,每門課下一行
   縮排的是註記(注意事項、符合與未符合的條件、偏好依據),解析時會略過。
 
+## 輸出驗證(L3)
+
+最終答案送出前,`main.py` 的 `_finalize_answer` 先跑 grounding(`harness/grounding/`),再跑
+`harness/output_validator.py` 的登記表(目前是排課衝堂檢查)。串流(`GET /api/ask` 預設)與非串流
+兩條路徑都會跑。串流路徑的最終答案本來就整段一次送出,先驗證再送不影響串流體驗。
+
+grounding 核對三種主張,證據是同一個對話(thread)裡的工具輸出與使用者說過的話:
+
+- 回覆裡的課號:13 碼(含字母的科目代號也算,大小寫不分)與 9 碼科目代號(至少 6 個數字,緊接在
+  「學號」後面的不算;純數字的要前後文像課號才算,例如前面有課號、代碼,後面接這門、課程,或在括號裡)。13 碼要是工具成功回傳、被解析成課程事實的課號,或使用者自己打的;9 碼要是
+  這些課號的後 9 碼、成績單裡的課號,或使用者打的。只出現在工具文字裡的課號(「找不到 course_id=X」
+  的回顯、沒登記 extractor 的工具)要當期資料庫查得到才放行。使用者打的以外,回覆裡的課號都會查一次
+  當期資料庫(`tools/session_schedule.existing_course_ids`,連線與查詢各 2 秒上限,最壞約 4 秒);
+  查詢失敗時,有課程事實支撐的放行,只出現在工具文字裡的不放行。外部 MCP 工具(Moodle、校內網站)
+  輸出裡的往期課號(前 4 碼不是 contract.yaml 的本學期)放行而且不查當期;本學期前綴的照查,
+  因為外部工具也可能回顯模型丟給它的查詢詞。
+- Markdown 表格:表頭有課名欄,而且有時間或老師欄才核對(表頭比對前去掉 `**`、空白與括號註記)。
+  只有學分欄的表格,要對到本輪推薦類課程的列比只對到已修課的多才核對(成績單、畢業學分表不核對);
+  有學期欄的表格,學期全是本學期才核對(志願序歷史不核對)。`合計` 之類的列不核對。
+  有課號欄時以課號為準。時間比節次,`三 234` 等於 `三234`;老師的稱謂(老師、教授、等)不算差異。
+  課名逐字比對不到時,去掉括號裡的課號與英文課名再比,比得到就把課名改成資料的寫法;
+  (一)(二)、上下、I II 這類等級是課名的一部分,不會被去掉。
+- course_detail 風格的條列(`- 課程名稱：` … `- 學分：`)。
+
+同一門課可能有好幾筆事實(retrieve、course_detail、前提檢查各一筆,格式與詳略不同)。它們依課號
+併成一組:回覆的值跟組內任何一筆一致就算對;要更正時用結構化程度最高的來源(retrieve、course_detail、
+表格類工具、前提檢查與只有課名的依序)。
+
+對不上時:
+
+| 情況 | 處理 |
+|---|---|
+| 課存在,但時間、學分或老師寫錯 | 改成工具資料的值 |
+| 表格列的課號對到課、課名寫錯 | 改課名 |
+| 課號欄的課號對不到課、課名唯一對到一門課 | 改課號 |
+| 表格列的課找不到,或同名多班無法判定是哪班 | 刪掉那一列 |
+| 有找不到、當期不存在或無法查證的課號,條列對不上,表格刪到不剩或刪掉超過一半 | 整段換成本輪查到的課的表格;本輪沒查到課就回抱歉句 |
+| grounding 本身出錯 | 回抱歉句(fail closed),log 只記例外型別 |
+
+送出的版本會寫回 checkpointer(客戶端中途斷線也會寫),下一輪模型讀到的是使用者看到的內容。
+核對在執行緒裡跑,不擋 event loop;串流的整體逾時在核對開始時延長 8 秒(`main._GROUNDING_GRACE_SEC`),
+答案已經生成時,不會因為逾時落在核對中途而丟掉。L3 登記表(衝堂、system prompt 洩漏、工具呼叫外洩、
+外部連結改寫)在 grounding 之後跑;原本登記表裡的 V2(課號必須存在於當期)併進 grounding。
+不呼叫 LLM 重試。log 只記錯誤代碼、次數與課號,不記提問與回覆全文。
+
+**還沒核對的**:散文裡的時間與學分(例如「這門課星期三下午、3 學分」)、散文裡不帶課號的課名。
+**已知漏放**:課全部是捏造、而且表格只有學分欄(沒有時間、老師欄)的推薦表不核對,
+因為這種表格跟成績單分不開;只要有一列對到本輪查到的課,整張就會核對。
+**已知誤判**:13 位數字的時間戳記會被當成課號;`週三下午`、`三2-4` 這類時間寫法解析不出節次,會被
+當成寫錯而更正。
+
+各工具在自己的模組裡用 `register_evidence_extractor(tool_name, fn)` 登記怎麼從輸出抽出課程事實
+(`retrieve`、`course_detail`、`schedule_tool`、`my_schedule` 有完整屬性;`preference_order` 只有課名;
+`user_profile` 有已修與本學期已選的課名與 9 碼課號)。新工具若會輸出課程資料,照這個方式登記,
+否則模型引用它的課會被當成找不到。
+
+更正或換掉時,文字之後多送一個 SSE 事件;通過時不送。前端不認得的 `type` 會忽略。
+
+```json
+{"type": "validation", "status": "corrected",
+ "message": "部分課程資訊已依課程資料庫更正。",
+ "issues": [{"code": "time_mismatch", "course": "機器學習"}]}
+```
+
+`status` 是 `corrected` 或 `replaced`。`issues[].code` 是 `unknown_course_id`、`unverified_course_id`、
+`course_id_not_in_term`、`unknown_course`、`ambiguous_course`、`name_mismatch`、`course_id_mismatch`、
+`time_mismatch`、`credits_mismatch`、`teacher_mismatch`、`l3_rejected`、`grounding_error` 其中之一;`course` 是課名或課號,不含使用者提問。
+
 ## 資料從哪裡來
 
 `course-data-prep` 負責準備資料,而且**自己帶一個 PostgreSQL**(port 5433,與這裡的 5432
@@ -168,6 +236,9 @@ uv run python -m tests.test_scheduler
 uv run python -m tests.test_schedule_tool
 uv run python -m tests.test_regression_fixes
 uv run python -m tests.test_harness_integration
+uv run python -m tests.test_grounding
+uv run python -m tests.test_grounding_extractors
+uv run python -m tests.test_stream_validation
 uv run python -m tests.test_user_profile
 ```
 

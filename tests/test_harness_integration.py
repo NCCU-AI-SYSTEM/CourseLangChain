@@ -161,9 +161,8 @@ def test_invoke_l3_sees_user_input() -> None:
 def test_stream_tool_call_leak() -> None:
     """The stream still stops a tool call written out as the answer (as on main).
 
-    The full L3 on the stream (check_output: validators plus rewriters) is wired by P0-6
-    (feat/output-validation) in main.py's _finalize_answer, which also does the grounding.
-    Until then the stream keeps main's behaviour, so the two branches touch one call site.
+    The full L3 on the stream (grounding plus check_output: validators and rewriters) runs in
+    main.py's _finalize_answer; a tool call written out as the answer is replaced before that.
     """
     print("[串流路徑:工具呼叫外洩照樣攔下]")
 

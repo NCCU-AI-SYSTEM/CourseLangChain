@@ -4,7 +4,8 @@
 - ReAct 步數不超過 `max_steps`(透過 graph 的 `recursion_limit` 換算)
 - 整體 wall-clock 不超過 `timeout_sec`(背景執行緒 + future timeout)
 - 任何 LLM / tool 拋出的 exception 都轉成人類可讀字串,不外漏 stack trace
-- 回傳值固定為 `dict`(`{"output": str, "steps": int, "elapsed_sec": float, "error": Optional[str]}`)
+- 回傳值固定為 `dict`(`{"output": str, "steps": int, "elapsed_sec": float, "error": Optional[str]}`;
+  成功時另有 `tool_outputs` / `turn_tool_outputs` / `user_inputs`,供 L3 grounding 當證據)
 
 串流路徑(`main.py::CourseLangGraph.astream`)不經過 `run()`,但用同一組訊息與
 `describe_failure()`,保證和這裡一致:逾時、步數超限、例外都轉成友善訊息。
@@ -133,11 +134,15 @@ class SafeAgentExecutor:
             if "exc" in box:
                 raise box["exc"]
             result = box["result"]
+            thread_tools, turn_tools, user_texts = self._extract_tool_outputs(result)
             return {
                 "output": self._extract_output(result),
                 "steps": self._count_steps(result),
                 "elapsed_sec": round(time.time() - start, 2),
                 "error": None,
+                "tool_outputs": thread_tools,
+                "turn_tool_outputs": turn_tools,
+                "user_inputs": user_texts,
             }
         except Exception as e:  # noqa: BLE001
             # GraphRecursionError(步數超限)也走這裡,給友善訊息而非 stack trace
@@ -165,6 +170,18 @@ class SafeAgentExecutor:
                 text = content if isinstance(content, str) else str(content)
                 return text.strip() or EMPTY_MESSAGE
         return str(result)
+
+    @staticmethod
+    def _extract_tool_outputs(result: Any) -> tuple[list, list, list]:
+        """L3 grounding 的證據:(整個 thread 的工具輸出, 本輪的, 使用者說過的話)。
+
+        掛了 checkpointer 的 graph 回傳整段對話,所以 thread 範圍不必另外讀 state。
+        """
+        from .grounding import human_texts, tool_outputs_from_messages
+
+        messages = result.get("messages", []) if isinstance(result, dict) else []
+        thread, turn = tool_outputs_from_messages(messages)
+        return thread, turn, human_texts(messages)
 
     @staticmethod
     def _count_steps(result: Any) -> int:
