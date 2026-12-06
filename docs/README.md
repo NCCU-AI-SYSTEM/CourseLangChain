@@ -138,7 +138,29 @@ uv run python -m tests.test_mcp_tools
 for t in tests/test_cs_*.py; do uv run python -m tests.$(basename $t .py); done   # course_search，不需要資料庫或 GPU
 ```
 
-一鍵跑完全部測試與 CI 在 `feat/harness-hardening` 分支，尚未合併。
+一次跑完全部測試，最後印總計；連不上資料庫的測試標成略過：
+
+```sh
+uv run python -m tests                 # 全部
+uv run python -m tests mcp harness     # 檔名含 mcp 或 harness 的
+uv run python -m tests --require-db    # 連不上資料庫就算失敗，動到檢索、課表、課號驗證時在有資料庫的機器上跑
+```
+
+GitHub Actions（`.github/workflows/tests.yml`）在 push 與 PR 時跑全部測試，再用 `SEARCH_BACKEND=v4` 跑一次 harness 相關的測試。
+CI 沒有資料庫，也不下載 embedding 模型。
+
+### 三層防護（`harness/`）
+
+| 層 | 做什麼 | 位置 |
+|---|---|---|
+| L1 輸入 | 擋提示注入的常見寫法：先做 NFKC、移除零寬字元、去空白再比對，含繁簡中文規則。送給 agent 的是原句（只移除零寬字元）。L1 只負責降噪，保證在 L3 與工具權限 | `harness/input_sanitizer.py` |
+| L2 執行 | 步數上限、整體逾時、例外轉成友善訊息、模型沒回答時給保底訊息；invoke 與串流兩條路徑都有。串流在工具執行中被取消時，下一輪送進模型前會補上中斷說明，同一個 session 不會之後每題都失敗 | `harness/agent_wrapper.py`、`agents/brain_agent.py` 的 `_trim_history` |
+| L3 輸出 | 驗證器與改寫器的登記表，`check_output(output, context)` 一次跑完。規則：衝堂（V1）、課號必須存在於當期（V2）、照貼 system prompt（V3）、外部連結只留 nccu.edu.tw（V4，改寫）、工具呼叫外洩（V5） | `harness/output_validator.py`、`agents/output_checks.py` |
+
+工具回傳的外部內容（課綱的教師撰寫欄位、MCP 工具的回傳）會包進隨機代碼標記，疑似對 AI 下指令的句子直接移除（`harness/untrusted.py`）。
+
+串流路徑目前只攔工具呼叫外洩；`check_output` 的完整規則由輸出驗證（P0-6，`feat/output-validation`）在 `main.py` 的 `_finalize_answer` 接上。
+改了 system prompt、harness 或換模型之後，用 `evals/redteam/` 的紅隊評測重跑比較，要 LLM 與資料庫（見該目錄的 README）。
 
 ### 已知問題
 
