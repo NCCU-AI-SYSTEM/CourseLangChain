@@ -44,7 +44,7 @@
 - **已上線工具**(`tools/`)：
   - `query_courses_tool` —— 即藍圖的 `course_catalog_tool`，查課與排課共用的檢索。FAISS(bge-m3)+ BM25 ensemble；帶 `sql_filter` 時改走純 BM25。回傳含 13 位 `course_id` + 學分。
   - `text_to_sql_tool` —— 自然語言時間限制 → SQL WHERE 子句，當作 query 的 `sql_filter`。
-  - `course_detail_tool` —— 單一門課詳情(課綱 / 評分 / 教科書 / 上課方式…)。
+  - `course_info_tool` —— 用課號查一到多門課的細節(評分 / 限制 / 大綱原文…)。2026/12 取代 `course_detail_tool`。
   - `schedule_tool` + `tools/scheduler.py` —— 純函數排課引擎(DFS+剪枝 → 驗證 → 排序 → Markdown)，零 LLM。對應藍圖的 conflict_validation + schedule_planner(MVP)。
 
 ### 2.2 近期修正(2026-06)

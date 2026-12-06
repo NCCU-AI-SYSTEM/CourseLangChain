@@ -119,10 +119,10 @@ grounding 核對三種主張,證據是同一個對話(thread)裡的工具輸出�
   有課號欄時以課號為準。時間比節次,`三 234` 等於 `三234`;老師的稱謂(老師、教授、等)不算差異。
   課名逐字比對不到時,去掉括號裡的課號與英文課名再比,比得到就把課名改成資料的寫法;
   (一)(二)、上下、I II 這類等級是課名的一部分,不會被去掉。
-- course_detail 風格的條列(`- 課程名稱：` … `- 學分：`)。
+- 詳情條列(`- 課程名稱：` … `- 學分：`),格式與 `course_info_tool` 每門課開頭的基本資料相同。
 
-同一門課可能有好幾筆事實(retrieve、course_detail、前提檢查各一筆,格式與詳略不同)。它們依課號
-併成一組:回覆的值跟組內任何一筆一致就算對;要更正時用結構化程度最高的來源(retrieve、course_detail、
+同一門課可能有好幾筆事實(retrieve、course_info、前提檢查各一筆,格式與詳略不同)。它們依課號
+併成一組:回覆的值跟組內任何一筆一致就算對;要更正時用結構化程度最高的來源(retrieve、course_info、
 表格類工具、前提檢查與只有課名的依序)。
 
 對不上時:
@@ -149,7 +149,7 @@ grounding 核對三種主張,證據是同一個對話(thread)裡的工具輸出�
 當成寫錯而更正。
 
 各工具在自己的模組裡用 `register_evidence_extractor(tool_name, fn)` 登記怎麼從輸出抽出課程事實
-(`retrieve`、`course_detail`、`schedule_tool`、`my_schedule` 有完整屬性;`preference_order` 只有課名;
+(`retrieve`、`course_info_tool`、`schedule_tool`、`my_schedule` 有完整屬性;`preference_order` 只有課名;
 `user_profile` 有已修與本學期已選的課名與 9 碼課號)。新工具若會輸出課程資料,照這個方式登記,
 否則模型引用它的課會被當成找不到。
 
