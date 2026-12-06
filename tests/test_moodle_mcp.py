@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 
+from harness import unwrap_untrusted
 from tools import mcp_tools, session_moodle
 from tools.mcp_tools import MOODLE_STATUS, moodle_tools, tool_status, verify_moodle_login
 
@@ -86,10 +87,55 @@ def test_load(url: str) -> dict:
     tools = {t.name: t for t in moodle_tools(url=url)}
     expected = {"list_courses", "upcoming_deadlines", "list_assignments", "get_grades"}
     check(expected <= set(tools), f"取得 Moodle 工具(實際:{sorted(tools)})")
+    # 真的 nccu-moodle-mcp 與 stub 都沒標 annotations:照 allowlist 載入,不因為沒標 readOnlyHint 就擋
+    unannotated = [n for n in expected & set(tools) if (tools[n].metadata or {}).get("readOnlyHint") is None]
+    check(sorted(unannotated) == sorted(expected), "沒標 annotations 的讀取工具照 allowlist 載入")
     if "list_courses" in tools:
         check("config" not in tools["list_courses"].args, "注入用的 config 不會出現在給模型看的參數裡")
     check(tool_status("list_courses") == MOODLE_STATUS, "Moodle 工具有自己的進度提示")
     return tools
+
+
+def test_deny_submit_assignment(url: str) -> None:
+    """submit_assignment 會替學生繳交作業:寫死的 deny list 優先於 allowlist,怎麼設都不載入。"""
+    print("[deny list:submit_assignment 一律不載入]")
+    import logging
+    import os
+
+    from tools.mcp_tools import DEFAULT_MOODLE_TOOLS, DENIED_MCP_TOOLS, MOODLE_SERVER, load_mcp_tools
+
+    check("submit_assignment" in DENIED_MCP_TOOLS, "submit_assignment 在寫死的 deny list")
+
+    records: list[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Keep(level=logging.WARNING)
+    mcp_logger = logging.getLogger("tools.mcp_tools")
+    mcp_logger.addHandler(handler)
+    try:
+        names = [t.name for t in load_mcp_tools(
+            url, server=MOODLE_SERVER, allowed=DEFAULT_MOODLE_TOOLS | {"submit_assignment"},
+            allowlist_env="MOODLE_TOOL_ALLOWLIST",
+        )]
+    finally:
+        mcp_logger.removeHandler(handler)
+    check("submit_assignment" not in names and "list_courses" in names,
+          f"allowlist 列了 submit_assignment 仍不載入,其他工具照常(實際:{sorted(names)})")
+    denied = [r.getMessage() for r in records if "deny list" in r.getMessage()]
+    check(len(denied) == 1 and "submit_assignment" in denied[0], f"記一行 warning(實際:{denied})")
+
+    # 經環境變數設定的情況:新的程序,MOODLE_TOOL_ALLOWLIST 把它列進去
+    env = {**os.environ, "MOODLE_MCP_URL": url, "MOODLE_TOOL_ALLOWLIST": "list_courses,submit_assignment"}
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "from tools.mcp_tools import moodle_tools; print(sorted(t.name for t in moodle_tools()))"],
+        env=env, capture_output=True, text=True, timeout=120,
+    ).stdout.strip().splitlines()
+    check(bool(out) and out[-1] == "['list_courses']",
+          f"MOODLE_TOOL_ALLOWLIST 列了 submit_assignment 也不載入(實際:{out[-1:]})")
 
 
 def test_not_logged_in(tools: dict) -> None:
@@ -114,7 +160,7 @@ def test_logged_in(tools: dict) -> None:
     session_moodle.set_credentials("sess-b", "110000001", "demo")
     list_courses = tools["list_courses"]
 
-    data = json.loads(list_courses.invoke({}, config=_cfg("sess-a")))
+    data = json.loads(unwrap_untrusted(list_courses.invoke({}, config=_cfg("sess-a"))))
     check(data.get("_stub_student_id") == "112703016", "同步呼叫帶到 session A 的學號")
     check(data.get("count") == 2, "預設只回本學期(2 門)")
 
@@ -124,7 +170,7 @@ def test_logged_in(tools: dict) -> None:
             list_courses.ainvoke({"sem": "all"}, config=_cfg("sess-b")),
         )
 
-    a, b = (json.loads(x) for x in asyncio.run(both()))
+    a, b = (json.loads(unwrap_untrusted(x)) for x in asyncio.run(both()))
     check(
         a["_stub_student_id"] == "112703016" and b["_stub_student_id"] == "110000001",
         "兩個 session 同時呼叫,各帶各的帳密,不會串",
@@ -134,7 +180,7 @@ def test_logged_in(tools: dict) -> None:
     async def sync_call_inside_loop() -> str:
         return list_courses.invoke({}, config=_cfg("sess-b"))
 
-    data = json.loads(asyncio.run(sync_call_inside_loop()))
+    data = json.loads(unwrap_untrusted(asyncio.run(sync_call_inside_loop())))
     check(data.get("_stub_student_id") == "110000001", "在 event loop 裡同步呼叫也帶得到帳密")
 
     out = tools["upcoming_deadlines"].invoke({"days": 3}, config=_cfg("sess-a"))
@@ -235,6 +281,7 @@ if __name__ == "__main__":
     mcp_tools.MOODLE_MCP_URL = url  # 給 /api/moodle 與 brain_agent 用;其他測試直接傳 url
     try:
         tools = test_load(url)
+        test_deny_submit_assignment(url)
         if tools:
             test_not_logged_in(tools)
             test_verify(url)

@@ -112,7 +112,7 @@
       <div class="arrow">→</div>
       <div class="node"><b>回應使用者</b><small>Markdown 課表 / 方案</small></div>
     </div>
-    <p class="sub" style="margin-top:14px">※ <b>串流路徑</b>(<code>astream</code>)只套 L1 + recursion_limit;L3 因逐 token 無法即時驗,只在非串流 <code>invoke</code> 把關。</p>
+    <p class="sub" style="margin-top:14px">※ <b>串流路徑</b>(<code>astream</code>)套 L1 與 L2(步數、逾時、例外與保底訊息);L3 目前只攔工具呼叫外洩,完整的 <code>check_output</code> 由 P0-6 的 <code>_finalize_answer</code> 接上。非串流 <code>invoke</code> 跑 <code>validate_output</code>。</p>
   </div>
 
   <!-- ============ 2. 意圖 ============ -->
@@ -225,7 +225,7 @@
     <div class="card"><h4>sql_filter 沒過濾學年期</h4><p>查的是整個 COURSE 表,會混到別學期的課;應自動補 <code>y</code>/<code>s</code> 限制。</p></div>
     <div class="card"><h4>重複修課用課名去重</h4><p>目前以「課名」辨識同一門課;subNum 前綴會更精準。</p></div>
     <div class="card"><h4>檢索相關性偏雜</h4><p>keyword「管理」會撈到體育課,需 rerank / 更好的 embedding。</p></div>
-    <div class="card"><h4>串流無 L3</h4><p>逐 token 串流時衝堂驗證無法即時套用,僅非串流 invoke 把關。</p></div>
+    <div class="card"><h4>串流 L3 未接完</h4><p>最終答案是整段一次送出,可以驗;規則已登記在 L3,等 P0-6 在 <code>_finalize_answer</code> 接上 <code>check_output</code>。</p></div>
     <div class="card"><h4>Phase 3 個人化</h4><p>藍圖下一階段:preference 記憶、課表排序、多種方案風格。</p></div>
   </div>
 
