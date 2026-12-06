@@ -165,8 +165,22 @@ def test_evidence_says_when_the_topic_is_not_there():
     assert _ev(2, Plan(need="機器學習")) == ["課名與每週主題沒有 機器學習"]   # not ranked by meaning
 
 
-def test_evidence_uses_alias_expansions():
+def test_evidence_uses_alias_expansions_for_the_course_name_only():
+    """An expansion (from reviews and seeds) is shown only where it is part of the course name, which
+    the card already shows; it never vouches for the teacher-written weekly topics."""
     assert _ev(0, Plan(need="ML"), expansions=["機器學習"]) == ["課名含 機器學習"]
+    assert _ev(1, Plan(need="NN"), expansions=["神經網路"]) == ["課名與每週主題沒有 NN"]
+
+
+def test_topics_match_per_item_not_across_items():
+    c, a = _course("1151000000008", "資料科學", topics=["機器", "學習入門"])
+    assert RV.evidence(Hit(c.course_id, 1.0), c, a, Plan(need="機器學習"), [], False) == ["課名與每週主題沒有 機器學習"]
+
+
+def test_missing_weekly_topics_are_not_called_absent():
+    c, a = _course("1151000000007", "日本文化概論")
+    out = RV.evidence(Hit(c.course_id, 1.0, dense_cos=0.3), c, a, Plan(need="機器學習"), [], False)
+    assert out == ["課名沒有 機器學習，大綱沒有列每週主題，只是語意相近"]
 
 
 def test_evidence_for_assessment_uses_the_fixed_labels():
@@ -196,6 +210,7 @@ def test_card_line():
     assert RV.card_line(["課名含 機器學習"], low=False) == "  命中依據：課名含 機器學習"
     assert RV.card_line(["課名與每週主題沒有 機器學習"], low=True) == "  命中依據：低相關；課名與每週主題沒有 機器學習"
     assert RV.card_line([], low=False) == ""
+    assert RV.card_line([], low=True) == "  命中依據：低相關"
 
 
 def test_low_relevance_split_of_need_terms():

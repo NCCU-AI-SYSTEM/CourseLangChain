@@ -65,22 +65,25 @@ def _key(s: str) -> str:
 
 
 def _topic_parts(hit: Hit, course, plan: Plan, expansions: list[str]) -> list[str]:
+    """Where the topic shows. Alias expansions (from reviews and seeds) count only inside the course
+    name, which the card already shows; weekly topics are matched per item, by the query's own words."""
     terms = need_terms(plan.need)
     if not terms:
         return []
     name = _key(course.course.name)
-    topics = _key("".join(getattr(course, "topics", None) or []))
-    candidates = list(dict.fromkeys(terms + [e for e in expansions if e]))
-    in_name = [t for t in candidates if _key(t) and _key(t) in name]
-    in_topics = [t for t in candidates if t not in in_name and _key(t) and _key(t) in topics]
+    topics = [_key(t) for t in (getattr(course, "topics", None) or []) if t]
+    in_name = [t for t in dict.fromkeys(terms + [e for e in expansions if e]) if _key(t) and _key(t) in name]
+    in_topics = [t for t in terms if t not in in_name and _key(t) and any(_key(t) in x for x in topics)]
     parts = []
     if in_name:
         parts.append("課名含 " + "、".join(in_name))
     if in_topics:
         parts.append("每週主題有 " + "、".join(in_topics))
     if not parts:
-        tail = "，只是語意相近" if hit.dense_cos is not None else ""
-        parts.append(f"課名與每週主題沒有 {'、'.join(terms)}{tail}")
+        where = "課名與每週主題沒有" if topics else "課名沒有"
+        tail = "" if topics else "，大綱沒有列每週主題"
+        tail += "，只是語意相近" if hit.dense_cos is not None else ""
+        parts.append(f"{where} {'、'.join(terms)}{tail}")
     return parts
 
 
@@ -110,7 +113,7 @@ def evidence(hit: Hit, course, assess: AssessmentProfile | None, plan: Plan, exp
 
 
 def card_line(parts: list[str], low: bool) -> str:
-    if not parts:
+    if not parts and not low:
         return ""
     return "  命中依據：" + "；".join(([LOW_WORD] if low else []) + parts)
 
