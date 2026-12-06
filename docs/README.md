@@ -155,11 +155,11 @@ CI 沒有資料庫，也不下載 embedding 模型。
 |---|---|---|
 | L1 輸入 | 擋提示注入的常見寫法：先做 NFKC、移除零寬字元、去空白再比對，含繁簡中文規則。送給 agent 的是原句（只移除零寬字元）。L1 只負責降噪，保證在 L3 與工具權限 | `harness/input_sanitizer.py` |
 | L2 執行 | 步數上限、整體逾時、例外轉成友善訊息、模型沒回答時給保底訊息；invoke 與串流兩條路徑都有。串流在工具執行中被取消時，下一輪送進模型前會補上中斷說明，同一個 session 不會之後每題都失敗 | `harness/agent_wrapper.py`、`agents/brain_agent.py` 的 `_trim_history` |
-| L3 輸出 | 驗證器與改寫器的登記表，`check_output(output, context)` 一次跑完。規則：衝堂（V1）、課號必須存在於當期（V2）、照貼 system prompt（V3）、外部連結只留 nccu.edu.tw（V4，改寫）、工具呼叫外洩（V5） | `harness/output_validator.py`、`agents/output_checks.py` |
+| L3 輸出 | 先做 grounding：回覆裡的課號、課程表格的時間學分老師要對得上工具輸出，對不上就更正或換成保守回覆（細節見專案根目錄 README 的「輸出驗證(L3)」）。再跑驗證器與改寫器的登記表，`check_output(output, context)` 一次跑完。規則：衝堂（V1）、照貼 system prompt（V3）、外部連結只留 nccu.edu.tw（V4，改寫）、工具呼叫外洩（V5）。原本的 V2（課號必須存在於當期）併進 grounding | `harness/grounding/`、`harness/output_validator.py`、`agents/output_checks.py` |
 
 工具回傳的外部內容（課綱的教師撰寫欄位、MCP 工具的回傳）會包進隨機代碼標記，疑似對 AI 下指令的句子直接移除（`harness/untrusted.py`）。
 
-串流路徑目前只攔工具呼叫外洩；`check_output` 的完整規則由輸出驗證（P0-6，`feat/output-validation`）在 `main.py` 的 `_finalize_answer` 接上。
+串流與 invoke 兩條路徑都在最終答案送出前呼叫 `main.py` 的 `_finalize_answer`（grounding 加 `check_output`）。串流的整體逾時在核對開始時會延長 8 秒，留給當期資料庫查詢（最壞約 4 秒）。
 改了 system prompt、harness 或換模型之後，用 `evals/redteam/` 的紅隊評測重跑比較，要 LLM 與資料庫（見該目錄的 README）。
 
 ### 已知問題
