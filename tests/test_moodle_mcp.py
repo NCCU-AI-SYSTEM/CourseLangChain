@@ -102,7 +102,13 @@ def test_deny_submit_assignment(url: str) -> None:
     import logging
     import os
 
-    from tools.mcp_tools import DEFAULT_MOODLE_TOOLS, DENIED_MCP_TOOLS, MOODLE_SERVER, load_mcp_tools
+    from tools.mcp_tools import (
+        DEFAULT_MOODLE_TOOLS,
+        DENIED_MCP_TOOLS,
+        MOODLE_SERVER,
+        MOODLE_STATUS,
+        load_mcp_tools,
+    )
 
     check("submit_assignment" in DENIED_MCP_TOOLS, "submit_assignment 在寫死的 deny list")
 
@@ -117,7 +123,9 @@ def test_deny_submit_assignment(url: str) -> None:
     mcp_logger.addHandler(handler)
     try:
         names = [t.name for t in load_mcp_tools(
-            url, server=MOODLE_SERVER, allowed=DEFAULT_MOODLE_TOOLS | {"submit_assignment"},
+            url, server=MOODLE_SERVER, status=MOODLE_STATUS,
+            unavailable="ERROR: Moodle 服務暫時無法連線,請稍後再試。",
+            allowed=DEFAULT_MOODLE_TOOLS | {"submit_assignment"},
             allowlist_env="MOODLE_TOOL_ALLOWLIST",
         )]
     finally:
