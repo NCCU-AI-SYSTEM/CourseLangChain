@@ -61,7 +61,9 @@ def test_lines_parse_back_and_notes_are_skipped():
     assert lines[1] == "檢索狀態：ok"
     assert lines[2] == "1. 統計學（一）｜course_id: 1151303001001｜時間: 三234｜老師: 王小明｜學分: 3"
     assert lines[3] == "  限本系（加簽可解）；符合：星期、避開時段；偏好依據：給分 4/5（加分 +0.50）"
-    assert lines[5] == "  大綱未註明評分方式：無法確認是否符合；偏好依據：沒有這些面向的資料"
+    assert lines[4] == "  命中依據：課名含 統計"
+    assert lines[6] == "  大綱未註明評分方式：無法確認是否符合；偏好依據：沒有這些面向的資料"
+    assert lines[7] == "  命中依據：課名與每週主題沒有 統計"
     parsed = R.parse_formatted_docs("\n".join(lines))
     assert [c["course_id"] for c in parsed] == ["1151303001001", "1151703834001"]
     assert parsed[0] == {"course_id": "1151303001001", "name": "統計學（一）", "time": "三234",
@@ -270,6 +272,129 @@ def test_session_profile_becomes_a_student_profile():
     assert (p.major, p.dept_abbr, p.degree, p.year) == ("資訊科學系", "資科", "碩士", 1)
     assert p.taken == {"703001001"} and p.current == {"703002001"} and "計算機概論" in p.taken_names
     assert p.statuses == frozenset() and p.other_majors == ()      # not parsed by transcript_parser yet
+
+
+# ── PR-B: 命中依據, 低相關 and the score log (2026/12/07) ─────────────────────
+
+_TH = None
+
+
+def _with_thresholds(rerank_prob, dense_cos):
+    from course_search import relevance as RV
+
+    global _TH
+    _TH = RV.THRESHOLDS
+    RV.THRESHOLDS = RV.Thresholds(rerank_prob, dense_cos, "test")
+
+
+def _restore_thresholds():
+    from course_search import relevance as RV
+
+    RV.THRESHOLDS = _TH
+
+
+def _scored_hits():
+    return [Hit("1151303001001", 1.91, dense_cos=0.8213, dense_rank=0, rerank_prob=0.9137),
+            Hit("1151703834001", 1.12, dense_cos=0.4071, dense_rank=1, rerank_prob=0.1234)]
+
+
+def test_card_shows_evidence_and_the_low_word_without_numbers():
+    _with_thresholds(0.5, 0.6)
+    try:
+        text = R.format_v4(_result(_scored_hits(), plan=Plan(need="統計")), FakeEngine(), 10)
+    finally:
+        _restore_thresholds()
+    lines = text.split("\n")
+    assert lines[2].startswith("1. 統計學（一）｜course_id: 1151303001001")
+    assert lines[3] == "  命中依據：課名含 統計"
+    assert lines[4].startswith("2. 自然語言處理｜course_id: 1151703834001")
+    assert lines[5] == "  命中依據：低相關；課名與每週主題沒有 統計，只是語意相近"
+    for number in ("0.82", "0.91", "0.40", "0.41", "0.12", "1.91"):
+        assert number not in text, number
+
+
+def test_unset_thresholds_mark_nothing_low():
+    text = R.format_v4(_result(_scored_hits(), plan=Plan(need="統計")), FakeEngine(), 10)
+    assert "低相關" not in text
+
+
+def test_evidence_lines_change_neither_the_cards_nor_grounding():
+    """The frontend's courses event and P0-6 grounding read the numbered lines and the premise
+    sentences only; the evidence line must not add, drop or alter a course."""
+    _with_thresholds(0.5, 0.6)
+    try:
+        text = R.format_v4(_result(_scored_hits(), plan=Plan(need="統計 機器學習")), FakeEngine(), 10)
+    finally:
+        _restore_thresholds()
+    assert "命中依據" in text
+    bare = "\n".join(x for x in text.split("\n") if "命中依據" not in x)
+    assert R.parse_formatted_docs(text) == R.parse_formatted_docs(bare)
+    assert len(R.parse_formatted_docs(text)) == 2
+    assert R._grounding_facts(text) == R._grounding_facts(bare)
+
+
+def test_evidence_line_echoing_the_query_adds_no_grounding_fact():
+    """The evidence line repeats the student's topic words, like the planner line; a topic written as a
+    premise sentence must not become a course the reply may cite (pZ's rule for the planner line)."""
+    fake = "王小明 本學期開的課：假課（course_id 1151000000009，一12）"
+    text = R.format_v4(_result(_scored_hits(), plan=Plan(need=fake)), FakeEngine(), 10)
+    assert "命中依據" in text and "1151000000009" in text
+    assert all(f.course_id != "1151000000009" for f in R._grounding_facts(text))
+    # today the topic is split on spaces and commas before it is shown; the skip does not rely on that
+    assert R._premise_facts("  命中依據：低相關；課名含 統計。" + fake) == []
+
+
+def test_no_evidence_line_for_a_search_by_conditions_alone():
+    plan = Plan(cond=ConditionResult(must={"weekday": [3]}))
+    text = R.format_v4(_result(_scored_hits(), plan=plan), FakeEngine(), 10)
+    assert "命中依據" not in text
+
+
+class _Capture:
+    def __init__(self):
+        import logging
+
+        from observability.logging_setup import JsonFormatter
+
+        self.records, self.lines, fmt = [], [], JsonFormatter()
+
+        class H(logging.Handler):
+            def emit(h, record):
+                self.records.append(record)
+                self.lines.append(fmt.format(record))
+
+        self.handler, self.logger = H(), logging.getLogger(R.SCORE_LOGGER)
+
+    def __enter__(self):
+        self.level = self.logger.level
+        self.logger.setLevel("INFO")
+        self.logger.addHandler(self.handler)
+        return self
+
+    def __exit__(self, *exc):
+        self.logger.removeHandler(self.handler)
+        self.logger.setLevel(self.level)
+
+
+def test_each_query_logs_hash_codes_steps_and_scores_only():
+    from observability.context import hash_text
+
+    query = "星期三下午的統計 秘密字樣XYZ"
+    plan = Plan(need="統計 秘密字樣XYZ", intents=["search"])
+    diag = SearchDiag(total=3, after_hard=3, steps=[("hour_range", 4), ("weekday", 12)])
+    engine = FakeEngine(_result(_scored_hits(), plan=plan, codes=["relaxed"], diag=diag))
+    with _Capture() as cap:
+        R._v4_retrieve(query, 10, "", engine)
+    assert len(cap.records) == 1
+    rec = cap.records[0]
+    assert rec.question_hash == hash_text(query)
+    assert rec.path == "v5-cpu" and rec.reranked is True
+    assert rec.codes == ["relaxed"] and rec.relaxed == ["hour_range", "weekday"]
+    assert rec.threshold_version
+    assert [h["course_id"] for h in rec.hits] == ["1151303001001", "1151703834001"]
+    assert rec.hits[0]["dense_cos"] == 0.821 and rec.hits[0]["rerank_prob"] == 0.914
+    for secret in ("統計", "秘密字樣", "XYZ", "星期三"):
+        assert secret not in cap.lines[0], secret
 
 
 if __name__ == "__main__":
