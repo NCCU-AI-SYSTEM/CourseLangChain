@@ -3,9 +3,8 @@
 Low relevance is judged per course from the scores the search kept on the hit:
 - reranked courses (the GPU path's rerank_k head) by the Qwen3-Reranker yes-probability;
 - the rest (the CPU path, which does not rerank, and the GPU path past rerank_k) by the e5 cosine.
-The two scores live on different scales, so each has its own threshold. Both are set from the
-R-set evaluation (tests/_eval_relevance.py; the report names the qrels file and its sha256).
-Until then they are None and nothing is marked low; the scores are still logged.
+The two scores live on different scales, so each has its own threshold. Both are None for now and
+nothing is marked low; the scores are still logged (docs/RELEVANCE_THRESHOLDS.md).
 
 Not judged: a plan without a topic (a search by conditions alone has nothing to be relevant to)
 and the named course's exact match (put first by its name, not by meaning).
@@ -31,17 +30,25 @@ class Thresholds:
     version: str                # logged with every query, so the log says which thresholds judged
 
 
+# Not set (lead p8, 2026/12/07; docs/RELEVANCE_THRESHOLDS.md). R-set on 114-2, 58 questions, top 10:
+# only 49 of 573 listed courses judged not relevant (qwen3:14b, same family as the reranker). For a
+# flag precision of 0.9 the reranker cut is 0.0016 (11 courses flagged, recall 0.20; no qualifying cut
+# in 403 of 1000 question bootstraps, else 0.0008-0.0032), in the probability tail where fp16 vs fp32
+# was not measured. The e5 cosine has no cut even at precision 0.7 (medians 0.912 vs 0.885).
+# Next: the distribution from the retrieve_scores log, or a whole-list judgment (e.g. top 3 all low).
 THRESHOLDS = Thresholds(rerank_prob=None, dense_cos=None, version="unset")
 
 LOW_WORD = "低相關"
 _TERM_SPLIT = re.compile(r"[\s、，,／/;；]+")
 _MIN_TERM = 2
-_MAX_TERMS = 4
+_MAX_TERM = 24     # a longer run without a separator is a pasted sentence, not a topic word (p16 LOW-1)
+_MAX_TERMS = 3
+_UNMATCHED = "查詢的主題字"   # unmatched words are not echoed under every course (p16 LOW-1)
 
 
 def need_terms(need: str) -> list[str]:
     """The planner's topic split into the words shown back to the student."""
-    terms = [t for t in _TERM_SPLIT.split(need or "") if len(t) >= _MIN_TERM]
+    terms = [t for t in _TERM_SPLIT.split(need or "") if _MIN_TERM <= len(t) <= _MAX_TERM]
     return list(dict.fromkeys(terms))[:_MAX_TERMS]
 
 
@@ -66,7 +73,8 @@ def _key(s: str) -> str:
 
 def _topic_parts(hit: Hit, course, plan: Plan, expansions: list[str]) -> list[str]:
     """Where the topic shows. Alias expansions (from reviews and seeds) count only inside the course
-    name, which the card already shows; weekly topics are matched per item, by the query's own words."""
+    name, which the card already shows; weekly topics are matched per item, by the query's own words.
+    Only words found in the course are shown; the student's other words are not repeated per course."""
     terms = need_terms(plan.need)
     if not terms:
         return []
@@ -83,7 +91,7 @@ def _topic_parts(hit: Hit, course, plan: Plan, expansions: list[str]) -> list[st
         where = "課名與每週主題沒有" if topics else "課名沒有"
         tail = "" if topics else "，大綱沒有列每週主題"
         tail += "，只是語意相近" if hit.dense_cos is not None else ""
-        parts.append(f"{where} {'、'.join(terms)}{tail}")
+        parts.append(f"{where}{_UNMATCHED}{tail}")
     return parts
 
 

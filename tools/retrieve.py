@@ -718,7 +718,9 @@ def _log_scores(query: str, engine, result, top_k: int) -> None:
         hits = result.hits[:top_k]
         diag = getattr(result, "diag", None)
         _score_logger.info("retrieve scores", extra={
-            "question_hash": hash_text(query), "path": _path(engine),
+            # the query retrieve_tool received (the agent's rewrite), not the student's message:
+            # a different field from the request log's question_hash (p16 LOW-2)
+            "query_hash": hash_text(query), "path": _path(engine),
             "reranked": any(h.rerank_prob is not None for h in hits),
             "threshold_version": relevance.THRESHOLDS.version,
             "codes": list(result.codes or ["ok"]),
@@ -978,8 +980,7 @@ def _retrieve_tool_v4(query: str, top_k: int = 10, config: RunnableConfig = None
     「條件檢查」(符合全部條件幾門、各條件單獨幾門、依序放寬了什麼)。這兩行是回答開頭要告訴學生的事實。
     某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)、符合與未符合的條件
     (未符合附要求的值與這門課的值)、偏好依據(評鑑面向分數)。注意事項要一併告訴學生。
-    註記之後的「命中依據」說明這門課為什麼列出來(指名的課、課名含、每週主題有、大綱寫)。開頭是「低相關」時,
-    這門課和學生要的主題關聯不高,回答要先講。
+    註記之後的「命中依據」說明這門課為什麼列出來(指名的課、課名含、每週主題有、大綱寫)。
     這裡只有小卡片;大綱、評分細節、每週主題要用 course_info_tool(course_ids, fields) 以課號查。
     要排課時,把這些 course_id 用逗號接起來傳給 schedule_tool。
     """

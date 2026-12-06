@@ -96,8 +96,8 @@ scheduling_test v5.0(`2dd2834`)的查詢端,資料是成品裡的 `v4` schema(Co
   (`served`)、CPU 引擎是否已載入。不含提問內容與例外訊息。
 - 回傳格式與舊路徑相同(`parse_formatted_docs` 與前端不用改)。第一行是規劃器的解讀,每門課下一行
   縮排的是註記(注意事項、符合與未符合的條件、偏好依據),再下一行是命中依據(課名含、每週主題有、大綱寫),
-  解析時都會略過。分數低於門檻的課,命中依據開頭寫 `低相關`,不給數字;門檻與判斷在
-  `course_search/relevance.py`,用 R-set 評估定(`tests/_eval_relevance.py`)。
+  解析時都會略過。低相關的判斷在 `course_search/relevance.py`,門檻目前沒有設,不會有課被標成低相關;
+  原因與以後怎麼定見 `docs/RELEVANCE_THRESHOLDS.md`。
 
 ## 輸出驗證(L3)
 
@@ -207,7 +207,7 @@ Do not edit it here. Changing the model or semester happens in course-data-prep
 - 每行一個 JSON 物件:`ts`、`level`、`logger`、`msg`,請求中另有 `request_id`、`session_hash`、`route`,有例外時另有 `exc_type` 與 `traceback`。設 `LOG_DIR` 時另寫 `app.jsonl`,每天輪替,保留 `LOG_RETENTION_DAYS` 天。
 - request id:沿用 nginx 傳來的 `X-Request-ID`(格式不對就重新產生),回應 header 帶回;SSE 的第一個事件是 `{"type": "meta", "request_id": ...}`。出錯時送 `{"data": 給使用者的訊息, "error": 錯誤代碼, "request_id": ...}`,不帶例外訊息:harness 之外的例外,錯誤代碼是例外類別名稱;L2 擋下的失敗是 `timeout`、`recursion_limit` 或例外類別名稱,`data` 是友善訊息。模型最後沒回答時的保底訊息不算錯誤,以一般回答送出。
 - Brain Agent 每個工具與模型呼叫的耗時、錯誤種類(`observability/agent_callback.py`),不記輸入與輸出。
-- 每次課程檢索一行(logger `retrieve_scores`):提問雜湊、走哪條路(`v5-gpu`、`v5-cpu`)、原因碼、放寬的條件、
+- 每次課程檢索一行(logger `retrieve_scores`):`query_hash`(工具收到的查詢句的雜湊,和 request log 的 `question_hash` 不同)、走哪條路(`v5-gpu`、`v5-cpu`)、原因碼、放寬的條件、
   列出的課號與各自的 e5 cosine、重排機率、是否低相關。不記提問原文與規劃器的解讀。
 - 不會寫出去的東西:提問原文(只記 sha256 前 12 碼與長度)、session id(只記雜湊)、Moodle 帳密、成績單內容、連線字串裡的密碼。這些字串連在例外訊息與 traceback 裡也會換成 `<redacted>`。uvicorn 的存取紀錄關掉了,因為它會記下含提問的網址;改由 middleware 記,不含查詢字串。
 - `SENTRY_DSN` 有值時把 ERROR 以上送到 GlitchTip:不送請求內容、查詢字串、cookie、區域變數與使用者;每個事件帶 `request_id` tag,使用者回報畫面上的錯誤編號就找得到。
