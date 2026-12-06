@@ -4,7 +4,7 @@
 """
 from types import SimpleNamespace
 
-from course_search.engine import ReleaseMismatch, check_release, text_hash
+from course_search.engine import ReleaseMismatch, check_release, check_semester, text_hash
 from tests._runner import raises, run
 
 HF = "intfloat/multilingual-e5-large-instruct"
@@ -49,9 +49,12 @@ def _engine_with_planner(error: str, ok: bool | None = None, delay: float = 0.0)
 
     eng = E.CourseSearch.__new__(E.CourseSearch)
     eng.bundle = SimpleNamespace(catalog=[], units=None, aspects={})
-    eng.search_impl = SimpleNamespace(search=lambda *a, **k: [], last_notice="")
+    from course_search.pipeline import SearchDiag
+
+    eng.search_impl = SimpleNamespace(search=lambda *a, **k: [], last_notice="", last_diag=SearchDiag(),
+                                      named_target=lambda p: (None, [], None))
     eng.runtime = SimpleNamespace(rerank=False)
-    eng.planner_model, eng.units, eng.pos = "gemma4:e4b", set(), {}
+    eng.planner_model, eng.units, eng.pos, eng.dsn = "gemma4:e4b", set(), {}, None
     import threading
     eng._lock = threading.Lock()
     reply = ChatResult("", [], 20.0 if delay == 0 else 0.0, 0, 0, 0, error=error)
@@ -205,13 +208,26 @@ def test_cpu_twin_shares_the_release_runs_on_cpu_and_does_not_rerank():
     bundle = SimpleNamespace(catalog=[], doc_texts={}, offerings=[], embeddings={"e5-large-instruct": emb},
                              aliases={"個經": ("個體經濟學",)}, assess={}, aspects={}, units=None, meta={})
     gpu = E.CourseSearch(bundle, V4Search([], "gpu-encoder", "gpu-reranker", doc_emb=emb),
-                         Runtime("cuda", "float16", True, "auto: CUDA"), "gemma4:e4b", hf_id=HF)
+                         Runtime("cuda", "float16", True, "auto: CUDA"), "gemma4:e4b", hf_id=HF,
+                         dsn="postgresql://db", semester="115-1")
     cpu = gpu.cpu_twin(encoder="cpu-encoder")
+    assert (cpu.dsn, cpu.semester) == ("postgresql://db", "115-1")
     assert cpu.bundle is gpu.bundle and cpu.planner_model == gpu.planner_model and cpu.hf_id == HF
     assert (cpu.runtime.device, cpu.runtime.dtype, cpu.runtime.rerank) == ("cpu", "float32", False)
     s = cpu.search_impl
     assert s.encoder == "cpu-encoder" and s.reranker is None and s.demb is emb and s.aliases == bundle.aliases
     assert cpu._lock is not gpu._lock and gpu.search_impl.reranker == "gpu-reranker"
+
+
+def test_release_semester_must_match_the_contract():
+    """pY 2026/12/06: the premise SQL reads v4 directly; a release of another semester is refused at
+    startup like a wrong embedding model."""
+    check_semester(SimpleNamespace(meta={"semester": "115-1"}), "115-1")
+    with raises(ReleaseMismatch, match="115-2"):
+        check_semester(SimpleNamespace(meta={"semester": "115-2"}), "115-1")
+    with raises(ReleaseMismatch, match="None"):
+        check_semester(SimpleNamespace(meta={}), "115-1")
+    check_semester(SimpleNamespace(meta={"semester": "115-2"}), None)      # no contract given: not checked
 
 
 if __name__ == "__main__":
