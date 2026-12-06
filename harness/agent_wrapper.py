@@ -13,11 +13,14 @@
 """
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import threading
 import time
 from typing import Any
+
+from observability.context import question_fields
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +77,9 @@ class SafeAgentExecutor:
                 box["exc"] = exc
 
         # daemon thread:逾時可提早返回,且不阻擋程序結束(背景殘留任務自行結束)
-        worker = threading.Thread(target=_invoke, daemon=True)
+        # copy_context:執行緒不會自動繼承 contextvars,不複製的話這一輪的 log 沒有 request_id
+        ctx = contextvars.copy_context()
+        worker = threading.Thread(target=ctx.run, args=(_invoke,), daemon=True)
         worker.start()
         worker.join(self.timeout_sec)
 
@@ -138,11 +143,12 @@ class SafeAgentExecutor:
             return max(0, len(result.get("messages", [])) - 1)
         return 0
 
+    # 提問只記雜湊與長度(observability.context.question_fields),原文不進 log
     def _log_timeout(self, user_input: str) -> None:
-        logger.warning("agent timeout(%.0fs): input=%r", self.timeout_sec, user_input[:80])
+        logger.warning("agent timeout", extra={"timeout_sec": self.timeout_sec, **question_fields(user_input)})
 
     def _log_error(self, user_input: str, exc: BaseException) -> None:
-        logger.exception("agent execution failed: input=%r", user_input[:80])
+        logger.error("agent execution failed", exc_info=exc, extra=question_fields(user_input))
 
 
 def run_agent(executor: SafeAgentExecutor, user_input: str) -> dict:
