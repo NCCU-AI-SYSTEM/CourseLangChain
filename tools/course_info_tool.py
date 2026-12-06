@@ -191,3 +191,23 @@ def course_info_tool(course_ids: str, fields: str = "") -> str:
 
 
 register_tool(course_info_tool)
+
+
+# ---- P0-6 回覆核對的證據來源:每門課開頭的基本資料條列 ----
+# 鍵名(課程名稱 / 課程編號 / 授課老師 / 上課時間 / 學分)與回覆端的 parse_detail_blocks 相同,
+# 模型照抄這段時回覆端也核對得到。找不到、非本學期的課號不產生事實,只算回顯(echo_ids)。
+def _grounding_facts(text: str) -> list:
+    from harness.grounding import CourseFact, parse_detail_blocks
+
+    facts = []
+    for block in parse_detail_blocks(text):
+        get = lambda k: block.lines[k][2] if k in block.lines else None  # noqa: E731
+        if get("name"):
+            facts.append(CourseFact(name=get("name"), course_id=get("course_id"), teacher=get("teacher"),
+                                    time=get("time"), credits=get("credits"), rank=1))
+    return facts
+
+
+from harness.grounding import register_evidence_extractor  # noqa: E402 — 放在工具旁,格式改了一起看到
+
+register_evidence_extractor(course_info_tool.name, _grounding_facts)

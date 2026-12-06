@@ -80,29 +80,43 @@ def test_schedule_answer_round_trip_passes() -> None:
     assert ground_answer("排好了:\n\n" + text, ev).status == "ok"
 
 
-def test_course_detail_single() -> None:
-    from tools.course_detail import _format_one, course_detail_tool
+def _info(*courses: dict) -> str:
+    from tools.course_info_core import format_info
 
-    text = _format_one({"name": "機器學習", "id": "1151703001001", "teacher": "王小明",
-                        "time": "三234", "point": 3.0, "classroom": "逸仙 101"})
-    facts = _facts(course_detail_tool.name, text)
-    assert len(facts) == 1
-    f = facts[0]
-    assert (f.name, f.course_id, f.teacher, f.time) == ("機器學習", "1151703001001", "王小明", "三234")
-    ev = build_evidence([(course_detail_tool.name, text)], [])
-    assert ground_answer("這門課的資訊:\n" + text, ev).status == "ok"
+    data = {c["course_id"]: {"course": {"credits": 3.0, **c}} for c in courses}
+    return format_info([c["course_id"] for c in courses], data, ("basic", "objective"), term="1151")
 
 
-def test_course_detail_candidates() -> None:
-    from tools.course_detail import _format_candidates, course_detail_tool
+def test_course_info_multi() -> None:
+    from tools.course_info_tool import course_info_tool
 
-    text = _format_candidates([
-        {"id": "1151703001001", "name": "機器學習", "teacher": "王小明", "time": "三234"},
-        {"id": "1151703001002", "name": "機器學習", "teacher": "林老師", "time": "五234"},
-    ])
-    facts = _facts(course_detail_tool.name, text)
-    assert {(f.course_id, f.teacher, f.time) for f in facts} == {
-        ("1151703001001", "王小明", "三234"), ("1151703001002", "林老師", "五234")}
+    text = _info({"course_id": "1151703001001", "name": "機器學習", "teachers": "王小明", "time_raw": "三234"},
+                 {"course_id": "1151703001002", "name": "機器學習", "teachers": "林老師", "time_raw": "五234"},
+                 {"course_id": "1151ZU1850001", "name": "體育", "teachers": "陳老師", "time_raw": "一34"})
+    facts = _facts(course_info_tool.name, text)
+    assert {(f.course_id, f.teacher, f.time, f.credits, f.rank) for f in facts} == {
+        ("1151703001001", "王小明", "三234", "3", 1), ("1151703001002", "林老師", "五234", "3", 1),
+        ("1151ZU1850001", "陳老師", "一34", "3", 1)}
+
+
+def test_course_info_not_found_has_no_facts() -> None:
+    from tools.course_info_core import format_info
+    from tools.course_info_tool import course_info_tool
+
+    text = format_info(["1151999999999", "1142234567890"], {}, ("basic",), term="1151")
+    assert _facts(course_info_tool.name, text) == ()
+    ev = build_evidence([(course_info_tool.name, text)], [])
+    assert "1151999999999" in ev.echo_ids          # 只是回顯:要當期資料庫查得到才放行
+
+
+def test_course_info_answer_round_trip() -> None:
+    from tools.course_info_tool import course_info_tool
+
+    text = _info({"course_id": "1151703001001", "name": "機器學習", "teachers": "王小明", "time_raw": "三234"})
+    ev = build_evidence([(course_info_tool.name, text)], [])
+    basic = text.split("\n<<")[0]                   # 模型照抄基本資料那段
+    r = ground_answer("這門課的資訊:\n" + basic, ev)
+    assert r.status == "ok" and r.output == "這門課的資訊:\n" + basic
 
 
 def test_my_schedule_table() -> None:
@@ -141,14 +155,14 @@ def test_retrieve_premise_offered_courses() -> None:
     assert ground_answer(table, ev).status == "ok"
 
 
-def test_retrieve_then_detail_same_course_wrong_time_corrected() -> None:
+def test_retrieve_then_info_same_course_wrong_time_corrected() -> None:
     # pZ probe2 第 1 例:先查再問詳情是常見流程
-    from tools.course_detail import _format_one, course_detail_tool
+    from tools.course_info_tool import course_info_tool
     from tools.retrieve import retrieve_tool
 
     ret = "1. 機器學習｜course_id: 1151703001001｜時間: 三234｜老師: 王小明｜學分: 3"
-    det = _format_one({"name": "機器學習", "id": "1151703001001", "teacher": "王小明", "time": "三234", "point": 3})
-    outs = [(retrieve_tool.name, ret), (course_detail_tool.name, det)]
+    det = _info({"course_id": "1151703001001", "name": "機器學習", "teachers": "王小明", "time_raw": "三234"})
+    outs = [(retrieve_tool.name, ret), (course_info_tool.name, det)]
     r = ground_answer("| 課程名稱 | 上課時間 | 授課老師 |\n|---|---|---|\n| 機器學習 | 四234 | 王小明 |",
                       build_evidence(outs, outs))
     assert r.status == "corrected" and "| 機器學習 | 三234 | 王小明 |" in r.output
