@@ -72,7 +72,8 @@ def cmd_run(a) -> None:
         raise SystemExit("the main engine does not rerank: set V4_RERANK=on")
     wanted = {r["qid"] for r in _jsonl(a.qids_from)}
     plans = pickle.loads(Path(a.plans).read_bytes())
-    with Path(a.out).open("w", encoding="utf-8") as f:
+    part = Path(a.out + ".part")
+    with part.open("w", encoding="utf-8") as f:
         for qid, (query, planned) in plans.items():
             if qid not in wanted:
                 continue
@@ -86,6 +87,7 @@ def cmd_run(a) -> None:
                     "hits": [_hit_row(i, h) for i, h in enumerate(r.hits[:10])],
                     "text": format_v4(r, e, 10)}, ensure_ascii=False) + "\n")
             print(qid, flush=True)
+    part.rename(a.out)          # only a run that passed the semester lock throughout
 
 
 # ── labels ───────────────────────────────────────────────────────────────
@@ -131,9 +133,8 @@ def _cache_rows(path: str) -> list[tuple]:
 
 
 def _labels(a) -> dict[tuple, int]:
-    qrels_gold = _jsonl(a.qrels_gold) if a.qrels_gold else None
-    if qrels_gold is not None:
-        print("qrels not used (need changed):", sorted(stale_questions(_jsonl(a.gold), qrels_gold)))
+    qrels_gold = _jsonl(a.qrels_gold)
+    print("qrels not used (need changed):", sorted(stale_questions(_jsonl(a.gold), qrels_gold)))
     return load_labels(_jsonl(a.qrels), _jsonl(a.gold), _cache_rows(a.cache), qrels_gold)
 
 
@@ -242,12 +243,22 @@ def deciles(pairs: list[tuple[float, bool]]) -> dict:
     return out
 
 
+def _sha256(path: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def cmd_score(a) -> None:
     from tests._eval_failure_codes import wilson
 
     runs, labels = _jsonl(a.runs), _labels(a)
     qids = judged_questions(_jsonl(a.gold))
-    report = {"qrels": a.qrels, "cache": a.cache, "target": a.target, "min_flagged": a.min_flagged, "paths": {}}
+    report = {"qrels": a.qrels, "qrels_sha256": _sha256(a.qrels), "qrels_gold": a.qrels_gold,
+              "qrels_gold_sha256": _sha256(a.qrels_gold), "gold_sha256": _sha256(a.gold),
+              "cache": a.cache, "cache_sha256": _sha256(a.cache),
+              "stale_qrels": sorted(stale_questions(_jsonl(a.gold), _jsonl(a.qrels_gold))),
+              "target": a.target, "min_flagged": a.min_flagged, "paths": {}}
     for path in PATHS:
         s = samples(runs, labels, path, qids)
         pairs = [p for v in s["kept"].values() for p in v]
@@ -256,8 +267,9 @@ def cmd_score(a) -> None:
         rel_pairs = [p for v in s["relaxed"].values() for p in v]
         report["paths"][path] = {
             "questions": len(s["kept"]), "samples": len(pairs), "skipped": s["skipped"],
-            "threshold": None if t is None else round(t, 4), "stats": st,
-            "precision_wilson": wilson(st["correct"], st["flagged"]) if st else None,
+            "threshold": t, "stats": st,          # full float: rounding could move the cut past a sample
+            # courses of one question are correlated: the question bootstrap is the main interval
+            "precision_wilson_per_course": wilson(st["correct"], st["flagged"]) if st else None,
             "questions_with_a_flag": sum(1 for v in s["kept"].values() if t is not None and any(x < t for x, _ in v)),
             "bootstrap": bootstrap(s["kept"], a.target, a.min_flagged, a.boot),
             "deciles": deciles(pairs),
@@ -295,7 +307,8 @@ def main_() -> None:
         p.add_argument("--gold", required=True)
         p.add_argument("--qrels", required=True)
         p.add_argument("--cache", required=True)
-        p.add_argument("--qrels-gold", help="the gold file the qrels were judged against")
+        p.add_argument("--qrels-gold", required=True,
+                       help="the gold file the qrels were judged against (r162's need changed since)")
         if name == "todo":
             p.add_argument("--max", type=int, default=300)
             p.add_argument("--out", required=True)

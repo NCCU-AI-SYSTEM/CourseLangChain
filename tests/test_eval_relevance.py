@@ -81,6 +81,20 @@ def test_unjudged_lists_each_pair_once():
     assert unjudged(runs, {("r010", "a"): 3}, {"r010"}) == [("r010", "b")]
 
 
+def test_label_commands_require_the_qrels_gold():
+    import sys
+
+    from tests import _eval_relevance as E
+
+    argv = sys.argv
+    sys.argv = ["x", "score", "--runs", "r", "--gold", "g", "--qrels", "q", "--cache", "c", "--out", "o"]
+    try:
+        with raises(SystemExit):
+            E.main_()
+    finally:
+        sys.argv = argv
+
+
 def test_semester_lock():
     check_prefix(["1142000000001"], "1142")
     with raises(SystemExit, match="1151"):
