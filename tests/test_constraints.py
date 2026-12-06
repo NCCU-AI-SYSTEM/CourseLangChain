@@ -71,11 +71,42 @@ def test_benign() -> None:
     check("= 2" in sql and "< 18" in sql, "模型寫成 13.0 的整數照樣接受")
 
     # 模型常把沒問到的欄位填成空值,這些都要當作沒填,不能變成條件
-    sql, params = _where({"include_times": None, "lang": "", "unit": "", "kind": 0, "point_max": None})
-    check((sql, params) == ("", {}), "空字串 / null / kind=0 都視同沒填")
+    sql, params = _where({"include_times": None, "lang": "", "unit": "", "category": "", "point_max": None})
+    check((sql, params) == ("", {}), "空字串 / null 都視同沒填")
 
-    sql, _ = _where({"kind": 2})
-    check(sql == "kind = 2", "合法 kind 照常寫入")
+    # 舊版讓模型填數字 kind,而且對照寫錯(見 constraints.CATEGORY_SQL);模型照舊填也不能變成條件
+    sql, params = _where({"kind": 3})
+    check((sql, params) == ("", {}), "舊欄位 kind 不再讀取")
+
+
+def test_category() -> None:
+    print("[課程類別:模型填中文,代碼對照在程式裡]")
+    expect = {
+        "通識": "kind IN (0, 4)",  # 4 = 通識、0 = 跨領域通識,一個數字表達不了
+        "群修": "kind = 3",  # 舊 prompt 把 3 當成通識
+        "選修": "kind = 2",
+        "體育": "substr(name, 1, 2) = '體育'",  # 體育課的 kind 是 1,只能靠課名
+    }
+    for cat, sql_expected in expect.items():
+        sql, params = _where({"category": cat})
+        check(sql == sql_expected and params == {}, f"{cat} → {sql_expected}")
+
+    sql, _ = _where({"category": "必修"})
+    check("kind = 1" in sql and "<> '體育'" in sql, "必修 = kind 1 扣掉體育課")
+
+    for raw, cat in [("通識課", "通識"), ("群修課程", "群修"), ("系必修", "必修"), (" 體育 ", "體育")]:
+        sql, _ = _where({"category": raw})
+        check(sql == _where({"category": cat})[0], f"「{raw}」視同「{cat}」")
+
+    for raw in ["不限", "無", "全部"]:
+        check(_where({"category": raw}) == ("", {}), f"「{raw}」視同沒填,不是錯誤")
+
+    sql, _ = _where({"category": "通識", "include_times": [{"start_hour": 13, "end_hour": 18}]})
+    check(sql == "(has_afternoon = true) AND kind IN (0, 4)", "類別與時段可以一起用")
+
+    # 白名單之外的值擋下:WHERE 只會出現 CATEGORY_SQL 裡寫死的那幾段
+    for raw in ['{"category": "核心通識"}', '{"category": "通識\' OR \'1\'=\'1"}', '{"category": 4}']:
+        check(_rejected(raw), f"不認得的類別擋下:{raw}")
 
 
 def test_attacks() -> None:
@@ -138,9 +169,9 @@ def test_handle() -> None:
     check(text_to_sql_tool.invoke({"user_input": "3"}).startswith("ERROR:"), "JSON 但不是物件也回 ERROR")
 
     print("[代號快取有上限]")
-    first = _issue({"kind": 1})
+    first = _issue({"category": "必修"})
     for _ in range(t2s._FILTER_CACHE_MAX):
-        _issue({"kind": 2})
+        _issue({"category": "選修"})
     check(resolve_filter(first) is None, f"超過 {t2s._FILTER_CACHE_MAX} 筆時淘汰最舊的")
     check(len(t2s._FILTER_CACHE) == t2s._FILTER_CACHE_MAX, "快取大小停在上限")
 
@@ -176,11 +207,52 @@ def test_retrieve_wiring() -> None:
     check("course_id" not in out, "也不會變成「全部都符合」")
 
 
+def test_category_db() -> None:
+    print("[課程類別實際查詢:結果真的屬於該類別(需要 PostgreSQL)]")
+    if not db_available():
+        skip(DB_SKIP_REASON)
+        return
+    import psycopg2
+
+    from paths import DATABASE_URL
+    from tools.retrieve import retrieve_tool
+
+    def kinds_and_names(keyword: str, category: str) -> list[tuple[int, str]]:
+        out = retrieve_tool.invoke(
+            {"keyword": keyword, "top_k": 15, "sql_filter": _issue({"category": category})}
+        )
+        ids = re.findall(r"course_id: (\d{13})", out)
+        if not ids:
+            return []
+        conn = psycopg2.connect(DATABASE_URL)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT DISTINCT kind, name FROM public.course WHERE id = ANY(%s)", (ids,))
+            return cur.fetchall()
+        finally:
+            conn.close()
+
+    # 舊對照下,這幾題拿到的分別是 8/8 群修、8/8 通識(2026-12-06 用 gemma4:e2b 實測)
+    rows = kinds_and_names("通識", "通識")
+    check(bool(rows) and all(k in (0, 4) for k, _ in rows), f"通識:{len(rows)} 門全是 kind 0/4")
+    rows = kinds_and_names("體育", "體育")
+    check(bool(rows) and all(n.startswith("體育") for _, n in rows), f"體育:{len(rows)} 門全是體育課")
+    rows = kinds_and_names("程式設計", "必修")
+    check(
+        bool(rows) and all(k == 1 and not n.startswith("體育") for k, n in rows),
+        f"必修:{len(rows)} 門全是 kind 1 且沒有體育課",
+    )
+    rows = kinds_and_names("資訊", "群修")
+    check(bool(rows) and all(k == 3 for k, _ in rows), f"群修:{len(rows)} 門全是 kind 3")
+
+
 if __name__ == "__main__":
     test_benign()
+    test_category()
     test_attacks()
     test_out_of_range()
     test_handle()
     test_retrieve_wiring()
+    test_category_db()
     print(f"\n結果:{_PASS} passed, {_FAIL} failed, {_SKIP} skipped")
     raise SystemExit(1 if _FAIL else 0)

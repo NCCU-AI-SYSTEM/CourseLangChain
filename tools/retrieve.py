@@ -966,7 +966,7 @@ def _retrieve_tool_legacy(keyword: str, top_k: int = 10, sql_filter: str = "") -
     - keyword: 想找的課程描述(如「人工智慧」「資料庫」)
     - top_k: 最多回傳幾門候選(查課用預設即可;排課建議 20)
     - sql_filter: 可選的篩選代號(text_to_sql_tool 的回傳值,形如 filter-3fa2c1b09d7e),
-      原樣填入,用來過濾時段;沒有時間限制就留空
+      原樣填入,用來過濾時段、課程類別等;沒有篩選條件就留空
 
     回傳:編號候選清單,每門含 **course_id(13 位)**、課名、時間、老師、學分。
     要排課時,把這些 course_id 用逗號接起來傳給 schedule_tool。
