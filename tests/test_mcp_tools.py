@@ -130,6 +130,69 @@ def test_allowlist(url: str) -> None:
         "校內網站的預設白名單包含 stub 提供的工具(否則上面幾組測試都會是空的)",
     )
 
+    # 名稱對不上時(例如真的 server 改了工具名),log 要看得出是哪幾個被略過
+    import logging
+
+    records: list[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Keep(level=logging.WARNING)
+    mcp_logger = logging.getLogger("tools.mcp_tools")
+    mcp_logger.addHandler(handler)
+    try:
+        load_mcp_tools(url, allowed=frozenset({"some_other_name"}))
+    finally:
+        mcp_logger.removeHandler(handler)
+    skipped = [r.getMessage() for r in records if "白名單" in r.getMessage()]
+    check(
+        len(skipped) == 1 and "search_campus_web" in skipped[0] and "CAMPUS_WEB_TOOL_ALLOWLIST" in skipped[0],
+        f"不在白名單的工具記一行 warning,列出名稱與覆寫用的環境變數(實際:{skipped})",
+    )
+
+
+def test_allowlist_config() -> None:
+    print("[工具白名單:預設值與環境變數覆寫]")
+    from tools.mcp_tools import (
+        DEFAULT_CAMPUS_WEB_TOOLS,
+        DEFAULT_MOODLE_TOOLS,
+        parse_tool_allowlist,
+    )
+
+    check(DEFAULT_CAMPUS_WEB_TOOLS == frozenset({"search_campus_web"}), "校內網站預設只有 search_campus_web")
+    read_only = {
+        "get_announcement", "get_course_contents", "get_course_role", "get_grades", "get_module",
+        "get_notifications", "list_announcements", "list_assignments", "list_courses",
+        "search_courses", "upcoming_deadlines",
+    }
+    check(DEFAULT_MOODLE_TOOLS == frozenset(read_only), "Moodle 預設是 nccu-moodle-mcp 的 11 個讀取工具")
+    check("submit_assignment" not in DEFAULT_MOODLE_TOOLS, "會寫入的 submit_assignment 不在預設名單")
+
+    default = frozenset({"a"})
+    check(parse_tool_allowlist(None, default) is default, "沒設環境變數 → 用預設")
+    check(parse_tool_allowlist("  ", default) is default, "空字串 → 用預設")
+    check(
+        parse_tool_allowlist(" x, y ,,z ", default) == frozenset({"x", "y", "z"}),
+        "逗號分隔、去空白、略過空項目;設了就整份取代預設",
+    )
+
+    # 環境變數經 paths.py 一路接到實際使用的白名單(新的程序,import 時才讀環境變數)
+    import os
+
+    env = {**os.environ, "CAMPUS_WEB_TOOL_ALLOWLIST": "crawler_search", "MOODLE_TOOL_ALLOWLIST": "list_courses,get_grades"}
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "from tools.mcp_tools import CAMPUS_WEB_ALLOWED_TOOLS as c, MOODLE_ALLOWED_TOOLS as m;"
+         "print(sorted(c), sorted(m))"],
+        env=env, capture_output=True, text=True, timeout=120,
+    ).stdout.strip().splitlines()
+    check(
+        bool(out) and out[-1] == "['crawler_search'] ['get_grades', 'list_courses']",
+        f"CAMPUS_WEB_TOOL_ALLOWLIST、MOODLE_TOOL_ALLOWLIST 覆寫實際使用的白名單(實際:{out[-1:] })",
+    )
+
 
 def test_prompt(tools: list) -> None:
     print("[prompt 只在有外部工具時才加意圖 E]")
@@ -158,6 +221,7 @@ def test_server_dies_mid_session(url: str, proc: subprocess.Popen) -> None:
 
 
 if __name__ == "__main__":
+    test_allowlist_config()
     test_disabled()
     test_server_down()
     port = _free_port()

@@ -93,6 +93,48 @@ def test_load(url: str) -> dict:
     return tools
 
 
+def test_deny_submit_assignment(url: str) -> None:
+    """submit_assignment 會替學生繳交作業:寫死的 deny list 優先於 allowlist,怎麼設都不載入。"""
+    print("[deny list:submit_assignment 一律不載入]")
+    import logging
+    import os
+
+    from tools.mcp_tools import DEFAULT_MOODLE_TOOLS, DENIED_MCP_TOOLS, MOODLE_SERVER, load_mcp_tools
+
+    check("submit_assignment" in DENIED_MCP_TOOLS, "submit_assignment 在寫死的 deny list")
+
+    records: list[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Keep(level=logging.WARNING)
+    mcp_logger = logging.getLogger("tools.mcp_tools")
+    mcp_logger.addHandler(handler)
+    try:
+        names = [t.name for t in load_mcp_tools(
+            url, server=MOODLE_SERVER, allowed=DEFAULT_MOODLE_TOOLS | {"submit_assignment"},
+            allowlist_env="MOODLE_TOOL_ALLOWLIST",
+        )]
+    finally:
+        mcp_logger.removeHandler(handler)
+    check("submit_assignment" not in names and "list_courses" in names,
+          f"allowlist 列了 submit_assignment 仍不載入,其他工具照常(實際:{sorted(names)})")
+    denied = [r.getMessage() for r in records if "deny list" in r.getMessage()]
+    check(len(denied) == 1 and "submit_assignment" in denied[0], f"記一行 warning(實際:{denied})")
+
+    # 經環境變數設定的情況:新的程序,MOODLE_TOOL_ALLOWLIST 把它列進去
+    env = {**os.environ, "MOODLE_MCP_URL": url, "MOODLE_TOOL_ALLOWLIST": "list_courses,submit_assignment"}
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "from tools.mcp_tools import moodle_tools; print(sorted(t.name for t in moodle_tools()))"],
+        env=env, capture_output=True, text=True, timeout=120,
+    ).stdout.strip().splitlines()
+    check(bool(out) and out[-1] == "['list_courses']",
+          f"MOODLE_TOOL_ALLOWLIST 列了 submit_assignment 也不載入(實際:{out[-1:]})")
+
+
 def test_not_logged_in(tools: dict) -> None:
     print("[還沒登入:不打 server]")
     out = tools["list_courses"].invoke({}, config=_cfg("sess-none"))
@@ -236,6 +278,7 @@ if __name__ == "__main__":
     mcp_tools.MOODLE_MCP_URL = url  # 給 /api/moodle 與 brain_agent 用;其他測試直接傳 url
     try:
         tools = test_load(url)
+        test_deny_submit_assignment(url)
         if tools:
             test_not_logged_in(tools)
             test_verify(url)

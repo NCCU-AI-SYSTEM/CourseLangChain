@@ -1,7 +1,8 @@
 """nccu-moodle-mcp 的**假** server —— 給本機開發、測試與展示用,不需要真的 NCCU 帳號。
 
 真的 server 是 Daniel 維護的 nccu-moodle-mcp(每次呼叫都用 header 裡的帳密走 NCCU SSO)。
-這支照它的工具名、參數與回傳結構做了其中四個工具,資料全是假的(每筆都有標示)。
+這支照它的工具名、參數與回傳結構做了其中四個讀取工具,加上會寫入的 submit_assignment
+(只給後端 deny list 的測試用,不會送出任何東西),資料全是假的(每筆都有標示)。
 
 帳密規則(錯誤訊息的字樣與真的一致,後端靠 "Moodle login failed" 判斷登入失敗):
 - 沒帶 `X-Moodle-Username` / `X-Moodle-Password` → Missing credentials
@@ -163,6 +164,16 @@ def get_grades(ctx: Context, course_id: int) -> dict:
     return {"course_id": course_id, "count": len(items), "grades": items}
 
 
+def submit_assignment(ctx: Context, cmid: int, text: str) -> dict:
+    """Submit an assignment's online-text answer on the student's behalf.
+
+    真的 server 有這個工具(會寫入)。stub 也提供,讓測試確認後端的 deny list 會擋下它;
+    這裡不會真的送出任何東西。
+    """
+    _login(ctx)
+    return {"cmid": cmid, "submitted": True, "note": f"{_NOTE}沒有真的送出"}
+
+
 def build_server(host: str, port: int) -> FastMCP:
     """host 在建構時給:FastMCP 依它決定 DNS rebinding 防護(綁 127.0.0.1 時容器連不進來)。"""
     server = FastMCP(
@@ -171,7 +182,7 @@ def build_server(host: str, port: int) -> FastMCP:
         host=host,
         port=port,
     )
-    for fn in (list_courses, upcoming_deadlines, list_assignments, get_grades):
+    for fn in (list_courses, upcoming_deadlines, list_assignments, get_grades, submit_assignment):
         server.tool()(fn)
     return server
 
