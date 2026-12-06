@@ -29,9 +29,12 @@ load_dotenv(override=True)
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-# ── Data contract (contract.yaml — no env overrides) ─────────────────────────
+# ── Data contract (contract.yaml — its values have no env overrides) ─────────
 
-CONTRACT_PATH = os.path.join(PROJECT_ROOT, "contract.yaml")
+# Where the live copy is read from. The values still come only from that file; the
+# environment can only move it. A deployment that swaps data releases (ops.deploy)
+# keeps the live copy outside the source tree, so updating the code never touches it.
+CONTRACT_PATH = os.getenv("CONTRACT_PATH") or os.path.join(PROJECT_ROOT, "contract.yaml")
 
 with open(CONTRACT_PATH, encoding="utf-8") as _f:
     CONTRACT: dict = yaml.safe_load(_f)
