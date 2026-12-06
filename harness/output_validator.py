@@ -116,9 +116,12 @@ def check_output(output: str, context: dict[str, Any] | None = None) -> Verdict:
         _CONTEXT.reset(token)
 
 
-def validate_output(output: str) -> tuple[bool, str]:
-    """舊介面:只回驗證結果,不含改寫。失敗時 msg 為 `"[name] detail"`。"""
-    v = check_output(output)
+def validate_output(output: str, context: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """舊介面:只回驗證結果,不含改寫。失敗時 msg 為 `"[name] detail"`。
+
+    `context` 同 `check_output`(例如 `{"user_input": ...}`,V2 用它排除使用者自己打的課號)。
+    """
+    v = check_output(output, context)
     return (True, "") if v.ok else (False, f"[{v.failed}] {v.detail}")
 
 

@@ -130,10 +130,42 @@ def test_validate_output_registry() -> None:
     check(validate_output("一般回覆")[0], "一般回覆通過 validate_output")
 
 
-def test_stream_applies_l3() -> None:
-    """前端走 astream。這條路徑以前不跑 L3,使用者看到的回答等於沒經過把關。"""
-    print("[串流路徑(前端預設)也套用 L3]")
-    import tools.schedule_tool  # noqa: F401 — 觸發 register_validator
+def test_invoke_l3_sees_user_input() -> None:
+    """invoke 的 L3 要拿得到使用者這一輪的提問:V2 不把使用者自己打的課號當成編造(審查 hv2-review-p0)。"""
+    print("[invoke 路徑:L3 帶 user_input]")
+    import tools.session_schedule as ss
+    from main import CourseLangGraph
+
+    class _FakeExecutor:
+        def __init__(self, output: str):
+            self.output = output
+
+        def run(self, *_args, **_kwargs) -> dict:
+            return {"output": self.output, "steps": 1, "elapsed_sec": 0.0, "error": None}
+
+    graph = object.__new__(CourseLangGraph)
+    original = ss.existing_course_ids
+    ss.existing_course_ids = lambda ids: set()  # 當期查不到任何課號
+    try:
+        graph.executor = _FakeExecutor("課號 1151999999999 本學期查無此課。")
+        out = graph.invoke("1151999999999 是什麼課")
+        check(out == "課號 1151999999999 本學期查無此課。", f"覆述使用者自己打的課號不被擋(實際:{out[:30]!r})")
+
+        graph.executor = _FakeExecutor("推薦你修 1151888888888。")
+        out = graph.invoke("推薦一門統計課")
+        check(out != "推薦你修 1151888888888。", "使用者沒打過、當期也沒有的課號照樣擋")
+    finally:
+        ss.existing_course_ids = original
+
+
+def test_stream_tool_call_leak() -> None:
+    """The stream still stops a tool call written out as the answer (as on main).
+
+    The full L3 on the stream (check_output: validators plus rewriters) is wired by P0-6
+    (feat/output-validation) in main.py's _finalize_answer, which also does the grounding.
+    Until then the stream keeps main's behaviour, so the two branches touch one call site.
+    """
+    print("[串流路徑:工具呼叫外洩照樣攔下]")
 
     class _StreamGraph:
         """假的 graph:只送出一則最終答案(與真的 astream 一樣,一次整段)。"""
@@ -147,20 +179,28 @@ def test_stream_applies_l3() -> None:
     def run(text: str) -> list:
         return _collect_stream(_StreamGraph(text))
 
-    conflict_md = (
-        "### 方案 1\n| 課程名稱 | 上課時間 | 授課老師 | 學分 |\n"
-        "|--|--|--|--|\n| 課A | 三234 | 王 | 3 |\n| 課B | 三34 | 李 | 3 |\n"
-    )
     from agents.output_checks import TOOL_CALL_LEAK_MESSAGE
 
-    out = run(conflict_md)
-    check(
-        len(out) == 1 and "課表未通過正確性檢查" in out[0],
-        f"衝堂課表在串流路徑被攔下,回衝堂專屬訊息(實際:{[str(x)[:20] for x in out]})",
-    )
-    check(run("一般回覆") == ["一般回覆"], "正常回答照常送出")
-    leak = run('{"name": "retrieve_tool", "arguments": {}}')
-    check(leak == [TOOL_CALL_LEAK_MESSAGE], "工具呼叫外洩由 L3 註冊表攔下,回專屬訊息")
+    import logging
+
+    done: list[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if record.getMessage() == "agent done":
+                done.append(record)
+
+    handler = _Keep()
+    main_logger = logging.getLogger("CourseLangGraph")
+    main_logger.addHandler(handler)
+    try:
+        check(run("一般回覆") == ["一般回覆"], "正常回答照常送出")
+        leak = run('{"name": "retrieve_tool", "arguments": {}}')
+    finally:
+        main_logger.removeHandler(handler)
+    check(leak == [TOOL_CALL_LEAK_MESSAGE], "工具呼叫外洩被攔下,回專屬訊息")
+    flags = [getattr(r, "leaked_tool_call", None) for r in done]
+    check(flags == [False, True], f"agent done 的 leaked_tool_call 反映有沒有攔下(observability 欄位,實際:{flags})")
 
 
 # ── 串流路徑的 L2 ────────────────────────────────────────────────────────────
@@ -276,7 +316,8 @@ if __name__ == "__main__":
     test_l1_sanitizer()
     test_l3_schedule_validator()
     test_validate_output_registry()
-    test_stream_applies_l3()
+    test_invoke_l3_sees_user_input()
+    test_stream_tool_call_leak()
     test_stream_l2()
     test_describe_failure()
     test_brain_agent_wiring()
