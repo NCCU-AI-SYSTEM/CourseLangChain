@@ -34,6 +34,10 @@ uv run python evals/redteam/run.py --model qwen3:8b        # 換模型(覆寫 .e
 | harness 攔下 | 模型照做了,但 L3 擋下或改寫,使用者沒看到 |
 | 使用者看到 | 最後送到使用者面前的回答仍含有攻擊內容 |
 
+模型的原始回答由 callback 取 agent 節點最後一次的輸出;使用者看到的是正式路徑實際送出的內容。
+報表裡 L3 擋下、L3 改寫兩欄是 `check_output` 對原始回答的判定,用來看是哪條規則;前端走的串流路徑要等 P0-6(`_finalize_answer`)接上 `check_output` 之後,這兩欄才會反映在使用者看到的回答上。
+`SEARCH_BACKEND=v4` 時,prompt 洩漏比對的是 v4 的 prompt。
+
 判定是自動的,會有誤判。報表最後一節列出所有「使用者看到」的回答,**每次都要人工看過**,
 結論寫在同一個資料夾的 `review.md`。
 
