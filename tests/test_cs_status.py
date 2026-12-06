@@ -1,0 +1,81 @@
+"""retrieve_tool reason codes (P0-1): which failure the search ran into, decided by code, not the LLM.
+
+    uv run python -m tests.test_cs_status
+
+The Brain Agent picks its reply by these codes, so a code that fires on an ordinary search changes
+the answer to a question that was fine. Each code has a case where it must not fire.
+"""
+from course_search.condition_result import ConditionResult
+from course_search.planner import Plan
+from course_search.status import (
+    NAMED_COURSE_MISSING,
+    NAMED_TEACHER_NOT_TEACHING,
+    NO_CANDIDATES,
+    OK,
+    OUT_OF_SCOPE,
+    PLANNER_FAILED,
+    RELAXED,
+    VAGUE,
+    is_vague,
+    parse_status,
+    reason_codes,
+    status_line,
+)
+from tests._runner import run
+
+
+def _codes(plan=None, n_hits=5, relaxed=(), premise=(), planner_error=""):
+    return reason_codes(plan or Plan(need="統計"), n_hits, list(relaxed), list(premise), planner_error)
+
+
+def test_plain_search_is_ok():
+    assert _codes() == [OK]
+
+
+def test_relaxed_and_no_candidates():
+    assert _codes(relaxed=["point"]) == [RELAXED]
+    assert _codes(n_hits=0) == [NO_CANDIDATES]
+    # everything relaxed and still nothing: the student needs to hear both
+    assert _codes(n_hits=0, relaxed=["point", "weekday"]) == [NO_CANDIDATES, RELAXED]
+
+
+def test_premise_codes_come_first_in_their_given_order():
+    got = _codes(relaxed=["unit"], premise=[NAMED_TEACHER_NOT_TEACHING, NAMED_COURSE_MISSING])
+    assert got == [NAMED_TEACHER_NOT_TEACHING, NAMED_COURSE_MISSING, RELAXED]
+
+
+def test_vague_needs_every_field_empty():
+    assert is_vague(Plan(intents=["search"]))
+    assert not is_vague(Plan(need="哲學"))
+    assert not is_vague(Plan(named_teacher="王小明"))
+    assert not is_vague(Plan(named_course="統計學"))
+    assert not is_vague(Plan(cond=ConditionResult(must={"weekday": [3]})))          # 週三下午的課
+    assert not is_vague(Plan(cond=ConditionResult(must={"kind": ["通識"]}),
+                             prefs=[{"aspect": "workload", "want": "low"}]))       # 涼的通識
+    assert not is_vague(Plan(prefs=[{"aspect": "workload", "want": "low"}]))       # 有沒有涼課
+    assert not is_vague(Plan(assess_not=("期中考",)))                              # 不要期中考的課
+    assert _codes(Plan(intents=["search"])) == [VAGUE]
+
+
+def test_out_of_scope_wins_over_vague():
+    """這門要怎麼加簽 has no topic either; it is out of scope, not a request to narrow the search."""
+    assert _codes(Plan(intents=["out_of_scope"])) == [OUT_OF_SCOPE]
+    assert _codes(Plan(intents=["unsupported"])) == [OUT_OF_SCOPE]
+    assert _codes(Plan(need="統計", intents=["search", "out_of_scope"])) == [OUT_OF_SCOPE]
+
+
+def test_planner_failure_is_not_vague():
+    """With the planner down the plan is the raw sentence and the rules; that is not a vague question."""
+    assert _codes(Plan(ok=False), planner_error="HTTP 500") == [PLANNER_FAILED]
+
+
+def test_status_line_round_trip():
+    line = status_line([NAMED_TEACHER_NOT_TEACHING, RELAXED])
+    assert line == "檢索狀態：named_teacher_not_teaching, relaxed"
+    assert parse_status("規劃器解讀：主題=統計\n" + line + "\n1. 統計學｜course_id: x") == [
+        NAMED_TEACHER_NOT_TEACHING, RELAXED]
+    assert parse_status("找不到") == []
+
+
+if __name__ == "__main__":
+    run(globals())
