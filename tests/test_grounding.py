@@ -600,7 +600,7 @@ def test_term_column_table_checked_only_for_current_term() -> None:
 
 
 def test_external_echo_of_current_term_id_is_checked() -> None:
-    # pZ 第三輪 probe4:外部工具(校內網站搜尋)回顯模型給的假課號。本學期前綴的照查,往期的才豁免
+    # pZ 第三輪 probe4:外部工具(任何會回顯查詢詞的)回顯模型給的假課號。本學期前綴的照查,往期的才豁免
     register_external_source("fake_search_web")
     ret = "1. 機器學習｜course_id: 1151703001001｜時間: 三234｜老師: 王小明｜學分: 3"
     register_evidence_extractor("fake_ret", lambda t: [ML])
