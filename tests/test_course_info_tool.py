@@ -1,73 +1,39 @@
-"""course_facts_tool 的純函數測試(不需要資料庫)。
+"""course_info_tool 的純函數測試(不需要資料庫)。
 
-    uv run python -m tests.test_course_facts
-
-沿用專案既有的 standalone 風格(自帶 check + 報表,不依賴 pytest)。
+    uv run python -m tests.test_course_info_tool
 
 這支工具讓 Brain Agent 用 course_id 直接查資料庫,所以安全邊界全在輸入檢查:
-課號格式、數量上限、欄位白名單。這些規則壞掉時查詢不會報錯,只會多查或查錯,
-因此用測試釘住。
+課號格式、數量上限、欄位白名單、學期。這些規則壞掉時查詢不會報錯,只會多查或查錯,
+因此用測試釘住。輸出格式另外有兩個約束:
+- 基本資料的五行(課程名稱、課程編號、授課老師、上課時間、學分)與回覆核對
+  (harness/grounding 的 parse_detail_blocks)用同一套鍵名。
+- 教師撰寫或由教師文字抽出的內容包在外部資料標記內,基本資料在標記外。
 """
 from __future__ import annotations
 
-from tools.course_facts_core import (
+import re
+
+from tests._runner import run
+from tools.course_info_core import (
+    ALL_FIELDS,
     DEFAULT_FIELDS,
     MAX_IDS,
-    format_facts,
+    SYLLABUS_MAX_IDS,
+    format_info,
     parse_course_ids,
     parse_fields,
+    split_term,
+    truncate,
 )
 
-_PASS = 0
-_FAIL = 0
+TERM = "1151"
+ID_A = "1151234567890"
+ID_B = "1151987654321"
+ID_LETTER = "1151ZU1850001"
+ID_OLD = "1142234567890"
 
-
-def check(cond: bool, msg: str) -> None:
-    global _PASS, _FAIL
-    if cond:
-        _PASS += 1
-        print(f"  ✓ {msg}")
-    else:
-        _FAIL += 1
-        print(f"  ✗ FAIL: {msg}")
-
-
-ID_A = "1141234567890"
-ID_B = "1149876543210"
-
-
-def test_parse_course_ids() -> None:
-    print("[parse_course_ids]")
-    ids, bad, over = parse_course_ids(f"{ID_A}, {ID_B}")
-    check(ids == [ID_A, ID_B] and bad == [], "逗號分隔、去空白、保留順序")
-
-    ids, bad, over = parse_course_ids(f"{ID_A}，{ID_B}、{ID_A}")
-    check(ids == [ID_A, ID_B], "全形逗號與頓號也能分隔,重複的只留第一個")
-
-    ids, bad, over = parse_course_ids(f"{ID_A}, 123, abc'; DROP TABLE x;--")
-    check(ids == [ID_A], "只收 13 碼純數字")
-    check("123" in bad and "abc';" in bad, "格式不對的片段另外回報,不會被丟掉而不說")
-
-    many = ",".join(str(1140000000000 + i) for i in range(MAX_IDS + 5))
-    ids, bad, over = parse_course_ids(many)
-    check(len(ids) == MAX_IDS, f"最多 {MAX_IDS} 門")
-    check(over == 5, "超過上限的門數回報給呼叫端")
-
-    ids, bad, over = parse_course_ids("")
-    check(ids == [] and bad == [], "空字串回空清單")
-
-
-def test_parse_fields() -> None:
-    print("[parse_fields]")
-    fields, unknown = parse_fields("")
-    check(fields == DEFAULT_FIELDS and unknown == [], "空字串用預設欄位")
-
-    fields, unknown = parse_fields("grading, aspects")
-    check(fields == ("basic", "grading", "aspects"), "basic 一定在,其餘照白名單順序")
-
-    fields, unknown = parse_fields("grading, password, 1=1")
-    check(fields == ("basic", "grading"), "白名單外的欄位不查")
-    check(unknown == ["password", "1=1"], "白名單外的欄位回報給模型")
+_OPEN = re.compile(r"<<外部資料:\w+ 來源:")
+_CLOSE = re.compile(r"<</外部資料:\w+>>")
 
 
 def _course(**kw) -> dict:
@@ -83,133 +49,178 @@ def _course(**kw) -> dict:
     return base
 
 
-def test_format_basic_and_order() -> None:
-    print("[format_facts:基本欄位與順序]")
-    data = {
-        ID_B: {"course": _course(course_id=ID_B, name="資料庫系統")},
-        ID_A: {"course": _course()},
-    }
-    out = format_facts([ID_A, ID_B], data, ("basic",))
-    check(out.index("機器學習") < out.index("資料庫系統"), "照傳入的課號順序輸出")
-    check("45/60" in out, "修課人數/上限")
-    check("https://example.edu/syllabus" in out, "附大綱連結")
+def _one(fields: tuple[str, ...], **extra) -> str:
+    return format_info([ID_A], {ID_A: {"course": _course(), **extra}}, fields, term=TERM)
 
 
-def test_format_cancelled() -> None:
-    print("[format_facts:停開]")
-    out = format_facts([ID_A], {ID_A: {"course": _course(cancelled=1)}}, ("basic",))
-    check("停開" in out, "停開的課明確標出")
-    out = format_facts([ID_A], {ID_A: {"course": _course(cancelled=0)}}, ("basic",))
-    check("停開" not in out, "沒停開的課不標")
+# ── 輸入檢查 ────────────────────────────────────────────────────────────────
+
+def test_parse_course_ids_order_and_dedupe():
+    ids, bad, over = parse_course_ids(f"{ID_A}, {ID_B}")
+    assert ids == [ID_A, ID_B] and bad == [] and over == 0
+    ids, _, _ = parse_course_ids(f"{ID_A}，{ID_B}、{ID_A}")
+    assert ids == [ID_A, ID_B]
 
 
-def test_format_missing() -> None:
-    print("[format_facts:查不到]")
-    out = format_facts([ID_A, ID_B], {ID_A: {"course": _course()}}, ("basic",))
-    check(ID_B in out and "本學期資料中沒有" in out, "查不到的課號明確列出")
+def test_parse_course_ids_rejects_garbage():
+    ids, bad, _ = parse_course_ids(f"{ID_A}, 123, abc'; DROP TABLE x;--")
+    assert ids == [ID_A]
+    assert "123" in bad and "abc';" in bad
 
 
-def test_format_grading() -> None:
-    print("[format_facts:評分方式]")
-    data = {ID_A: {"course": _course(), "eval_items": [
-        {"label": "期末報告", "pct": 40.0}, {"label": "期中考", "pct": 30.0}, {"label": "作業", "pct": None}]}}
-    out = format_facts([ID_A], data, ("basic", "grading"))
-    check("期末報告 40%" in out and "期中考 30%" in out, "有比例的附比例")
-    check("作業" in out, "沒寫比例的照列")
-
-    data = {ID_A: {"course": _course(eval_reliable=0), "eval_items": []}}
-    out = format_facts([ID_A], data, ("basic", "grading"))
-    check("大綱未註明" in out, "大綱沒寫評分方式時標 大綱未註明,不猜")
+def test_ids_accept_letters_in_subject_code():
+    # 115-1 有 133 門課的科目代號含大寫字母(tools/course_code.py);小寫轉大寫
+    ids, bad, _ = parse_course_ids(f"{ID_LETTER}, 1151044m01001")
+    assert ids == [ID_LETTER, "1151044M01001"] and bad == []
 
 
-def test_format_teaching() -> None:
-    print("[format_facts:授課方式]")
-    out = format_facts([ID_A], {ID_A: {"course": _course()}}, ("basic", "teaching"))
-    check("講述 60%" in out and "討論 20%" in out, "授課比例")
-    check("數位" not in out, "0% 的方式不列")
+def test_parse_course_ids_limit():
+    many = ",".join(str(1151000000000 + i) for i in range(MAX_IDS + 5))
+    ids, _, over = parse_course_ids(many)
+    assert len(ids) == MAX_IDS and over == 5
+    assert parse_course_ids("") == ([], [], 0)
 
 
-def test_format_aspects() -> None:
-    print("[format_facts:評鑑面向]")
-    data = {ID_A: {"course": _course(), "aspects": {"workload": 4.0, "attendance": 2.0, "grading": 5.0}}}
-    out = format_facts([ID_A], data, ("basic", "aspects"))
-    check("負擔 4" in out and "歷屆評鑑" in out, "評鑑抽出的面向標來源")
-    check("出席佔分 2" in out and "大綱" in out, "大綱算出的面向標來源")
-    check("grading" not in out and "給分" not in out, "沒經過人工驗證的面向不輸出")
-
-    data = {ID_A: {"course": _course(), "aspects": {}}}
-    out = format_facts([ID_A], data, ("basic", "aspects"))
-    check("沒有評鑑面向資料" in out, "沒有資料時明講")
+def test_default_fields_drop_aspects():
+    assert DEFAULT_FIELDS == ("basic", "grading", "teaching", "restrictions")
+    assert parse_fields("")[0] == DEFAULT_FIELDS
+    assert parse_fields("aspects") == (("basic", "aspects"), [])
 
 
-def test_format_restrictions() -> None:
-    print("[format_facts:修課限制與先修]")
-    data = {ID_A: {"course": _course(),
-                   "restrictions": [{"type": "dept", "value": "資訊科學系", "polarity": "only", "hard": 1}],
-                   "prereqs": [{"mention": "資料結構"}]}}
-    out = format_facts([ID_A], data, ("basic", "restrictions"))
-    check("資訊科學系" in out and "先修" in out and "資料結構" in out, "限制與先修都列出")
-
-    data = {ID_A: {"course": _course(), "restrictions": [], "prereqs": []}}
-    out = format_facts([ID_A], data, ("basic", "restrictions"))
-    check("大綱未列" in out, "沒有限制時明講")
+def test_parse_fields_whitelist():
+    assert parse_fields("grading, aspects") == (("basic", "grading", "aspects"), [])
+    assert parse_fields("grading, password, 1=1") == (("basic", "grading"), ["password", "1=1"])
 
 
-def test_format_truncates_long_text() -> None:
-    print("[format_facts:長文字截斷]")
-    data = {ID_A: {"course": _course(), "weekly": [{"topic": "x" * 500}] * 30}}
-    out = format_facts([ID_A], data, ("basic", "weekly"))
-    check(len(out) < 3000, "每週主題截斷,不把整份大綱塞給模型")
+def test_syllabus_fields_in_whitelist():
+    for f in ("objective", "content", "textbook", "evaluation", "note", "info"):
+        assert f in ALL_FIELDS and f not in DEFAULT_FIELDS, f
 
 
-def test_fetch_against_db() -> None:
-    """有 v4 資料的資料庫才跑:確認固定 SQL 的表名、欄位名與真實 schema 對得上。"""
-    print("[fetch_facts:真實資料庫]")
-    try:
-        import psycopg2
-
-        import paths
-        from tools.course_facts import fetch_facts
-
-        conn = psycopg2.connect(paths.DATABASE_URL, connect_timeout=3)
-        try:
-            cur = conn.cursor()
-            cur.execute("SELECT to_regclass('v4.course') IS NOT NULL")
-            if not cur.fetchone()[0]:
-                print("    (略過:資料庫沒有 v4 schema)")
-                return
-            cur.execute("SELECT course_id FROM v4.course ORDER BY course_id LIMIT 3")
-            ids = [r[0] for r in cur.fetchall()]
-        finally:
-            conn.close()
-    except Exception as e:  # noqa: BLE001
-        print(f"    (略過:連不上資料庫 {type(e).__name__})")
-        return
-    from tools.course_facts_core import ALL_FIELDS
-
-    data = fetch_facts(ids, ALL_FIELDS)
-    check(set(data) == set(ids), "查得到資料庫裡實際存在的課號")
-    out = format_facts(ids, data, ALL_FIELDS)
-    check(all(cid in out for cid in ids), "每門課都有輸出")
-    check(fetch_facts(["0000000000000"], ("basic",)) == {}, "不存在的課號回空,不報錯")
+def test_split_term():
+    assert split_term([ID_A, ID_OLD, ID_B], TERM) == ([ID_A, ID_B], [ID_OLD])
 
 
-def main() -> None:
-    test_parse_course_ids()
-    test_parse_fields()
-    test_format_basic_and_order()
-    test_format_cancelled()
-    test_format_missing()
-    test_format_grading()
-    test_format_teaching()
-    test_format_aspects()
-    test_format_restrictions()
-    test_format_truncates_long_text()
-    test_fetch_against_db()
-    print(f"\n結果:{_PASS} 通過,{_FAIL} 失敗")
-    if _FAIL:
-        raise SystemExit(1)
+# ── 輸出格式 ────────────────────────────────────────────────────────────────
+
+def test_basic_block_uses_detail_keys():
+    out = _one(("basic",))
+    for line in ("- 課程名稱：機器學習", f"- 課程編號：{ID_A}", "- 授課老師：王小明",
+                 "- 上課時間：三234", "- 學分：3"):
+        assert line in out.splitlines(), line
+    assert "45/60" in out and "https://example.edu/syllabus" in out
+
+
+def test_order_follows_input():
+    data = {ID_B: {"course": _course(course_id=ID_B, name="資料庫系統")}, ID_A: {"course": _course()}}
+    out = format_info([ID_A, ID_B], data, ("basic",), term=TERM)
+    assert out.index("機器學習") < out.index("資料庫系統")
+
+
+def test_cancelled():
+    out = format_info([ID_A], {ID_A: {"course": _course(cancelled=1)}}, ("basic",), term=TERM)
+    assert "停開" in out
+    assert "停開" not in _one(("basic",))
+
+
+def test_missing_current_term_id():
+    out = format_info([ID_A, ID_B], {ID_A: {"course": _course()}}, ("basic",), term=TERM)
+    assert ID_B in out and "找不到" in out
+
+
+def test_other_term_ids_get_no_data():
+    out = format_info([ID_OLD], {ID_OLD: {"course": _course(course_id=ID_OLD)}}, ("basic",), term=TERM)
+    assert "非本學期" in out and "115-1" in out and ID_OLD in out
+    assert "機器學習" not in out and "王小明" not in out          # 就算傳了資料也不輸出
+    mixed = format_info([ID_OLD, ID_A, ID_B], {ID_A: {"course": _course()}}, ("basic",), term=TERM)
+    other = next(line for line in mixed.splitlines() if "非本學期" in line)
+    missing = next(line for line in mixed.splitlines() if "找不到" in line)
+    assert ID_OLD in other and ID_B not in other
+    assert ID_B in missing and ID_OLD not in missing
+
+
+def test_grading():
+    out = _one(("basic", "grading"), eval_items=[
+        {"label": "期末報告", "pct": 40.0}, {"label": "期中考", "pct": 30.0}, {"label": "作業", "pct": None}])
+    assert "期末報告 40%" in out and "期中考 30%" in out and "作業" in out
+    out = format_info([ID_A], {ID_A: {"course": _course(eval_reliable=0), "eval_items": []}},
+                      ("basic", "grading"), term=TERM)
+    assert "大綱未註明" in out
+
+
+def test_teaching():
+    out = _one(("basic", "teaching"))
+    assert "講述 60%" in out and "討論 20%" in out and "數位" not in out
+
+
+def test_aspects_when_asked():
+    out = _one(("basic", "aspects"), aspects={"workload": 4.0, "attendance": 2.0, "grading": 5.0})
+    assert "負擔 4" in out and "歷屆評鑑" in out
+    assert "出席佔分 2" in out and "大綱" in out
+    assert "grading" not in out and "給分" not in out           # 沒經人工驗證的面向不輸出
+    assert "沒有評鑑面向資料" in _one(("basic", "aspects"), aspects={})
+
+
+def test_restrictions():
+    out = _one(("basic", "restrictions"),
+               restrictions=[{"type": "dept_only", "value": "資訊科學系", "polarity": "only", "hard": 1}],
+               prereqs=[{"mention": "資料結構"}])
+    assert "資訊科學系" in out and "先修" in out and "資料結構" in out
+    assert "大綱未列" in _one(("basic", "restrictions"), restrictions=[], prereqs=[])
+
+
+def test_weekly_truncated():
+    out = _one(("basic", "weekly"), weekly=[{"topic": "x" * 500}] * 30)
+    assert len(out) < 3000
+
+
+def test_syllabus_truncate_matches_course_detail():
+    assert truncate("字" * 800) == "字" * 800
+    long = truncate("字" * 801)
+    assert long == "字" * 800 + "…(已截斷)"
+    assert truncate(None) == "大綱未註明" and truncate("  ") == "大綱未註明"
+
+
+def test_syllabus_sections():
+    syl = {"objective": "學會監督式學習", "syllabus": "迴歸、分類", "textbook": "PRML",
+           "evaluation": "期中 30% 期末 40%", "note": "＠備註:無", "info": "＠異動資訊：無。"}
+    out = _one(("basic", "objective", "content", "textbook", "evaluation", "note", "info"), syllabus=syl)
+    for label, text in (("課程目標", "學會監督式學習"), ("教學內容", "迴歸、分類"), ("教科書", "PRML"),
+                        ("評分方式(大綱原文)", "期中 30% 期末 40%")):
+        assert label in out and text in out, label
+    assert "＠備註" not in out and "＠異動資訊" not in out          # 只有佔位字的段落當成沒寫
+    assert out.count("大綱未註明") == 2
+    assert "課程目標" not in _one(("basic",), syllabus=syl)        # 沒要就不給
+
+
+def test_syllabus_fields_capped():
+    ids = [str(1151000000000 + i) for i in range(5)]
+    data = {cid: {"course": _course(course_id=cid, name=f"課{i}"), "syllabus": {"objective": f"目標{i}"}}
+            for i, cid in enumerate(ids)}
+    out = format_info(ids, data, ("basic", "objective"), term=TERM)
+    assert all(f"目標{i}" in out for i in range(SYLLABUS_MAX_IDS))
+    assert not any(f"目標{i}" in out for i in range(SYLLABUS_MAX_IDS, 5))
+    assert f"一次最多 {SYLLABUS_MAX_IDS} 門" in out
+
+
+def test_free_text_inside_marker():
+    out = _one(ALL_FIELDS, eval_items=[{"label": "期末報告", "pct": 40.0}],
+               restrictions=[{"type": "grade_min", "value": "大三以上", "polarity": "only", "hard": 1}],
+               prereqs=[], weekly=[{"topic": "導論"}], aspects={"workload": 3.0},
+               syllabus={"objective": "學會監督式學習", "syllabus": "迴歸", "textbook": "PRML",
+                         "evaluation": "期末 40%", "note": "需自備筆電", "info": "教室異動"})
+    m_open, m_close = _OPEN.search(out), _CLOSE.search(out)
+    assert m_open and m_close and m_open.start() < m_close.start()
+    before, inside = out[:m_open.start()], out[m_open.end():m_close.start()]
+    assert f"- 課程編號：{ID_A}" in before and "- 授課老師：王小明" in before
+    for text in ("期末報告 40%", "大三以上", "導論", "學會監督式學習", "PRML", "需自備筆電", "教室異動"):
+        assert text in inside and text not in before, text
+
+
+def test_basic_only_has_no_marker():
+    out = _one(("basic",))
+    assert not _OPEN.search(out)
 
 
 if __name__ == "__main__":
-    main()
+    run(globals())

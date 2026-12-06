@@ -1,7 +1,14 @@
-"""course_facts_tool 的純函數:輸入檢查與輸出格式。零 I/O、零 LLM。
+"""course_info_tool 的純函數:輸入檢查與輸出格式。零 I/O、零 LLM。
 
-資料庫查詢在 `tools/course_facts.py`,這裡只決定「收什麼」與「怎麼寫給模型讀」。
-安全邊界(課號格式、數量上限、欄位白名單)全在這一層,所以有單元測試釘住。
+資料庫查詢在 `tools/course_info_tool.py`,這裡只決定「收什麼」與「怎麼寫給模型讀」。
+安全邊界(課號格式、數量上限、欄位白名單、只查本學期)全在這一層,所以有單元測試釘住。
+來源是 feat/course-facts-tool 的 course_facts_tool(0e5b9e8)。
+
+輸出格式的兩個約束:
+- 每門課開頭五行(課程名稱、課程編號、授課老師、上課時間、學分)的鍵名與回覆核對
+  (harness/grounding 的 parse_detail_blocks)相同,工具輸出與模型回覆用同一套解析。
+- 其餘欄位都來自教師撰寫的大綱(原文,或 v4 從原文抽出的評分、限制、每週主題),
+  整段包進外部資料標記(harness/untrusted.py);基本資料是資料庫欄位,放在標記外。
 
 欄位的語意來自 CourseDataPrep 建的 v4 schema(來源 scheduling_test v5.0,2dd2834):
 - v4.course        大綱結構化後的一列一課
@@ -10,20 +17,44 @@
 - v4.prereq        先修課名
 - v4.aspect        面向分數 1–5(來源見 scheduling_test src/v4/aspects.py)
 - v4.weekly        每週主題
+- public.course    大綱原文(objective、syllabus、textbook、evaluation、note、info)
 """
 from __future__ import annotations
 
 import re
 
+from harness.untrusted import wrap_untrusted
+from tools.course_code import clean, is_course_id
+from tools.course_info import PLACEHOLDER
+
 MAX_IDS = 10
-_ID_RE = re.compile(r"^\d{13}$")
 _SPLIT_RE = re.compile(r"[,，、\s]+")
 
 # 欄位白名單,也是輸出順序。basic 一定會查:沒有課名與老師,其他欄位沒辦法對應。
+# 大綱原文的欄位最後,篇幅最大。
 ALL_FIELDS: tuple[str, ...] = (
     "basic", "grading", "teaching", "aspects", "restrictions", "weekly", "ai_policy",
+    "objective", "content", "textbook", "evaluation", "note", "info",
 )
-DEFAULT_FIELDS: tuple[str, ...] = ("basic", "grading", "teaching", "aspects", "restrictions")
+# aspects 不在預設(使用者 2026/12/07 決定):來源包含教學評鑑,要了才給。
+DEFAULT_FIELDS: tuple[str, ...] = ("basic", "grading", "teaching", "restrictions")
+
+# 大綱原文:欄位名 -> (public.course 欄名, 標題)。欄名只會來自這張表,查詢端拿來組 SELECT。
+SYLLABUS_FIELDS: dict[str, tuple[str, str]] = {
+    "objective": ("objective", "課程目標"),
+    "content": ("syllabus", "教學內容"),
+    "textbook": ("textbook", "教科書"),
+    "evaluation": ("evaluation", "評分方式(大綱原文)"),
+    "note": ("note", "備註"),
+    "info": ("info", "異動資訊"),
+}
+# 截斷長度沿用 course_detail_tool。大綱原文只給前 SYLLABUS_MAX_IDS 門:
+# 6 段 × 800 字 × 10 門會把上下文塞滿。
+SYLLABUS_TRUNCATE = 800
+SYLLABUS_MAX_IDS = 3
+_PLACEHOLDER_FIELDS = ("note", "info")
+_SOURCE = "課綱(由授課教師撰寫)"
+_UNSTATED = "大綱未註明"
 
 _WEEKLY_LIMIT = 18
 _TEXT_LIMIT = 60
@@ -62,16 +93,20 @@ _POLARITY = {"only": "限", "not": "不得", "info": ""}
 
 
 def parse_course_ids(raw: str) -> tuple[list[str], list[str], int]:
-    """切出合法課號(13 碼純數字,去重、保序、最多 MAX_IDS 門)、格式不對的片段、超過上限的門數。"""
+    """切出合法課號(去重、保序、最多 MAX_IDS 門)、格式不對的片段、超過上限的門數。
+
+    課號形狀以 tools/course_code 為準:科目代號可含大寫字母,小寫轉大寫。
+    """
     valid: list[str] = []
     bad: list[str] = []
     for part in _SPLIT_RE.split(raw or ""):
         if not part:
             continue
-        if not _ID_RE.match(part):
+        cid = clean(part)
+        if not is_course_id(cid):
             bad.append(part)
-        elif part not in valid:
-            valid.append(part)
+        elif cid not in valid:
+            valid.append(cid)
     return valid[:MAX_IDS], bad, max(0, len(valid) - MAX_IDS)
 
 
@@ -83,6 +118,24 @@ def parse_fields(raw: str) -> tuple[tuple[str, ...], list[str]]:
     unknown = [f for f in asked if f not in ALL_FIELDS]
     chosen = {"basic", *asked}
     return tuple(f for f in ALL_FIELDS if f in chosen), unknown
+
+
+def split_term(ids: list[str], term: str) -> tuple[list[str], list[str]]:
+    """(本學期的課號, 其他學期的課號)。term 是 4 碼學年學期,例如 "1151"。"""
+    return [c for c in ids if c.startswith(term)], [c for c in ids if not c.startswith(term)]
+
+
+def term_label(term: str) -> str:
+    """ "1151" -> "115-1"。 """
+    return f"{term[:-1]}-{term[-1]}"
+
+
+def truncate(text: str | None, limit: int = SYLLABUS_TRUNCATE) -> str:
+    """大綱原文的截斷,與 course_detail_tool 相同;沒寫時回 大綱未註明。"""
+    s = (text or "").strip()
+    if not s:
+        return _UNSTATED
+    return s if len(s) <= limit else s[:limit] + "…(已截斷)"
 
 
 def _cut(text: object, limit: int = _TEXT_LIMIT) -> str:
@@ -97,20 +150,23 @@ def _num(x: float | int | str | None) -> str:
     return str(int(f)) if f.is_integer() else f"{f:g}"
 
 
-def _basic(c: dict) -> list[str]:
+def _basic(cid: str, c: dict) -> list[str]:
     kind = c.get("ge_category") or c.get("kind_label") or "－"
     count, limit = c.get("enroll_count"), c.get("enroll_limit")
     people = f"{_num(count)}/{_num(limit)}" if limit else "－"
     lines = [
-        f"- 老師: {c.get('teachers') or '－'}｜時間: {c.get('time_raw') or '未定'}"
-        f"｜學分: {_num(c.get('credits'))}｜語言: {c.get('lang') or '－'}｜類別: {kind}",
-        f"- 開課單位: {c.get('dept_name') or '－'}｜教室: {c.get('classroom_raw') or '－'}"
-        f"｜選課結果人數/上限: {people}",
+        f"- 課程名稱：{c.get('name') or '－'}",
+        f"- 課程編號：{cid}",
+        f"- 授課老師：{c.get('teachers') or '－'}",
+        f"- 上課時間：{c.get('time_raw') or '未定'}",
+        f"- 學分：{_num(c.get('credits'))}",
+        f"- 語言：{c.get('lang') or '－'}｜類別：{kind}｜開課單位：{c.get('dept_name') or '－'}"
+        f"｜教室：{c.get('classroom_raw') or '－'}｜選課結果人數/上限：{people}",
     ]
     if c.get("cancelled"):
-        lines.append("- 狀態: 本學期停開")
+        lines.append("- 狀態：本學期停開")
     if c.get("url"):
-        lines.append(f"- 大綱: {c['url']}")
+        lines.append(f"- 大綱：{c['url']}")
     return lines
 
 
@@ -159,13 +215,20 @@ def _ai_policy(c: dict) -> list[str]:
     return [f"- AI 使用規定: {_cut(c.get('ai_policy'), 40) or '大綱未註明'}"]
 
 
-def format_one(i: int, cid: str, d: dict, fields: tuple[str, ...]) -> str:
-    c = d["course"]
-    lines = [f"### {i}. {c.get('name') or '－'}｜course_id: {cid}"]
+def _syllabus(d: dict, field: str) -> list[str]:
+    column, title = SYLLABUS_FIELDS[field]
+    text = (d.get("syllabus") or {}).get(column)
+    if field in _PLACEHOLDER_FIELDS and text and PLACEHOLDER.match(str(text).strip()):
+        text = None  # 「＠備註:無」這類佔位字
+    body = truncate(text)
+    return [f"- {title}：{body}"] if body == _UNSTATED else [f"- {title}：", body]
+
+
+def _detail(c: dict, d: dict, fields: tuple[str, ...], with_syllabus: bool) -> list[str]:
+    """basic 以外的欄位,照 fields 的順序。"""
+    lines: list[str] = []
     for f in fields:
-        if f == "basic":
-            lines += _basic(c)
-        elif f == "grading":
+        if f == "grading":
             lines += _grading(c, d.get("eval_items", []))
         elif f == "teaching":
             lines += _teaching(c)
@@ -177,14 +240,35 @@ def format_one(i: int, cid: str, d: dict, fields: tuple[str, ...]) -> str:
             lines += _weekly(d.get("weekly", []))
         elif f == "ai_policy":
             lines += _ai_policy(c)
-    return "\n".join(lines)
+        elif f in SYLLABUS_FIELDS and with_syllabus:
+            lines += _syllabus(d, f)
+    return lines
 
 
-def format_facts(ids: list[str], data: dict[str, dict], fields: tuple[str, ...]) -> str:
-    """照傳入順序輸出每門課;資料庫裡沒有的課號在最後列出。"""
-    blocks = [format_one(i, cid, data[cid], fields)
-              for i, cid in enumerate([x for x in ids if x in data], 1)]
-    missing = [cid for cid in ids if cid not in data]
+def format_one(cid: str, d: dict, fields: tuple[str, ...], with_syllabus: bool = True) -> str:
+    """一門課:基本資料在外部資料標記外,其餘欄位整段包進標記。"""
+    c = d["course"]
+    basic = "\n".join(_basic(cid, c))
+    detail = _detail(c, d, fields, with_syllabus)
+    return basic + "\n" + wrap_untrusted("\n".join(detail), _SOURCE) if detail else basic
+
+
+def format_info(ids: list[str], data: dict[str, dict], fields: tuple[str, ...], *, term: str) -> str:
+    """照傳入順序輸出本學期的課,課與課之間空一行;找不到的、其他學期的課號在最後分開列出。
+
+    其他學期的課號就算 data 裡有也不輸出:agent 只查 contract 鎖定的學期。
+    """
+    current, other = split_term(ids, term)
+    shown = [cid for cid in current if cid in data]
+    missing = [cid for cid in current if cid not in data]
+    blocks = [format_one(cid, data[cid], fields, with_syllabus=i < SYLLABUS_MAX_IDS)
+              for i, cid in enumerate(shown)]
+    cut = shown[SYLLABUS_MAX_IDS:]
+    if cut and any(f in SYLLABUS_FIELDS for f in fields):
+        blocks.append(f"大綱原文一次最多 {SYLLABUS_MAX_IDS} 門,後 {len(cut)} 門未附;"
+                      "需要時再用這些課號查一次: " + "、".join(cut))
     if missing:
-        blocks.append("本學期資料中沒有這些課號: " + "、".join(missing))
+        blocks.append("找不到這些課號(本學期資料中沒有): " + "、".join(missing))
+    if other:
+        blocks.append(f"非本學期({term_label(term)})的課,這裡只查本學期,沒有提供資料: " + "、".join(other))
     return "\n\n".join(blocks)
