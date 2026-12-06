@@ -17,9 +17,9 @@ from __future__ import annotations
 import re
 import threading
 
-# 4 碼學年學期 + 9 碼科目代號。科目代號可能含大寫字母(例:1151044M01001),
-# 115-1 有 131 門課是這樣,只收純數字會把它們擋在門外。
-COURSE_ID = re.compile(r"^\d{4}[0-9A-Z]{9}$")
+# 4 碼學年學期 + 9 碼科目代號,科目代號可含大寫字母。定義在 tools/course_code.py,
+# 全後端共用;app.py 以 course_info.COURSE_ID 檢查路由參數。
+from tools.course_code import COURSE_ID  # noqa: F401
 
 # 資料庫欄位 → API 欄位。順序就是 SELECT 的順序。
 FIELDS = {
