@@ -12,12 +12,14 @@ from langfuse.langchain import CallbackHandler
 from langchain_core.runnables import RunnableConfig
 
 from agents.brain_agent import brain_agent
+from agents.output_checks import TOOL_CALL_LEAK_MESSAGE as _TOOL_CALL_LEAK_MSG
+from agents.output_checks import is_tool_call_text as _is_tool_call_text
 from harness import (
     EMPTY_MESSAGE,
     SafeAgentExecutor,
-    check_output,
     describe_failure,
     sanitize_input,
+    validate_output,
 )
 from paths import check_contract
 from tools.mcp_tools import tool_status as mcp_tool_status
@@ -34,8 +36,8 @@ observability.setup()   # app.py already did it; this covers running main.py as 
 
 # L1 擋下不安全輸入時回給使用者的訊息
 _REJECT_MSG = "抱歉,您的輸入無法處理,請改用一般的課程查詢方式重新提問。"
-# L3 驗證未通過、且該驗證器沒有登記自己的訊息時,回給使用者的預設訊息。
-# 各驗證器的專屬訊息(衝堂、課號、prompt 洩漏…)在登記時提供,見 agents/output_checks.py。
+# L3 驗證未通過時回給使用者的訊息。各驗證器自己的訊息(user_message)要透過
+# harness.check_output 才拿得到;那個呼叫點由 P0-6(feat/output-validation)的 _finalize_answer 接上。
 _INVALID_OUTPUT_MSG = "抱歉,這次的回答沒有通過系統檢查,請換個問法再試一次。"
 
 # create_react_agent 裡「呼叫模型」那個節點的名稱。astream 只把這個節點的輸出當成回答;
@@ -159,17 +161,12 @@ class CourseLangGraph:
         if result["error"]:
             return output  # 已是友善訊息
 
-        # L3:輸出驗證 + 改寫(見 agents/output_checks.py 的規則表)
-        return self._apply_l3(output, text)
-
-    @staticmethod
-    def _apply_l3(output: str, user_input: str) -> str:
-        """跑 L3,回可以給使用者看的文字:通過就是(可能被改寫過的)回答,不通過就是說明訊息。"""
-        verdict = check_output(output, context={"user_input": user_input})
-        if verdict.ok:
-            return verdict.output
-        logger.warning("output rejected by L3 [%s]: %s", verdict.failed, verdict.detail)
-        return verdict.user_message or _INVALID_OUTPUT_MSG
+        # L3:輸出驗證(衝堂等)
+        ok, msg = validate_output(output, context={"user_input": text})
+        if not ok:
+            logger.warning("output rejected by L3: %s", msg)
+            return _INVALID_OUTPUT_MSG
+        return output
 
     async def astream(self, user_input: str, thread_id: str | None = None):
         """逐段產出回覆。
@@ -218,9 +215,11 @@ class CourseLangGraph:
                     break
                 if isinstance(chunk, str):
                     answered = True
+                    # _stream_events 攔下工具呼叫外洩時送的是這則訊息(observability 的 telemetry 欄位)
+                    leaked_tool_call = leaked_tool_call or chunk == _TOOL_CALL_LEAK_MSG
                 yield chunk
         except Exception as e:  # noqa: BLE001 — 包含逾時(TimeoutError)與 GraphRecursionError
-            logger.exception("agent stream failed: input=%r", text[:80])
+            logger.exception("agent stream failed", extra=question_fields(text))
             message, error_code = describe_failure(e)
             logger.warning("agent stream ended with error=%s", error_code)
             yield message
@@ -243,8 +242,8 @@ class CourseLangGraph:
 
         逾時與例外由 `astream` 處理,這裡只管「哪些事件要送、送什麼」。
         """
-        # L3 照樣套用:最終答案是一次送出整段文字(見下方 on_chat_model_end),
-        # 送出前拿得到全文,所以和 invoke 路徑跑同一組驗證器。
+        # 串流路徑的完整 L3(check_output)由 P0-6 的 _finalize_answer 接上;
+        # 在那之前這裡維持 main 原本的行為,只攔工具呼叫外洩。
         config: RunnableConfig = {
             **self._base_config(thread_id, telemetry),
             "recursion_limit": self.executor.recursion_limit,
@@ -288,8 +287,13 @@ class CourseLangGraph:
                             for part in content
                         )
                     if content.strip():
-                        # L3:前端走的是這條路徑,不驗的話使用者看到的回答都沒經過把關
-                        yield self._apply_l3(content, text)
+                        if _is_tool_call_text(content):
+                            logger.warning(
+                                "模型把工具呼叫當成最終答案輸出,已攔下不顯示給使用者"
+                            )
+                            yield _TOOL_CALL_LEAK_MSG
+                        else:
+                            yield content
             elif kind == "on_tool_start":
                 # 進度提示。ReAct 在 CPU-only 下一題要數分鐘,中間必須讓使用者
                 # 看得出還在跑;但顯示的是人話,不是工具名。
