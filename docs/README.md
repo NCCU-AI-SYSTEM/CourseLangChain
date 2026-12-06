@@ -45,7 +45,7 @@ flowchart LR
 |---|---|---|
 | 查課（列出多門候選） | `retrieve_tool` | [`tools/retrieve.py`](../tools/retrieve.py)、[`course_search/`](../course_search/)，詳見 [RETRIEVAL.md](RETRIEVAL.md) |
 | 時段、語言、學分條件（只有 `SEARCH_BACKEND=legacy`） | `text_to_sql_tool` | [`tools/text_to_sql.py`](../tools/text_to_sql.py)、[`tools/constraints.py`](../tools/constraints.py) |
-| 看單一門課的課綱 | `course_detail_tool` | [`tools/course_detail.py`](../tools/course_detail.py) |
+| 用課號看課程細節、比較幾門課（只收課號，課名先經 `retrieve_tool`） | `course_info_tool` | [`tools/course_info_tool.py`](../tools/course_info_tool.py)、[`tools/course_info_core.py`](../tools/course_info_core.py) |
 | 排課表（不衝堂、學分達標） | `schedule_tool` | [`tools/schedule_tool.py`](../tools/schedule_tool.py)、[`tools/scheduler.py`](../tools/scheduler.py) |
 | 讀寫右側課表面板 | `my_schedule_tool` | [`tools/my_schedule.py`](../tools/my_schedule.py)、[`tools/session_schedule.py`](../tools/session_schedule.py) |
 | 志願序要排第幾 | `preference_order_tool` | [`tools/preference_order.py`](../tools/preference_order.py)，資料在 [`data/`](../data/) |
