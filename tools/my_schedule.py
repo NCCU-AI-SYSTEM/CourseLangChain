@@ -102,3 +102,9 @@ def my_schedule_tool(
 
 
 register_tool(my_schedule_tool)
+
+
+# ---- P0-6 回覆核對的證據來源:目前課表(session_schedule.format_markdown 的表格,含課號)----
+from harness.grounding import register_evidence_extractor, table_facts  # noqa: E402
+
+register_evidence_extractor(my_schedule_tool.name, table_facts)

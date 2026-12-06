@@ -844,3 +844,43 @@ def _retrieve_tool_legacy(keyword: str, top_k: int = 10, sql_filter: str = "") -
 
 retrieve_tool = _retrieve_tool_v4 if SEARCH_BACKEND == "v4" else _retrieve_tool_legacy
 register_tool(retrieve_tool)
+
+
+# ---- P0-6 回覆核對的證據來源:候選課的課號、時間、老師、學分(harness/grounding)----
+# 前提檢查(P0-2,feat/retrieval-failure-reasons)那一行:「前提檢查：」後面是用「。」接起來的句子,
+# 其中「王小明 本學期開的課：A（course_id X，二56）、B（course_id Y，時間未定）」列出老師本學期的課。
+# 課號刻意不用「｜course_id:」欄位(不進候選課卡片),但模型可能把這些課寫進回覆的表格。
+# - 一行可能有兩位老師各一句,所以逐句解析,課只算給同一句開頭的老師(pY 2026/12/06)。
+# - 句子要在行首或「。」之後,老師名不含「：」「=」「｜」;規劃器解讀行會回顯使用者的字,整行跳過(pZ)。
+_PREMISE_SENTENCE = re.compile(r"(?:^前提檢查：|^|。)(?P<teacher>[^。：:=｜\n]+?) 本學期開的課：(?P<items>[^。\n]*)")
+_PREMISE_ITEM = re.compile(r"(?:^|[、：])(?P<name>[^、：]+?)（course_id (?P<id>\S+?)，(?P<time>[^）]*)）")
+_PLANNER_LINE = "規劃器解讀"
+
+
+def _premise_facts(text: str) -> list[dict]:
+    out = []
+    for line in text.splitlines():
+        if line.lstrip().startswith(_PLANNER_LINE):
+            continue
+        for sentence in _PREMISE_SENTENCE.finditer(line):
+            teacher = sentence.group("teacher").strip()
+            for item in _PREMISE_ITEM.finditer(sentence.group("items")):
+                if is_course_id(item.group("id")):
+                    out.append({"name": item.group("name").strip(), "course_id": item.group("id"),
+                                "teacher": teacher, "time": item.group("time"), "credits": None, "rank": 9})
+    return out
+
+
+def _grounding_facts(text: str) -> list:
+    from harness.grounding import CourseFact
+
+    return [
+        CourseFact(name=c["name"], course_id=c["course_id"], teacher=c["teacher"],
+                   time=c["time"], credits=c["credits"], rank=c.get("rank", 0))
+        for c in [*parse_formatted_docs(text), *_premise_facts(text)]
+    ]
+
+
+from harness.grounding import register_evidence_extractor  # noqa: E402 — 放在工具定義旁,格式改了一起看到
+
+register_evidence_extractor(retrieve_tool.name, _grounding_facts)

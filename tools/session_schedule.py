@@ -140,9 +140,22 @@ def _fetch_many(ids: list[str], db_path: str = DATA_DB) -> list[CourseSlot]:
     return [make_course(*found[i]) for i in ids if i in found]
 
 
-def existing_course_ids(ids: list[str], db_path: str = DATA_DB) -> set[str]:
-    """回傳 `ids` 中確實存在於當期(鎖 y/s)的課號。資料庫錯誤照常 raise,由呼叫端決定怎麼處理。"""
-    return {c.course_id for c in _fetch_many(list(dict.fromkeys(ids)), db_path)}
+# P0-6 的回覆核對每個最終答案都查一次;資料庫卡住時,回覆不能跟著卡住。
+LOOKUP_TIMEOUT_SEC = 2.0
+
+
+def existing_course_ids(ids: list[str], db_path: str = DATA_DB,
+                        timeout_sec: float | None = LOOKUP_TIMEOUT_SEC) -> set[str]:
+    """回傳 `ids` 中確實存在於當期(鎖 y/s)的課號。資料庫錯誤照常 raise,由呼叫端決定怎麼處理。
+
+    PostgreSQL 連線與查詢各有 `timeout_sec` 上限(None 表示不設)。libpq 的連線上限最少 2 秒,
+    所以預設值下最壞約 4 秒(連線 2 秒加查詢 2 秒)。
+    """
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return set()
+    rows = _fetch_many_sqlite(ids, db_path) if USE_SQLITE else _fetch_many_pg(ids, timeout_sec)
+    return {str(r[0]) for r in rows}
 
 
 @deprecated(SQLITE_DEPRECATION_MSG)
@@ -159,11 +172,17 @@ def _fetch_many_sqlite(ids: list[str], db_path: str):
         conn.close()
 
 
-def _fetch_many_pg(ids: list[str]):
+def _fetch_many_pg(ids: list[str], timeout_sec: float | None = None):
+    import math
+
     import psycopg2
 
     placeholders = ",".join("%s" for _ in ids)
-    conn = psycopg2.connect(DATABASE_URL)
+    limits = {} if timeout_sec is None else {
+        "connect_timeout": max(2, math.ceil(timeout_sec)),  # libpq 小於 2 秒會當成 2 秒
+        "options": f"-c statement_timeout={int(timeout_sec * 1000)}",
+    }
+    conn = psycopg2.connect(DATABASE_URL, **limits)
     try:
         cur = conn.cursor()
         cur.execute(
