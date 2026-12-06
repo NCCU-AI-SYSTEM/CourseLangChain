@@ -1,0 +1,124 @@
+"""Low relevance and the 命中依據 line of each course card (PR-B, 2026/12/07). Pure functions.
+
+Low relevance is judged per course from the scores the search kept on the hit:
+- reranked courses (the GPU path's rerank_k head) by the Qwen3-Reranker yes-probability;
+- the rest (the CPU path, which does not rerank, and the GPU path past rerank_k) by the e5 cosine.
+The two scores live on different scales, so each has its own threshold. Both are set from the
+R-set evaluation (tests/_eval_relevance.py; the report names the qrels file and its sha256).
+Until then they are None and nothing is marked low; the scores are still logged.
+
+Not judged: a plan without a topic (a search by conditions alone has nothing to be relevant to)
+and the named course's exact match (put first by its name, not by meaning).
+
+The evidence line quotes only the query's own words and the fixed assessment labels of
+course_search.assessment.FORMAT_KEYS, never syllabus text: weekly topics are teacher-written and
+the full syllabus goes through course_info with its untrusted-data markers.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from course_search.assessment import AssessmentProfile, _one as item_status
+from course_search.pipeline import Hit, SearchDiag, _norm
+from course_search.planner import Plan
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    rerank_prob: float | None   # GPU path: below this reranker probability -> low
+    dense_cos: float | None     # CPU path and unreranked courses: below this e5 cosine -> low
+    version: str                # logged with every query, so the log says which thresholds judged
+
+
+THRESHOLDS = Thresholds(rerank_prob=None, dense_cos=None, version="unset")
+
+LOW_WORD = "低相關"
+_TERM_SPLIT = re.compile(r"[\s、，,／/;；]+")
+_MIN_TERM = 2
+_MAX_TERMS = 4
+
+
+def need_terms(need: str) -> list[str]:
+    """The planner's topic split into the words shown back to the student."""
+    terms = [t for t in _TERM_SPLIT.split(need or "") if len(t) >= _MIN_TERM]
+    return list(dict.fromkeys(terms))[:_MAX_TERMS]
+
+
+def is_low(hit: Hit, plan: Plan, th: Thresholds = THRESHOLDS) -> bool:
+    if not plan.need or hit.named_exact:
+        return False
+    if hit.rerank_prob is not None:
+        return th.rerank_prob is not None and hit.rerank_prob < th.rerank_prob
+    if hit.dense_cos is not None:
+        return th.dense_cos is not None and hit.dense_cos < th.dense_cos
+    return False
+
+
+def by_named_teacher(diag: SearchDiag | None) -> bool:
+    """Every hit passed the named-teacher filter."""
+    return diag is not None and any(name == "named_teacher" for name, _ in diag.hard)
+
+
+def _key(s: str) -> str:
+    return _norm(s).casefold()
+
+
+def _topic_parts(hit: Hit, course, plan: Plan, expansions: list[str]) -> list[str]:
+    terms = need_terms(plan.need)
+    if not terms:
+        return []
+    name = _key(course.course.name)
+    topics = _key("".join(getattr(course, "topics", None) or []))
+    candidates = list(dict.fromkeys(terms + [e for e in expansions if e]))
+    in_name = [t for t in candidates if _key(t) and _key(t) in name]
+    in_topics = [t for t in candidates if t not in in_name and _key(t) and _key(t) in topics]
+    parts = []
+    if in_name:
+        parts.append("課名含 " + "、".join(in_name))
+    if in_topics:
+        parts.append("每週主題有 " + "、".join(in_topics))
+    if not parts:
+        tail = "，只是語意相近" if hit.dense_cos is not None else ""
+        parts.append(f"課名與每週主題沒有 {'、'.join(terms)}{tail}")
+    return parts
+
+
+def _assessment_part(assess: AssessmentProfile | None, plan: Plan) -> str:
+    if assess is None or not (plan.assess_must or plan.assess_not):
+        return ""
+    has = [i for i in plan.assess_must if item_status(i, assess) == "yes"]
+    lacks = [i for i in plan.assess_not if item_status(i, assess) == "no"]
+    if has:
+        return "大綱寫：" + "、".join(has) + ("，未列" + "、".join(lacks) if lacks else "")
+    return "大綱未列" + "、".join(lacks) if lacks else ""
+
+
+def evidence(hit: Hit, course, assess: AssessmentProfile | None, plan: Plan, expansions: list[str],
+             named_teacher: bool) -> list[str]:
+    """Why this course is on the list, from data already in hand. Empty when nothing applies."""
+    parts = []
+    if hit.named_exact:
+        parts.append("指名的課")
+    if named_teacher:
+        parts.append("指名老師的課")
+    parts += _topic_parts(hit, course, plan, expansions)
+    a = _assessment_part(assess, plan)
+    if a:
+        parts.append(a)
+    return parts
+
+
+def card_line(parts: list[str], low: bool) -> str:
+    if not parts:
+        return ""
+    return "  命中依據：" + "；".join(([LOW_WORD] if low else []) + parts)
+
+
+def score_record(hits: list[Hit], lows: list[bool]) -> list[dict]:
+    """Per hit, for the log: the course id, the scores and two flags. Nothing from the query."""
+    def r(x):
+        return round(x, 3) if x is not None else None
+
+    return [{"course_id": h.course_id, "dense_cos": r(h.dense_cos), "rerank_prob": r(h.rerank_prob),
+             "named": h.named_exact, "low": low} for h, low in zip(hits, lows)]
