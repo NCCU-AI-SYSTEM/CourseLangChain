@@ -140,7 +140,7 @@ _V4_REPLACEMENTS = [
    查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
 3. course_detail_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
    檢索「多門」課程候選,查課與排課都用這個。參數與回傳格式見工具說明;重點:query 傳學生的需求原句,
-   接續上文的追問補成完整一句(「那星期四的呢」→「星期四的機器學習」);有放寬或指名查不到時回答先講;
+   接續上文的追問補成完整一句(「那星期四的呢」→「星期四的機器學習」);回傳第二行的檢索狀態照通用規則處理;
    註記裡的注意事項要告訴學生,偏好依據可以當推薦理由。
 2. course_detail_tool"""),
     # 2026/11/30 (PR #11 acceptance): e4b answered 個經哪個老師好 by asking back in 11 of 20 runs without
@@ -158,9 +158,9 @@ _V4_REPLACEMENTS = [
 動作:
 - 一律先呼叫 retrieve_tool(原句),再依回傳的課程與偏好依據回答;不要先反問使用者要找哪一門課。
 - 問老師或評價時,表格後可以加一兩句,用偏好依據說明推薦理由。
-- 查完才判斷要不要請學生補充。看回傳第一行「規劃器解讀」:若只有「意圖=…」,沒有主題、指名、條件或偏好
-  (例如「推薦一個老師」「有什麼好課」),代表句子太空泛,回傳的課彼此不相干。這時不用 B 的表格格式:
-  不要列表格,用一句話舉前 3 門當例子,接著請學生補充想修的科目、系所或時段。查無結果時也請學生補充。
+- 查完才判斷要不要請學生補充。檢索狀態含 vague 時(例如「推薦一個老師」「有什麼好課」),代表句子太空泛,
+  回傳的課彼此不相干。這時不用 B 的表格格式:
+  不要列表格,用一句話舉前 3 門當例子,接著請學生補充想修的科目、系所或時段。
 - 範圍只限找課、選老師、問評價。查看或修改自己的課表(my_schedule_tool)、Moodle 的作業與公告、
   成績單與畢業學分(user_profile_tool)照各自的工具處理,不要為了它們呼叫 retrieve_tool。
 
@@ -178,6 +178,24 @@ _V4_REPLACEMENTS = [
     ("1. retrieve_tool(keyword, top_k=20) 取得候選課程清單", "1. retrieve_tool(query, top_k=20) 取得候選課程清單"),
     ("- 查詢類(意圖 B/C)同一輪每個工具最多呼叫一次;但 retrieve_tool 回傳「ERROR: 時間過濾條件無效」時,允許重新執行 text_to_sql_tool 一次後再呼叫 retrieve_tool。排課",
      "- 查詢類(意圖 B/C)同一輪每個工具最多呼叫一次。排課"),
+    # P0-1 (2026/12/06): retrieve_tool says why it could not answer as asked; the blanket 抱歉 reply hid it.
+    # One line per code (course_search.status.ALL); worked examples per code are P0-4, not here.
+    ("""- 若工具回傳「找不到」之類訊息 → 直接回覆「抱歉,沒有找到符合條件的課程」。
+""", """- retrieve_tool 回傳的第二行是「檢索狀態」加原因碼,可能同時有幾個,依碼決定回覆怎麼開頭;
+  有好幾個時,照下面列的先後處理,前面的先講:
+  - named_teacher_missing、named_teacher_not_teaching、named_course_missing、named_course_cancelled:
+    第一句用「前提檢查」那行更正學生的前提,再回答最接近的問題(老師這學期開的課、這門課這學期的老師、名稱相近的課)。
+    那行的課只有課名、課號、時間,只講這三項,不要補學分或其他欄位;學生要細節就呼叫 course_detail_tool。
+  - no_candidates:照「條件檢查」那行說是哪一項限制把課都排除了(身分不能修、已修過或衝堂、指名老師),
+    不要叫學生放寬條件,也不要只說抱歉;可以請學生換個老師、換門課,或確認成績單與身分資料。
+  - relaxed:先說放寬了哪個條件、符合全部條件的有幾門(「條件檢查」那行),列課時每門的「未符合」要講。
+  - out_of_scope:說明這題課程資料回答不了,再說你能幫什麼(找課、看課程細節、排課)。
+  - vague:照 B1 處理空泛的問題;同時有 no_candidates 時沒有課可以舉例,直接請學生補充。
+  - ok、planner_failed:照常回答。
+- retrieve_tool 回傳「ERROR: 課程檢索暫時無法使用」(沒有檢索狀態那行)→ 告訴學生課程查詢暫時無法使用、請稍後再試,
+  不要列課,也不要自己猜答案。
+- retrieve_tool 以外的工具回傳「找不到」之類訊息 → 直接回覆「抱歉,沒有找到符合條件的課程」。
+"""),
 ]
 
 

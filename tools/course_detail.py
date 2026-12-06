@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from typing import Optional
 
@@ -214,3 +215,28 @@ def _fetch_pg(select_cols: str, course_name: str, course_id: Optional[str]) -> s
         return _format_one(rows[0])
     return _format_candidates(rows)
 register_tool(course_detail_tool)
+
+
+# ---- P0-6 回覆核對的證據來源:單筆詳情條列(_format_one)與多筆候選(_format_candidates)----
+_CANDIDATE_LINE = re.compile(r"^- id=(?P<id>\S+?)｜(?P<name>.*?)｜老師：(?P<teacher>.*?)｜時間：(?P<time>.*?)\s*$")
+
+
+def _grounding_facts(text: str) -> list:
+    from harness.grounding import CourseFact, parse_detail_blocks
+
+    facts = []
+    for block in parse_detail_blocks(text):
+        get = lambda k: block.lines[k][2] if k in block.lines else None  # noqa: E731
+        if get("name"):
+            facts.append(CourseFact(name=get("name"), course_id=get("course_id"), teacher=get("teacher"),
+                                    time=get("time"), credits=get("credits"), rank=1))
+    for line in text.splitlines():
+        m = _CANDIDATE_LINE.match(line)
+        if m:
+            facts.append(CourseFact(name=m["name"], course_id=m["id"], teacher=m["teacher"], time=m["time"], rank=1))
+    return facts
+
+
+from harness.grounding import register_evidence_extractor  # noqa: E402
+
+register_evidence_extractor(course_detail_tool.name, _grounding_facts)

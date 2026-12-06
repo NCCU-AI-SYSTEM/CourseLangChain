@@ -246,3 +246,9 @@ try:  # harness 可能在某些精簡環境未載入,validator 缺席不應讓 i
     )
 except Exception:  # noqa: BLE001
     pass
+
+
+# ---- P0-6 回覆核對的證據來源:方案表格(不含課號,課號由 plans 側通道送前端)----
+from harness.grounding import register_evidence_extractor, table_facts  # noqa: E402
+
+register_evidence_extractor(schedule_tool.name, table_facts)

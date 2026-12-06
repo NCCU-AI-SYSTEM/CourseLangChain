@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from langfuse import get_client
 from langfuse.langchain import CallbackHandler
 
+from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 
 from agents.brain_agent import brain_agent
@@ -19,8 +20,16 @@ from harness import (
     EMPTY_MESSAGE,
     SafeAgentExecutor,
     describe_failure,
+    check_output,
     sanitize_input,
-    validate_output,
+)
+from harness.grounding import (
+    SAFE_FALLBACK_MSG,
+    GroundingResult,
+    build_evidence,
+    ground_answer,
+    human_texts,
+    tool_outputs_from_messages,
 )
 from paths import check_contract
 from tools.mcp_tools import tool_status as mcp_tool_status
@@ -44,6 +53,12 @@ _INVALID_OUTPUT_MSG = "抱歉,這次的回答沒有通過系統檢查,請換個�
 # create_react_agent 裡「呼叫模型」那個節點的名稱。astream 只把這個節點的輸出當成回答;
 # 開機時 _check_agent_node() 會確認 graph 裡真的有它,LangGraph 改名時才不會靜默失效。
 AGENT_NODE = "agent"
+
+# _stream_events 在模型的最終答案到了、開始 L3 核對之前送出的內部記號(不會送到前端)。
+# astream 收到就把整體期限往後延 _GROUNDING_GRACE_SEC:核對要查一次當期資料庫,最壞約 4 秒
+# (連線與查詢各 2 秒),答案已經生成了,不該因為整體逾時落在核對中途而丟掉。
+_FINALIZING = object()
+_GROUNDING_GRACE_SEC = 8.0
 
 os.environ.setdefault(
     "LANGFUSE_BASE_URL", os.getenv("LANGFUSE_BASE_URL", "http://localhost:3000")
@@ -119,6 +134,86 @@ def _tool_output_text(event: dict) -> str:
     return str(getattr(output, "content", output) or "")
 
 
+# ── L3 grounding(P0-6):最終答案送出前,課號與課程屬性要對得上工具輸出 ───────────
+# 串流與非串流共用 `_finalize_answer`:先 grounding,再跑 harness 的 L3 登記表(check_output:
+# 衝堂、system prompt 洩漏、工具呼叫外洩、外部連結改寫)。串流路徑的最終答案本來就整段一次送出
+# (見 _stream_events 的 on_chat_model_end),所以先驗證再送不犧牲串流體驗。
+#
+# 對不上時送一個側通道事件給前端(前端不認得的 type 會忽略,可先上線):
+#   {"type": "validation", "status": "corrected" | "replaced",
+#    "message": "<可直接顯示的一句話>", "issues": [{"code": ..., "course": ...}]}
+# 通過時不送。issues 的 course 是課名或課號,不含使用者問句。
+_VALIDATION_MESSAGES = {
+    "corrected": "部分課程資訊已依課程資料庫更正。",
+    "replaced": "原本的回覆有對不上課程資料的內容,已改用課程資料庫的結果。",
+}
+
+
+def _validation_event(status: str, issues: list[dict]) -> dict:
+    return {"type": "validation", "status": status, "message": _VALIDATION_MESSAGES[status], "issues": issues}
+
+
+def _log_grounding(result: GroundingResult, n_ids: int, n_facts: int) -> None:
+    """只記核對結果;不記使用者問句、回覆全文、session id。課號是公開資料。"""
+    if result.status == "ok":
+        return
+    codes: dict[str, int] = {}
+    for issue in result.issues:
+        codes[issue.code] = codes.get(issue.code, 0) + 1
+    unknown_ids = sorted({i.course for i in result.issues if i.code == "unknown_course_id"})
+    logger.warning(
+        "answer grounding: status=%s issues=%s unknown_ids=%s rows=%d dropped=%d evidence_ids=%d facts=%d",
+        result.status, codes, unknown_ids, result.rows_total, result.rows_dropped, n_ids, n_facts,
+        extra={"grounding_status": result.status, "issue_codes": codes},
+    )
+
+
+def _existing_course_ids(ids: list[str]) -> set[str]:
+    """當期資料庫裡確實存在的課號(取代 harness-v2 的 V2 course_id_grounding,已移除)。"""
+    from tools.session_schedule import existing_course_ids
+
+    return existing_course_ids(ids)
+
+
+def _current_term_code() -> str:
+    """contract.yaml 的學年學期,例如 1151。外部工具給的課號只有往期的才不查當期資料庫。"""
+    from paths import COURSE_SEMESTER, COURSE_YEAR
+
+    return f"{COURSE_YEAR}{COURSE_SEMESTER}"
+
+
+def _finalize_answer(
+    content: str,
+    thread_outputs: list[tuple[str, str]],
+    turn_outputs: list[tuple[str, str]],
+    user_input: str,
+) -> tuple[str, dict | None]:
+    """grounding → L3 登記表。回 (要送出的文字, validation 事件或 None)。
+
+    任何一步拋例外都 fail closed:回保守句,不讓沒核對過的內容出去。
+    """
+    try:
+        evidence = build_evidence(thread_outputs, turn_outputs, user_input)
+        result = ground_answer(content, evidence, existing_ids=_existing_course_ids, current_term=_current_term_code())
+    except Exception as e:  # noqa: BLE001
+        # 只記例外型別:堆疊的區域變數裡有使用者提問與回覆原文(Sentry 會帶出區域變數)
+        logger.error("answer grounding crashed: %s", type(e).__name__)
+        return SAFE_FALLBACK_MSG, _validation_event("replaced", [{"code": "grounding_error", "course": ""}])
+    _log_grounding(result, len(evidence.ids), len(evidence.facts))
+    issues = [{"code": i.code, "course": i.course} for i in result.issues]
+
+    # context 的 user_input 給登記表的規則用;規則可能讀它判斷什麼是使用者自己說的
+    verdict = check_output(result.output, context={"user_input": user_input})
+    if not verdict.ok:
+        logger.warning("output rejected by L3: %s", verdict.failed)
+        message = verdict.user_message or _INVALID_OUTPUT_MSG
+        return message, _validation_event("replaced", issues + [{"code": "l3_rejected", "course": ""}])
+    # verdict.output 經過改寫器(例如拿掉外部連結);改寫不算課程資訊的更正,不送 validation 事件
+    if result.status == "ok":
+        return verdict.output, None
+    return verdict.output, _validation_event(result.status, issues)
+
+
 class CourseLangGraph:
     def __init__(self, cli: bool = False) -> None:
         # 資料成品與 contract.yaml 必須對得上,否則寧可不啟動(memo,每個 process 一次)
@@ -154,7 +249,8 @@ class CourseLangGraph:
 
         # L2:安全外殼執行(永不 raise)
         telemetry = AgentTelemetry()
-        result = self.executor.run(text, config=self._base_config(thread_id, telemetry))
+        config = self._base_config(thread_id, telemetry)
+        result = self.executor.run(text, config=config)
         output = result["output"]
         logger.info("agent done", extra={"stream": False, "steps": result["steps"],
                                          "elapsed_sec": result["elapsed_sec"], "agent_error": result["error"],
@@ -162,12 +258,68 @@ class CourseLangGraph:
         if result["error"]:
             return output  # 已是友善訊息
 
-        # L3:輸出驗證(衝堂等)
-        ok, msg = validate_output(output, context={"user_input": text})
-        if not ok:
-            logger.warning("output rejected by L3: %s", msg)
-            return _INVALID_OUTPUT_MSG
-        return output
+        # L3:grounding(課號、時間、學分、老師)+ 登記表(衝堂、洩漏、外部連結)
+        user_text = "\n".join(result.get("user_inputs") or [text])
+        checked, _ = _finalize_answer(output, result.get("tool_outputs") or [],
+                                      result.get("turn_tool_outputs") or [], user_text)
+        if checked != output:
+            self._store_validated_answer(config, output, checked)
+        return checked
+
+    @staticmethod
+    def _replacement(messages: list, original: str, answer: str) -> dict | None:
+        """把最後一則 AI 訊息換成送出的版本(add_messages 依 id 取代,不是追加)。
+
+        只在那則訊息就是被核對的原始答案時才換:graph 還沒把最終答案寫進 checkpointer 就被取消時,
+        最後一則 AI 訊息會是帶 tool_calls 的那則,換掉會弄壞對話歷史。
+        """
+        last = next((m for m in reversed(messages) if getattr(m, "type", None) == "ai"), None)
+        if last is None or not getattr(last, "id", None):
+            return None
+        content = getattr(last, "content", "")
+        text = content if isinstance(content, str) else "".join(
+            p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+        if text.strip() != original.strip():
+            return None
+        return {"messages": [AIMessage(content=answer, id=last.id)]}
+
+    def _store_validated_answer(self, config: RunnableConfig, original: str, answer: str) -> None:
+        """checkpointer 要存使用者看到的版本,下一輪模型才不會讀到被更正前的課號與屬性。"""
+        try:
+            messages = self.brain_agent.get_state(config).values.get("messages", [])
+            update = self._replacement(messages, original, answer)
+            if update:
+                self.brain_agent.update_state(config, update)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("grounding: could not store the validated answer (%s)", type(e).__name__)
+
+    async def _astore_validated_answer(self, config: RunnableConfig, original: str, answer: str) -> None:
+        try:
+            state = await self.brain_agent.aget_state(config)
+            update = self._replacement(state.values.get("messages", []), original, answer)
+            if update:
+                await self.brain_agent.aupdate_state(config, update)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("grounding: could not store the validated answer (%s)", type(e).__name__)
+
+    async def _thread_context(
+        self, config: RunnableConfig, turn_outputs: list[tuple[str, str]], user_input: str
+    ) -> tuple[list[tuple[str, str]], str]:
+        """(整個 thread 的工具輸出, 使用者說過的話)。
+
+        state 裡本輪的 ToolMessage 與 turn_outputs 重複,只取最後一則使用者訊息之前的。
+        讀不到 state(例如沒有 checkpointer)時只用本輪的,證據變少只會讓核對更嚴,不會放行。
+        """
+        try:
+            state = await self.brain_agent.aget_state(config)
+            messages = (state.values or {}).get("messages", [])
+            thread, turn = tool_outputs_from_messages(messages)
+            history, earlier = thread[: len(thread) - len(turn)], human_texts(messages)
+        except Exception:  # noqa: BLE001
+            logger.warning("grounding: could not read thread state, using this turn's tool outputs only")
+            history, earlier = [], []
+        texts = earlier if user_input in earlier else [*earlier, user_input]
+        return history + turn_outputs, "\n".join(texts)
 
     async def astream(self, user_input: str, thread_id: str | None = None):
         """逐段產出回覆。
@@ -181,6 +333,8 @@ class CourseLangGraph:
             工具輸出、不經 LLM 轉述
           - `{"type": "plans", "plans": [...]}`:排課方案(含每門課的 course_id),
             前端據此提供「一鍵套用整份方案」;方案編號與回覆文字裡的「方案 N」一致
+          - `{"type": "validation", ...}`:最終答案經 L3 更正或換掉時才送,緊接在文字之後
+            (格式見 `_validation_event`)
 
         **永不 raise**(呼叫端取消除外):逾時、步數超限、例外都轉成一則友善的 `str`。
         """
@@ -214,6 +368,9 @@ class CourseLangGraph:
                     )
                 except StopAsyncIteration:
                     break
+                if chunk is _FINALIZING:
+                    deadline = max(deadline, loop.time() + _GROUNDING_GRACE_SEC)
+                    continue
                 if isinstance(chunk, str):
                     answered = True
                     # _stream_events 攔下工具呼叫外洩時送的是這則訊息(observability 的 telemetry 欄位)
@@ -244,87 +401,108 @@ class CourseLangGraph:
 
         逾時與例外由 `astream` 處理,這裡只管「哪些事件要送、送什麼」。
         """
-        # 串流路徑的完整 L3(check_output)由 P0-6 的 _finalize_answer 接上;
-        # 在那之前這裡維持 main 原本的行為,只攔工具呼叫外洩。
+        # 最終答案送出前跑 L3(_finalize_answer:grounding 加 check_output),模型把工具呼叫
+        # 寫成文字當答案時直接換成固定訊息,不必核對。
         config: RunnableConfig = {
             **self._base_config(thread_id, telemetry),
             "recursion_limit": self.executor.recursion_limit,
         }
         seen_ids: set[str] = set()
         running_tools: set[str] = set()  # run_id of tools that have started but not ended
-        async for event in self.brain_agent.astream_events(
-            {"messages": [{"role": "user", "content": text}]},
-            config=config,
-            version="v2",
-        ):
-            kind = event.get("event")
-            if kind == "on_tool_start":
-                running_tools.add(event.get("run_id"))
-            elif kind == "on_tool_end":
-                running_tools.discard(event.get("run_id"))
-            if kind == "on_chat_model_end" and running_tools.intersection(event.get("parent_ids") or ()):
-                # 工具內部自己呼叫的 LLM(例如 text_to_sql 把時間限制轉成 JSON)也會觸發
-                # on_chat_model_end,而且沒有 tool_calls —— 不攔的話那串 JSON 會被當成答案送出
-                continue
-            if kind == "on_chat_model_end":
-                # 只送「最終答案」那一則。ReAct 迴圈裡每一次 LLM 呼叫都會產生文字,
-                # 但帶 tool_calls 的那些是過程,不該進畫面 —— 小模型常把工具呼叫
-                # 寫成 ```json {"name": ...} 這種文字,先前會原樣顯示給使用者。
-                #
-                # 也只認 agent 節點的呼叫:工具內部呼叫的 LLM(text_to_sql 產 JSON 條件)
-                # 一樣會發出 on_chat_model_end,而且沒有 tool_calls,不過濾的話
-                # 那段 JSON 會被當成回答的一部分送到畫面上。
-                #
-                # 代價:最終答案不再逐字串流,而是一次到位。在本機(CPU-only,單次
-                # 呼叫以分鐘計)這個取捨划算 —— 等待期間的「還活著」訊號由
-                # on_tool_start 的進度提示與前端計時器負責,不必靠中間文字。
-                if (event.get("metadata") or {}).get("langgraph_node") != AGENT_NODE:
+        turn_outputs: list[tuple[str, str]] = []  # (工具名, 輸出) — L3 grounding 的本輪證據
+        stored: tuple[str, str] | None = None  # (模型原本的答案, 送出的版本),graph 跑完後寫回 checkpointer
+        try:
+            async for event in self.brain_agent.astream_events(
+                {"messages": [{"role": "user", "content": text}]},
+                config=config,
+                version="v2",
+            ):
+                kind = event.get("event")
+                if kind == "on_tool_start":
+                    running_tools.add(event.get("run_id"))
+                elif kind == "on_tool_end":
+                    running_tools.discard(event.get("run_id"))
+                    turn_outputs.append((event.get("name") or "", _tool_output_text(event)))
+                if kind == "on_chat_model_end" and running_tools.intersection(event.get("parent_ids") or ()):
+                    # 工具內部自己呼叫的 LLM(例如 text_to_sql 把時間限制轉成 JSON)也會觸發
+                    # on_chat_model_end,而且沒有 tool_calls —— 不攔的話那串 JSON 會被當成答案送出
                     continue
-                msg = (event.get("data") or {}).get("output")
-                if msg is not None and not getattr(msg, "tool_calls", None):
-                    content = getattr(msg, "content", "") or ""
-                    if isinstance(content, list):  # 有些 provider 回結構化 content
-                        content = "".join(
-                            part.get("text", "") if isinstance(part, dict) else str(part)
-                            for part in content
-                        )
-                    if content.strip():
-                        if _is_tool_call_text(content):
-                            logger.warning(
-                                "模型把工具呼叫當成最終答案輸出,已攔下不顯示給使用者"
+                if kind == "on_chat_model_end":
+                    # 只送「最終答案」那一則。ReAct 迴圈裡每一次 LLM 呼叫都會產生文字,
+                    # 但帶 tool_calls 的那些是過程,不該進畫面 —— 小模型常把工具呼叫
+                    # 寫成 ```json {"name": ...} 這種文字,先前會原樣顯示給使用者。
+                    #
+                    # 也只認 agent 節點的呼叫:工具內部呼叫的 LLM(text_to_sql 產 JSON 條件)
+                    # 一樣會發出 on_chat_model_end,而且沒有 tool_calls,不過濾的話
+                    # 那段 JSON 會被當成回答的一部分送到畫面上。
+                    #
+                    # 代價:最終答案不再逐字串流,而是一次到位。在本機(CPU-only,單次
+                    # 呼叫以分鐘計)這個取捨划算 —— 等待期間的「還活著」訊號由
+                    # on_tool_start 的進度提示與前端計時器負責,不必靠中間文字。
+                    if (event.get("metadata") or {}).get("langgraph_node") != AGENT_NODE:
+                        continue
+                    msg = (event.get("data") or {}).get("output")
+                    if msg is not None and not getattr(msg, "tool_calls", None):
+                        content = getattr(msg, "content", "") or ""
+                        if isinstance(content, list):  # 有些 provider 回結構化 content
+                            content = "".join(
+                                part.get("text", "") if isinstance(part, dict) else str(part)
+                                for part in content
                             )
-                            yield _TOOL_CALL_LEAK_MSG
-                        else:
-                            yield content
-            elif kind == "on_tool_start":
-                # 進度提示。ReAct 在 CPU-only 下一題要數分鐘,中間必須讓使用者
-                # 看得出還在跑;但顯示的是人話,不是工具名。
-                # 外部 MCP 工具不在對照表裡(名字由對方決定),依來源給通用提示
-                name = event.get("name") or ""
-                status = _TOOL_STATUS.get(name) or mcp_tool_status(name)
-                if status:
-                    yield {"type": "status", "text": status}
-            elif kind == "on_tool_end" and event.get("name") == retrieve_tool.name:
-                # 側通道:候選課程直接取自工具輸出,不經 LLM 轉述,前端據此畫
-                # 「加入課表」按鈕——徹底避開模型抄錯 13 碼 course_id 的風險。
-                # 排課時同一輪可能查兩次,用 seen_ids 去重。
-                fresh = [
-                    c
-                    for c in parse_formatted_docs(_tool_output_text(event))
-                    if c["course_id"] not in seen_ids
-                ]
-                if fresh:
-                    seen_ids.update(c["course_id"] for c in fresh)
-                    yield {"type": "courses", "courses": fresh}
-            elif kind == "on_tool_end" and event.get("name") == schedule_tool.name:
-                # 側通道:排課方案的結構化版本(含 course_id),前端據此畫「套用此方案」。
-                # 給模型讀的 Markdown 刻意沒有 id,所以這裡不是解析工具輸出,而是拿
-                # 那串輸出當鑰匙,把工具排課當下就備好的結構化方案領出來
-                # (見 tools/schedule_tool.py 的 _PLAN_CACHE)。
-                plans = pop_plans(_tool_output_text(event))
-                if plans:
-                    yield {"type": "plans", "plans": plans}
+                        if content.strip():
+                            if _is_tool_call_text(content):
+                                logger.warning(
+                                    "模型把工具呼叫當成最終答案輸出,已攔下不顯示給使用者"
+                                )
+                                yield _TOOL_CALL_LEAK_MSG
+                            else:
+                                yield _FINALIZING
+                                thread_outputs, user_text = await self._thread_context(config, turn_outputs, text)
+                                # 核對要查資料庫(同步的 psycopg2),丟到執行緒才不會卡住其他 SSE 連線;
+                                # to_thread 會複製 contextvars,observability 的 request_id 跟得過去
+                                answer, validation = await asyncio.to_thread(
+                                    _finalize_answer, content, thread_outputs, turn_outputs, user_text
+                                )
+                                if answer != content:
+                                    # 先記下再 yield:客戶端在這裡斷線時 generator 會停在 yield,不會往下走
+                                    stored = (content, answer)
+                                yield answer
+                                if validation:
+                                    yield validation
+                elif kind == "on_tool_start":
+                    # 進度提示。ReAct 在 CPU-only 下一題要數分鐘,中間必須讓使用者
+                    # 看得出還在跑;但顯示的是人話,不是工具名。
+                    # 外部 MCP 工具不在對照表裡(名字由對方決定),依來源給通用提示
+                    name = event.get("name") or ""
+                    status = _TOOL_STATUS.get(name) or mcp_tool_status(name)
+                    if status:
+                        yield {"type": "status", "text": status}
+                elif kind == "on_tool_end" and event.get("name") == retrieve_tool.name:
+                    # 側通道:候選課程直接取自工具輸出,不經 LLM 轉述,前端據此畫
+                    # 「加入課表」按鈕——徹底避開模型抄錯 13 碼 course_id 的風險。
+                    # 排課時同一輪可能查兩次,用 seen_ids 去重。
+                    fresh = [
+                        c
+                        for c in parse_formatted_docs(_tool_output_text(event))
+                        if c["course_id"] not in seen_ids
+                    ]
+                    if fresh:
+                        seen_ids.update(c["course_id"] for c in fresh)
+                        yield {"type": "courses", "courses": fresh}
+                elif kind == "on_tool_end" and event.get("name") == schedule_tool.name:
+                    # 側通道:排課方案的結構化版本(含 course_id),前端據此畫「套用此方案」。
+                    # 給模型讀的 Markdown 刻意沒有 id,所以這裡不是解析工具輸出,而是拿
+                    # 那串輸出當鑰匙,把工具排課當下就備好的結構化方案領出來
+                    # (見 tools/schedule_tool.py 的 _PLAN_CACHE)。
+                    plans = pop_plans(_tool_output_text(event))
+                    if plans:
+                        yield {"type": "plans", "plans": plans}
 
+        finally:
+            if stored is not None:
+                # 要等 graph 跑完:最終那則 AI 訊息在 on_chat_model_end 時還沒寫進 checkpointer。
+                # 客戶端斷線或整體逾時(generator 被關掉或取消)時也要寫回,shield 讓寫回不被取消打斷。
+                await asyncio.shield(self._astore_validated_answer(config, *stored))
 
 async def main():
     agent = CourseLangGraph(cli=True)
