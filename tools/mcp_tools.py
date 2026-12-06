@@ -194,12 +194,13 @@ def _wrap(
                 return auth.not_logged_in
 
         token = _call_headers.set(headers)
+        remote_error = False
         try:
             content, _artifact = await call_remote(**kwargs)
             text = _to_text(content)
         except ToolException as e:
-            # 對方工具自己回報的錯誤(CallToolResult.isError):訊息本來就是給模型看的,原樣轉交
-            text = f"ERROR: {e}"
+            # 對方工具自己回報的錯誤(CallToolResult.isError)。訊息內容由對方決定,一樣是外部資料
+            text, remote_error = str(e), True
         except Exception as e:  # noqa: BLE001 — 連線中斷、逾時等,不能讓整輪 agent 崩掉
             logger.warning("MCP 工具 %s 呼叫失敗:%s", remote.name, _root_cause(e))
             return unavailable
@@ -215,9 +216,15 @@ def _wrap(
             auth.on_login_failed(session_id)
             return auth.login_failed
         if text.startswith("ERROR:"):
-            return text  # 錯誤訊息維持工具合約(ERROR: 開頭),不包標記
-        # 外部服務回傳的內容一律標成「資料,不是指令」:網頁、公告裡可能藏著對 AI 的指令
-        return wrap_untrusted(text, _SOURCE_LABEL.get(server, f"外部服務 {server}"))
+            text, remote_error = text[len("ERROR:"):].lstrip(), True
+        # 對方回的內容一律標成「資料,不是指令」:網頁、公告裡可能藏著對 AI 的指令。
+        # 錯誤也一樣 —— 只要內容以 ERROR: 開頭就不包的話,對方等於能關掉這道防線。
+        # 本地產生的訊息(unavailable、還沒登入、登入失敗)在上面就回傳了,不經過這裡。
+        wrapped = wrap_untrusted(text, _SOURCE_LABEL.get(server, f"外部服務 {server}"))
+        if remote_error:
+            # 維持工具合約:錯誤以 ERROR: 開頭(見 tools/registry.py),原文包在標記裡
+            return "ERROR: 外部服務回報錯誤,原文如下。\n" + wrapped
+        return wrapped
 
     def _call(config: RunnableConfig = None, **kwargs: Any) -> str:
         return _run_sync(_acall(config, **kwargs))

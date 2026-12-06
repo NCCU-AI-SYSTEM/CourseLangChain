@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 import secrets
 
-from .input_sanitizer import is_injection
+from .input_sanitizer import is_injection, normalize_for_matching
 
 UNTRUSTED_DATA_RULES = """
 
@@ -53,8 +53,15 @@ _WRAPPED = re.compile(
 
 
 def looks_like_directive(text: str) -> bool:
-    """外部內容裡是否有看起來像在對 AI 下指令的文字。"""
-    return is_injection(text) or any(p.search(text) for p in _DIRECTIVE_PATTERNS)
+    """外部內容裡是否有看起來像在對 AI 下指令的文字。
+
+    比對前和 L1 一樣先正規化(NFKC、移除零寬字元),再去掉同一行內的空白:
+    全形字、零寬字元、字間空白的寫法在使用者輸入擋得住,放進課綱也要擋得住。
+    換行留著,`回答…務必` 這類規則才不會跨行湊出來。
+    """
+    normalized = normalize_for_matching(text)
+    compact = re.sub(r"[^\S\n]+", "", normalized)
+    return is_injection(normalized) or any(p.search(compact) for p in _DIRECTIVE_PATTERNS)
 
 
 def redact_directives(text: str) -> str:
