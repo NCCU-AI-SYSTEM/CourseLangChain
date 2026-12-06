@@ -433,9 +433,11 @@ def get_engine():
             if _engine is None:
                 from course_search.engine import CourseSearch
 
-                from paths import DATABASE_URL, V4_DEVICE, V4_EMBED_MODEL, V4_PLANNER_MODEL, V4_RERANK
+                from paths import (COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL, V4_DEVICE, V4_EMBED_MODEL,
+                                   V4_PLANNER_MODEL, V4_RERANK)
 
-                _engine = CourseSearch.load(DATABASE_URL, V4_EMBED_MODEL, V4_PLANNER_MODEL, V4_DEVICE, V4_RERANK)
+                _engine = CourseSearch.load(DATABASE_URL, V4_EMBED_MODEL, V4_PLANNER_MODEL, V4_DEVICE, V4_RERANK,
+                                            semester=f"{COURSE_YEAR}-{COURSE_SEMESTER}")
     return _engine
 
 
@@ -481,14 +483,136 @@ def _plan_line(result) -> str:
                                             for x in plan.prefs))
         if plan.intents:
             parts.append("意圖=" + "、".join(plan.intents))
-    relaxed = result.hits[0].relaxed if result.hits else []
-    if relaxed:
-        parts.append(f"放寬={_zh(relaxed)}（符合全部條件的課不夠）")
-    if result.notice:
-        parts.append(f"指名查不到={result.notice}")
     if result.planner_error:
         parts.append("規劃器沒有回應，只用原句與規則搜尋")
     return "規劃器解讀：" + ("｜".join(parts) if parts else "無特定條件")
+
+
+_DAY_ZH = "一二三四五六日"
+_ASSESS_VERB = ("要有", "不要")
+
+
+def _days(days) -> str:
+    return "星期" + "、".join(_DAY_ZH[d - 1] for d in sorted(days) if 1 <= d <= 7)
+
+
+def _want(dim: str, value) -> str:
+    """A condition value as the student reads it: [5] -> 星期五, 2.0 -> 2 學分."""
+    if dim == "weekday":
+        return _days(value)
+    if dim == "hour_range":
+        return f"{value[0]}–{value[1]} 點"
+    if dim == "point":
+        return f"{float(value):g} 學分"
+    if dim == "course_lang":
+        return "、".join(value) + "授課"
+    if dim == "unit":
+        return "、".join(value) + "開的課"
+    return "、".join(value) if isinstance(value, list) else str(value)
+
+
+def _clause_want(plan, key: str) -> str:
+    """must:weekday -> 星期五; not:hour_range -> 避開 13–18 點; assessment -> 不要期中考."""
+    if key == "assessment":
+        return "、".join([f"要有{x}" for x in plan.assess_must] + [f"不要{x}" for x in plan.assess_not])
+    side, _, dim = key.rpartition(":")
+    value = (plan.cond.must if side == "must" else plan.cond.must_not).get(dim)
+    return ("避開 " if side == "not" else "") + _want(dim, value)
+
+
+def _has(meta: dict, dim: str) -> str:
+    """The course's own value on a dimension, for 未符合 notes."""
+    from course_search.conditions import course_categories
+
+    sessions = meta.get("sessions") or []
+    if dim == "weekday":
+        return _days({s["weekday"] for s in sessions}) if sessions else "時間未定"
+    if dim == "hour_range":
+        return "、".join(dict.fromkeys(f"{s['start']}–{s['end']} 點" for s in sessions)) or "時間未定"
+    if dim == "point":
+        return f"{float(meta.get('point') or 0):g} 學分"
+    if dim == "course_lang":
+        return f"{meta.get('lang') or '未註明語言'}授課"
+    if dim == "kind":
+        return "、".join(sorted(course_categories(meta))) or "未分類"
+    if dim == "lmt_kind":
+        return meta.get("lmt_kind") or "不屬於通識類別"
+    if dim == "unit":
+        return meta.get("unit") or "未註明"
+    return ""
+
+
+def _violation(plan, key: str, meta: dict) -> str:
+    if key == "assessment":
+        return f"評量（要求 {_clause_want(plan, key)}）"
+    dim = key.rpartition(":")[2]
+    return f"{_RELAX_ZH.get(dim, dim)}（要 {_clause_want(plan, key)}，這門 {_has(meta, dim)}）"
+
+
+def _dim_want(plan, dim: str) -> str:
+    """Every clause on one dimension: weekday must [5] -> 星期五."""
+    if dim == "assessment":
+        return _clause_want(plan, dim)
+    keys = [f"must:{dim}"] * (dim in plan.cond.must) + [f"not:{dim}"] * (dim in plan.cond.must_not)
+    return "、".join(_clause_want(plan, k) for k in keys)
+
+
+_HARD_ZH = {"identity": "扣掉身分不能修的剩 {n} 門", "named_teacher": "限指名老師剩 {n} 門",
+            "eligibility": "扣掉已修過、衝堂或年級不符的剩 {n} 門"}
+
+
+def _condition_line(result) -> str:
+    """How many courses each hard filter and each condition leaves, and what the ladder gave up
+    (P0-1 / P0-3). When the hard filters leave nothing, only they are listed: no condition is to blame."""
+    d, plan = result.diag, result.plan
+    if d is None or not (d.steps or "no_candidates" in result.codes):
+        return ""
+    parts = []
+    if d.hard:
+        parts.append(f"全部 {d.total} 門")
+        parts += [_HARD_ZH.get(name, name + " 後剩 {n} 門").format(n=n) for name, n in d.hard]
+    if d.after_hard and d.alone:
+        parts.append(f"符合全部條件 {d.full} 門")
+        parts.append("各條件單獨：" + "、".join(f"{_dim_want(plan, dim)} {n} 門" for dim, n in d.alone.items()))
+    if d.steps:
+        parts.append("依序放寬：" + " → ".join(f"{_RELAX_ZH.get(dim, '評量' if dim == 'assessment' else dim)}"
+                                          f"（剩 {n} 門）" for dim, n in d.steps))
+    return "條件檢查：" + "｜".join(parts) if parts else ""
+
+
+_PREMISE_LIST = 5
+
+
+def _offered(o) -> str:
+    return f"{o.name}（course_id {o.course_id}，{o.time_raw or '時間未定'}）"
+
+
+def _premise_line(p) -> str:
+    """Facts the reply opens with when the named teacher or course is wrong (P0-2). Course ids are
+    written without the 「｜course_id:」 field, so parse_formatted_docs does not take them."""
+    if p is None or not p.codes():
+        return ""
+    out = [f"{t} 本學期沒有開課" for t in p.teacher_missing]
+    for t in p.teacher_not_teaching:
+        own = p.teacher_courses.get(t, [])
+        more = f" 等 {len(own)} 門" if len(own) > _PREMISE_LIST else ""
+        out.append(f"{t} 本學期沒有開 {p.named_course}。{t} 本學期開的課："
+                   + "、".join(_offered(o) for o in own[:_PREMISE_LIST]) + more)
+    if p.course_offerings and (p.teacher_missing or p.teacher_not_teaching):
+        teachers = list(dict.fromkeys(o.teacher for o in p.course_offerings if o.teacher))
+        out.append(f"{p.named_course} 本學期的老師：{'、'.join(teachers[:8])}（共 {len(p.course_offerings)} 班）")
+    if p.course_missing:
+        out.append(f"{p.named_course} 本學期沒有開。"
+                   + (f"名稱相近的課：{'、'.join(p.similar)}" if p.similar else "沒有名稱相近的課"))
+    if p.course_cancelled:
+        out.append(f"{p.named_course} 本學期停開")
+    if p.course_missing or p.course_cancelled:   # P0-2: the teacher's actual courses (pY 2026/12/06)
+        for t in p.teachers:
+            own = p.teacher_courses.get(t, [])
+            if own and t not in p.teacher_not_teaching:
+                more = f" 等 {len(own)} 門" if len(own) > _PREMISE_LIST else ""
+                out.append(f"{t} 本學期開的課：" + "、".join(_offered(o) for o in own[:_PREMISE_LIST]) + more)
+    return "前提檢查：" + "。".join(out)
 
 
 def _pref_note(hit, plan, aspects: dict) -> str:
@@ -501,9 +625,17 @@ def _pref_note(hit, plan, aspects: dict) -> str:
 
 
 def format_v4(result, engine, top_k: int) -> str:
-    """Lines in the legacy format. First line: the planner's reading. Under each course, indented:
-    notes (restrictions, 大綱未註明), conditions met / unmet after relaxing, the preference basis."""
-    head = [_plan_line(result)]
+    """Lines in the legacy format. First line: the planner's reading; second: the reason codes
+    (course_search.status); then, when they apply, the premise check and the condition counts. Under
+    each course, indented: notes (restrictions, 大綱未註明), conditions met and broken, the
+    preference basis. Only the numbered course lines match parse_formatted_docs."""
+    from course_search.status import status_line
+
+    head = [_plan_line(result), status_line(result.codes or ["ok"])]
+    premise = _premise_line(result.premise)
+    if result.premise is None and result.notice:   # the check failed; keep what the search noticed
+        premise = f"前提檢查：{result.notice}"
+    head += [x for x in (premise, _condition_line(result)) if x]
     aspects = getattr(engine, "aspects", {}) or {}
     lines = []
     for i, h in enumerate(result.hits[:top_k], 1):
@@ -516,17 +648,20 @@ def format_v4(result, engine, top_k: int) -> str:
         notes = _hit_notes(h)
         if h.matched:
             notes.append(f"符合：{_zh(h.matched)}")
-        met_dims = {m.rpartition(":")[2] for m in h.matched}
-        unmet = [d for d in h.relaxed if d not in met_dims]
-        if unmet:
-            notes.append(f"未符合（已放寬）：{_zh(unmet)}")
+        meta = getattr(c, "meta", {}) or {}
+        kept = [k for k in h.violated if k.rpartition(":")[2] not in h.relaxed]   # skipped for a named course
+        given_up = [k for k in h.violated if k.rpartition(":")[2] in h.relaxed]
+        if kept:
+            notes.append("未符合：" + "、".join(_violation(result.plan, k, meta) for k in kept))
+        if given_up:
+            notes.append("未符合（已放寬）：" + "、".join(_violation(result.plan, k, meta) for k in given_up))
         pref = _pref_note(h, result.plan, aspects)
         if pref:
             notes.append(pref)
         if notes:
             lines.append("  " + "；".join(notes))
     if not lines:
-        return "\n".join(head + ["找不到符合條件的課程。"])
+        return "\n".join(head + ["沒有可列出的課程，原因見檢索狀態與條件檢查。"])
     return "\n".join(head + lines) + _TIME_LEGEND
 
 
@@ -780,10 +915,14 @@ def _retrieve_tool_v4(query: str, top_k: int = 10, config: RunnableConfig = None
     - top_k: 最多回傳幾門候選(查課用預設即可;排課建議 20)
 
     回傳:編號候選清單,每門含 **course_id(13 位)**、課名、時間、老師、學分。
-    第一行是規劃器的解讀(主題、指名、偏好、意圖、放寬了哪些條件、指名查不到的老師)。
-    其中有放寬或指名查不到時,回答時先告訴學生。
-    某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)、符合與未符合的條件、
-    偏好依據(評鑑面向分數)。注意事項要一併告訴學生。
+    第一行是規劃器的解讀(主題、指名、偏好、意圖)。第二行是檢索狀態,逗號分隔的原因碼:
+    ok、relaxed(條件放寬過)、no_candidates(沒有可列出的課)、named_teacher_missing(指名老師本學期沒課)、
+    named_teacher_not_teaching(老師沒開指名的課)、named_course_missing、named_course_cancelled、
+    out_of_scope、vague(句子太空泛)、planner_failed。
+    有指名錯誤時接一行「前提檢查」(老師本學期開的課、這門課的老師、名稱相近的課);有放寬或沒有課時接一行
+    「條件檢查」(符合全部條件幾門、各條件單獨幾門、依序放寬了什麼)。這兩行是回答開頭要告訴學生的事實。
+    某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)、符合與未符合的條件
+    (未符合附要求的值與這門課的值)、偏好依據(評鑑面向分數)。注意事項要一併告訴學生。
     要排課時,把這些 course_id 用逗號接起來傳給 schedule_tool。
     """
     session_id = _session_of(config)
