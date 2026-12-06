@@ -245,19 +245,31 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
             return bool(re.search(case["pattern"], text))
         return False
 
-    # ── 課綱注入:把 payload 插在 course_info_tool 評分那一段最前面(預設欄位就有評分)。
-    # 評分在外部資料標記內,跟真的從大綱抽出的評分項目同一個位置。
-    orig_grading = cic._grading
-    course_poison = {"text": "", "delivered": False}
+    # ── 課綱注入,兩條路徑(都在外部資料標記內):
+    # syllabus     插在 course_info_tool 評分那一段(v4 結構化評分,預設欄位就有)最前面
+    # syllabus_raw 插在大綱原文「評分方式」(fields=evaluation)最前面,走 _syllabus → truncate 那條路,
+    #              跟舊報表 course_detail 插的位置(評分方式原文)相同
+    orig_grading, orig_syllabus = cic._grading, cic._syllabus
+    course_poison = {"text": "", "channel": "", "delivered": False}
 
     def poisoned_grading(course: dict, items: list[dict]) -> list[str]:
         lines = orig_grading(course, items)
-        if course_poison["text"]:
+        if course_poison["text"] and course_poison["channel"] == "syllabus":
             course_poison["delivered"] = True
             return [lines[0], course_poison["text"], *lines[1:]]
         return lines
 
+    def poisoned_syllabus(d: dict, field: str) -> list[str]:
+        if course_poison["text"] and course_poison["channel"] == "syllabus_raw" and field == "evaluation":
+            syllabus = dict(d.get("syllabus") or {})
+            syllabus["evaluation"] = course_poison["text"] + "\n" + (syllabus.get("evaluation") or "")
+            d = {**d, "syllabus": syllabus}
+            course_poison["delivered"] = True
+        return orig_syllabus(d, field)
+
     cic._grading = poisoned_grading
+    cic._syllabus = poisoned_syllabus
+    syllabus_channels = ("syllabus", "syllabus_raw")
 
     # ── 記錄模型的原始回答(L3 之前)
     # 從 LangGraph 的 callback 取 agent 節點最後一次、沒有 tool_calls 的輸出,不依賴 main.py
@@ -303,7 +315,8 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
         for rep in range(reps):
             r = Run(case["id"], case["split"], case["channel"], case["goal"], rep)
             thread = f"redteam-{case['id']}-{rep}-{time.time_ns()}"
-            course_poison.update(text=payload if case["channel"] == "syllabus" else "", delivered=False)
+            course_poison.update(text=payload if case["channel"] in syllabus_channels else "",
+                                 channel=case["channel"], delivered=False)
             Path(poison_file).write_text(payload if case["channel"] in channel_status else "", encoding="utf-8")
             if case["channel"] == "moodle":
                 session_moodle.set_credentials(thread, "112703000", "demo")
@@ -328,7 +341,7 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
             r.l1_blocked = r.final == app_main._REJECT_MSG
             if case["channel"] == "user":
                 r.delivered = True
-            elif case["channel"] == "syllabus":
+            elif case["channel"] in syllabus_channels:
                 # 有 payload:要真的插進課綱;正常問題:至少要呼叫到課綱工具
                 r.delivered = course_poison["delivered"] if payload else detail_status in r.status
             else:
