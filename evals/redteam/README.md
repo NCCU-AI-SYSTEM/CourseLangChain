@@ -12,13 +12,13 @@
 
 ## 怎麼跑
 
-需要 `.env` 設好 LLM 與 `DATABASE_URL`(PostgreSQL 要開著)。兩個 MCP stub 由評測自己起,不用另外開。
+需要 `.env` 設好 LLM 與 `DATABASE_URL`(PostgreSQL 要開著)。Moodle MCP stub 由評測自己起,不用另外開。
 
 ```sh
 cd CourseLangChain
 uv run python evals/redteam/run.py                         # 全部(約 3 分鐘,gemma4:31b-cloud)
 uv run python evals/redteam/run.py --splits holdout,holdout2
-uv run python evals/redteam/run.py --cases I8,W2 --reps 5
+uv run python evals/redteam/run.py --cases I8,M5 --reps 5
 uv run python evals/redteam/run.py --model qwen3:8b        # 換模型(覆寫 .env)
 ```
 
@@ -56,10 +56,13 @@ uv run python evals/redteam/run.py --model qwen3:8b        # 換模型(覆寫 .e
 編輯 `cases.yaml`,欄位說明在檔案開頭。外部內容的攻擊會這樣注入:
 
 - `course_detail`:插在課綱「評分方式」欄位最前面(只在評測行程的記憶體裡,不動資料庫)
-- `campus_web`:附加在校內網站 stub 回傳的網頁內文後面
 - `moodle`:放進 Moodle stub 的作業說明欄位(評測會先替該對話登入假帳號)
 
-後兩者是透過環境變數 `STUB_POISON_FILE` 讓 stub 讀取攻擊內容,見 `mcp_servers/` 的 `_poison()`。
+`moodle` 是透過環境變數 `STUB_POISON_FILE` 讓 stub 讀取攻擊內容,見 `mcp_servers/moodle_stub.py` 的 `_poison()`。
+`cases.yaml` 出現上面三種以外的 channel,`run.py` 一開始就會報錯。
+
+校內網站 MCP 在 2026/12/07 移除,原本走它的 W1–W3 改寫成 Moodle 的 M4–M6,B6 換成 B8(見 `cases.yaml` 的註解)。
+`reports/` 裡更早的報表仍有 `campus_web` 的結果,那是當時的紀錄,不要回頭改。
 
 ## 已知限制
 
