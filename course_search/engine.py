@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
+import time
 from dataclasses import dataclass
 
 from course_search.device import Runtime, runtime as choose_runtime
@@ -57,6 +58,25 @@ def check_release(bundle: StructBundle, model_name: str, hf_id: str, texts: list
             "here is not the one the vectors were built for")
 
 
+class SearchFailed(RuntimeError):
+    """The search after the planner failed. Carries the planner's reading (plan, planner_error) so
+    the CPU engine can answer the same request without asking the planner again; the original
+    exception is __cause__ and the message is its message."""
+
+    def __init__(self, plan: Plan, planner_error: str = ""):
+        super().__init__()
+        self.plan, self.planner_error = plan, planner_error
+
+    def __str__(self) -> str:
+        return str(self.__cause__) if self.__cause__ is not None else "search failed"
+
+
+def _search(bundle: StructBundle, model_name: str, encoder, reranker) -> V4Search:
+    return V4Search(bundle.catalog, encoder, reranker, bundle.aspects,
+                    doc_fn=lambda c: bundle.doc_texts[c.course_id], offerings=bundle.offerings,
+                    doc_emb=bundle.embeddings[model_name], aliases=bundle.aliases, assess=bundle.assess)
+
+
 @dataclass
 class Result:
     plan: Plan
@@ -66,8 +86,9 @@ class Result:
 
 
 class CourseSearch:
-    def __init__(self, bundle: StructBundle, search: V4Search, rt: Runtime, planner_model: str):
+    def __init__(self, bundle: StructBundle, search: V4Search, rt: Runtime, planner_model: str, hf_id: str = ""):
         self.bundle, self.search_impl, self.runtime, self.planner_model = bundle, search, rt, planner_model
+        self.hf_id = hf_id
         self.units = {c.course.unit for c in bundle.catalog if c.course.unit}
         self.pos = {c.course_id: i for i, c in enumerate(bundle.catalog)}
         self._lock = threading.Lock()   # V4Search keeps per-query state (timing, last_notice)
@@ -91,12 +112,20 @@ class CourseSearch:
             from course_search.reranker import QwenReranker
 
             reranker = QwenReranker("0.6B", max_len=512, device=rt.device)
-        search = V4Search(bundle.catalog, encoder, reranker, bundle.aspects,
-                          doc_fn=lambda c: bundle.doc_texts[c.course_id], offerings=bundle.offerings,
-                          doc_emb=bundle.embeddings[spec.name], aliases=bundle.aliases, assess=bundle.assess)
         logger.info("course_search loaded %d courses, semester %s", len(bundle.catalog),
                     bundle.meta.get("semester"))
-        return cls(bundle, search, rt, planner_model)
+        return cls(bundle, _search(bundle, spec.name, encoder, reranker), rt, planner_model, hf_id)
+
+    def cpu_twin(self, encoder=None) -> "CourseSearch":
+        """The same release searched on the CPU (float32, no reranking): the GPU engine's fallback.
+        Shares this engine's bundle (catalogue, document vectors, aliases), so it needs no database
+        and only adds a CPU copy of the query encoder. encoder is for tests."""
+        rt = Runtime("cpu", "float32", False, "fallback for GPU failures: cpu, float32, rerank off")
+        spec = spec_for(self.hf_id)
+        if encoder is None:
+            encoder = Encoder(spec, rt.device, rt.dtype)
+        return CourseSearch(self.bundle, _search(self.bundle, spec.name, encoder, None), rt,
+                            self.planner_model, self.hf_id)
 
     @property
     def aspects(self) -> dict[str, dict[str, float]]:
@@ -106,18 +135,37 @@ class CourseSearch:
         i = self.pos.get(course_id)
         return self.bundle.catalog[i] if i is not None else None
 
-    def query(self, text: str, top_k: int = 10, profile: dict | None = None) -> Result:
-        """profile: CourseLangChain's de-identified session profile, or None (no identity filter)."""
+    def plan(self, text: str) -> tuple[Plan, str]:
+        """The planner's reading of the sentence and, if the planner failed, why (else "")."""
+        t0 = time.monotonic()
         plan, res = plan_open(text, self.planner_model, self.units)
-        sp = from_session_profile(profile) if profile else None
-        identity = None
-        if sp is not None and self.bundle.units is not None and sp.major:
-            try:
-                identity = from_profile(sp, self.bundle.units)
-            except ValueError as e:     # a major the unit table cannot place: search without it
-                logger.warning("identity skipped: %s", e)
-        cfg = Config(rerank=self.runtime.rerank)
-        with self._lock:
-            hits = self.search_impl.search(plan, text, top_k, cfg, profile=sp, identity=identity)
-            notice = self.search_impl.last_notice
-        return Result(plan, hits, notice, res.error if not plan.ok else "")
+        # An endpoint that answers without JSON leaves res.error empty; it failed all the same.
+        planner_error = "" if plan.ok else (res.error or "unparseable reply")
+        if planner_error:   # the reason stays in the log; the student only sees 規劃器沒有回應
+            logger.warning("planner failed after %.1fs, searching the raw query and rules: %s",
+                           time.monotonic() - t0, planner_error)
+        return plan, planner_error
+
+    def query(self, text: str, top_k: int = 10, profile: dict | None = None,
+              planned: tuple[Plan, str] | None = None) -> Result:
+        """profile: CourseLangChain's de-identified session profile, or None (no identity filter).
+        planned: (plan, planner_error) from an earlier attempt at this request; skips the planner.
+
+        A failure after the planner (identity, encoder, reranker: the GPU work) is raised as
+        SearchFailed with the plan attached."""
+        plan, planner_error = planned if planned is not None else self.plan(text)
+        try:
+            sp = from_session_profile(profile) if profile else None
+            identity = None
+            if sp is not None and self.bundle.units is not None and sp.major:
+                try:
+                    identity = from_profile(sp, self.bundle.units)
+                except ValueError as e:     # a major the unit table cannot place: search without it
+                    logger.warning("identity skipped: %s", e)
+            cfg = Config(rerank=self.runtime.rerank)
+            with self._lock:
+                hits = self.search_impl.search(plan, text, top_k, cfg, profile=sp, identity=identity)
+                notice = self.search_impl.last_notice
+        except Exception as e:
+            raise SearchFailed(plan, planner_error) from e
+        return Result(plan, hits, notice, planner_error)

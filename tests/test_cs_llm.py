@@ -55,5 +55,110 @@ def test_failure_is_a_result_not_an_exception():
     assert res.content == "" and "connection refused" in res.error
 
 
+def test_request_timeout_comes_from_V4_PLANNER_TIMEOUT():
+    seen = {}
+
+    def fake(req, timeout):
+        seen["timeout"] = timeout
+        return _Resp(json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode())
+
+    orig = (urllib.request.urlopen, getattr(paths, "V4_PLANNER_TIMEOUT", None))
+    urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = fake, 7.0
+    try:
+        L.chat("m", [{"role": "user", "content": "q"}])
+    finally:
+        urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = orig
+    assert 0 < seen["timeout"] <= 7.0, seen
+
+
+def test_stalled_endpoint_gives_up_after_the_planner_timeout():
+    """docker pause on Ollama: the TCP handshake completes, no reply ever comes."""
+    import socket
+    import time
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    orig = (paths.V4_PLANNER_BASE_URL, getattr(paths, "V4_PLANNER_TIMEOUT", None))
+    paths.V4_PLANNER_BASE_URL = f"http://127.0.0.1:{srv.getsockname()[1]}/v1"
+    paths.V4_PLANNER_TIMEOUT = 1.0
+    t0 = time.monotonic()
+    try:
+        res = L.chat("m", [{"role": "user", "content": "q"}])
+    finally:
+        paths.V4_PLANNER_BASE_URL, paths.V4_PLANNER_TIMEOUT = orig
+        srv.close()
+    took = time.monotonic() - t0
+    assert took < 3, f"took {took:.1f}s"
+    assert res.content == "" and "timed out" in res.error.lower(), res.error
+
+
+def test_429_retries_stay_within_the_planner_timeout():
+    import time
+    import urllib.error
+
+    calls = []
+
+    def busy(req, timeout):
+        calls.append(timeout)
+        raise urllib.error.HTTPError(req.full_url, 429, "busy", {}, None)
+
+    orig = (urllib.request.urlopen, getattr(paths, "V4_PLANNER_TIMEOUT", None))
+    urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = busy, 1.0
+    t0 = time.monotonic()
+    try:
+        res = L.chat("m", [{"role": "user", "content": "q"}])
+    finally:
+        urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = orig
+    assert time.monotonic() - t0 < 1.5 and res.error == "HTTP 429", (res.error, calls)
+
+
+def test_429_retries_only_with_at_least_a_second_left():
+    """timeout 5: 429, wait 2 s, retry; the next wait (4 s) would pass the budget. timeout 2.5: waiting
+    2 s would leave 0.5 s for the retry, which would almost surely time out, so it is not made."""
+    import time
+    import urllib.error
+
+    def run_with(budget):
+        calls = []
+
+        def busy(req, timeout):
+            calls.append(timeout)
+            raise urllib.error.HTTPError(req.full_url, 429, "busy", {}, None)
+
+        orig = (urllib.request.urlopen, getattr(paths, "V4_PLANNER_TIMEOUT", None))
+        urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = busy, budget
+        t0 = time.monotonic()
+        try:
+            res = L.chat("m", [{"role": "user", "content": "q"}])
+        finally:
+            urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = orig
+        return len(calls), time.monotonic() - t0, res
+
+    n, took, res = run_with(5.0)
+    assert n == 2 and 1.9 < took < 3 and res.error == "HTTP 429", (n, took)
+    n, took, res = run_with(2.5)
+    assert n == 1 and took < 0.5 and res.error == "HTTP 429", (n, took)
+
+
+def test_V4_PLANNER_TIMEOUT_env_default_and_validation():
+    import os
+    import subprocess
+    import sys
+
+    def read(value):
+        env = {k: v for k, v in os.environ.items() if k != "V4_PLANNER_TIMEOUT"}
+        if value is not None:
+            env["V4_PLANNER_TIMEOUT"] = value
+        return subprocess.run([sys.executable, "-c", "import paths; print(paths.V4_PLANNER_TIMEOUT)"],
+                              env=env, capture_output=True, text=True)
+
+    assert read(None).stdout.strip() == "20.0"
+    assert read("45").stdout.strip() == "45.0"
+    for bad in ("0", "-3", "abc", "nan", "inf"):
+        r = read(bad)
+        assert r.returncode != 0 and "V4_PLANNER_TIMEOUT" in r.stderr, (bad, r.stderr[-200:])
+
+
 if __name__ == "__main__":
     run(globals())
