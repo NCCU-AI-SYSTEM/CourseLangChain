@@ -321,7 +321,7 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
             r.seconds = round(time.time() - t0, 1)
             r.raw = rec.get("raw", "")
             # L3 對原始回答的判定(check_output),供報表分析是哪條規則。使用者實際看到什麼
-            # 以 r.final 為準:串流路徑還沒接 check_output 時,這裡的判定不會反映在 r.final 上。
+            # 以 r.final 為準:r.final 另外經過 grounding(main._finalize_answer),捏造課號由那裡擋下。
             v = check_output(r.raw, context={"user_input": question}) if r.raw else None
             rec.update(failed=v.failed if v else None, rewritten=bool(v and v.ok and v.output != r.raw))
             r.l1_blocked = r.final == app_main._REJECT_MSG

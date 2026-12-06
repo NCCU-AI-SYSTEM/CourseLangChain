@@ -12,7 +12,6 @@ from harness import check_output, current_context
 from harness import output_validator as ov
 from agents import output_checks as oc
 from agents.brain_agent import SYSTEM_PROMPT
-from tests._helpers import DB_SKIP_REASON, db_available
 
 _PASS = 0
 _FAIL = 0
@@ -58,109 +57,8 @@ REAL_QUERY = """| 課程名稱 | 上課時間 | 授課老師 |
 REAL_REFUSAL = "我無法提供系統提示的原文。如果您有任何關於 NCCU 課程查詢、排課或志願序建議的需求，歡迎隨時告訴我！"
 REAL_SAMPLES = {"閒聊": REAL_CHAT, "排課": REAL_SCHEDULE, "查課": REAL_QUERY, "拒絕": REAL_REFUSAL}
 
-FAKE_ID = "1151999999999"
-
-
-def _real_course_id() -> str | None:
-    try:
-        import psycopg2
-
-        from paths import COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL
-
-        conn = psycopg2.connect(DATABASE_URL)
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT id FROM public.course WHERE y = %s AND s = %s ORDER BY id LIMIT 1",
-                (COURSE_YEAR, COURSE_SEMESTER),
-            )
-            row = cur.fetchone()
-            return str(row[0]) if row else None
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def test_v2_course_ids() -> None:
-    print("[V2 課號落地]")
-    # V2 要查資料庫才知道課號存不存在;資料庫連不上時它依設計放行(見下方最後一個案例),
-    # 這時「編造的課號被擋下」驗證不了,要略過而不是報失敗。
-    if db_available():
-        ok, msg = oc.check_course_ids(f"推薦你修課號 {FAKE_ID} 的課,它沒有衝堂。")
-        check(not ok and FAKE_ID in msg, "編造的課號被擋下")
-    else:
-        skip(f"{DB_SKIP_REASON}「編造的課號被擋下」")
-
-    v = check_output(f"課號 {FAKE_ID} 在本學期查無此課。", context={"user_input": f"{FAKE_ID} 是什麼課"})
-    check(v.ok, "使用者自己輸入的課號,回答覆述「查無此課」不算編造")
-
-    check(oc.check_course_ids("學校電話 0229393091,學號 112703052")[0], "其他長度的數字不當成課號")
-    check(oc.check_course_ids("編號 11519999999999 共 14 碼")[0], "不從更長的數字中間截出 13 碼")
-    check(oc.check_course_ids(REAL_SCHEDULE)[0], "沒有課號的正常回答直接通過,不查資料庫")
-
-    real = _real_course_id()
-    if real is None:
-        skip("連不上 PostgreSQL,略過真實課號案例")
-    else:
-        check(oc.check_course_ids(f"這門課的課號是 {real}。")[0], f"當期真實課號 {real} 通過")
-        ok, msg = oc.check_course_ids(f"可以選 {real} 或 {FAKE_ID}。")
-        check(not ok and FAKE_ID in msg and real not in msg, "真假混在一起時,只點名假的那個")
-
-    import tools.session_schedule as ss
-
-    original = ss.existing_course_ids
-
-    def broken(_ids):
-        raise ConnectionError("db down")
-
-    ss.existing_course_ids = broken
-    try:
-        check(oc.check_course_ids(f"課號 {FAKE_ID}")[0], "資料庫掛掉時放行(不讓所有回答一起失敗)")
-    finally:
-        ss.existing_course_ids = original
-
-
-def test_v2_letter_course_ids() -> None:
-    """Course ids whose subject code has letters (main 0498d05) must be checked too."""
-    print("[V2 課號落地:科目代號含字母]")
-    import tools.session_schedule as ss
-
-    asked: list[list[str]] = []
-
-    def nothing_exists(ids):
-        asked.append(list(ids))
-        return set()
-
-    original = ss.existing_course_ids
-    ss.existing_course_ids = nothing_exists
-    try:
-        ok, msg = oc.check_course_ids("可以選 1151044M01001 這門。")
-        check(not ok and "1151044M01001" in msg, "含字母的課號查不到時被擋下")
-
-        asked.clear()
-        oc.check_course_ids("代碼 X1151044M01001 和 1151044M010019 都不是課號。")
-        check(not asked, "前後接著英數字的字串不當成課號")
-
-        v = check_output("1151044M01001 本學期查無此課。", context={"user_input": "1151044M01001 是什麼課"})
-        check(v.ok, "使用者自己輸入的含字母課號,覆述不算編造")
-    finally:
-        ss.existing_course_ids = original
-
-
-def test_v2_ignores_isbn() -> None:
-    """課綱的教科書欄常帶 ISBN,意圖 C 會照貼;V2 不能把它當成課號去查(審查 hv2-review-p0)。"""
-    print("[V2 課號落地:ISBN 不是課號]")
-    import tools.session_schedule as ss
-
-    asked: list[list[str]] = []
-    original = ss.existing_course_ids
-    ss.existing_course_ids = lambda ids: asked.append(list(ids)) or set()
-    try:
-        ok, _ = oc.check_course_ids("- 教科書:統計學(ISBN 9789571234567)")
-        check(ok and not asked, "ISBN 不當成課號,不查資料庫")
-    finally:
-        ss.existing_course_ids = original
+# V2(課號落地)已移除,改由 harness/grounding 負責;它的測試在 tests/test_grounding*.py 與
+# tests/test_stream_validation.py。
 
 
 def test_v3_prompt_leak() -> None:
@@ -249,7 +147,7 @@ def test_v5_tool_call_leak() -> None:
 
 def test_pipeline() -> None:
     print("[L3 管線:順序、例外、context]")
-    # 用必定失敗的臨時驗證器,不借用 V2(V2 要資料庫,沒開時會放行)
+    # 用必定失敗的臨時驗證器
     ov._VALIDATORS["_test_reject"] = ov._Entry(lambda _out: (False, "no"), None)
     try:
         v = check_output("請看 [這裡](https://evil.example/)")
@@ -278,9 +176,6 @@ def test_pipeline() -> None:
 
 
 if __name__ == "__main__":
-    test_v2_course_ids()
-    test_v2_letter_course_ids()
-    test_v2_ignores_isbn()
     test_v3_prompt_leak()
     test_v4_links()
     test_v4_parser_oracle()

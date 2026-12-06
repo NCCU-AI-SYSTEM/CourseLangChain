@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
@@ -141,3 +142,32 @@ def user_profile_tool(
 
 
 register_tool(user_profile_tool)
+
+
+# ---- P0-6 回覆核對的證據來源:已修與本學期已選的課(課名與 9 碼課號)----
+# 這些是使用者自己修過的課,不是本學期的推薦,所以只給課名與課號(rank 9),不給時間學分。
+_PROFILE_COURSE_LINES = ("- 已修過(勿重複推薦):", "- 本學期(")
+_PROFILE_ITEM = re.compile(r"^(?P<name>.+?)\((?P<code>[0-9A-Z]{9})\)$")
+_PROFILE_TAIL = re.compile(r"\s*…等 \d+ 門$")
+
+
+def _grounding_facts(text: str) -> list:
+    from harness.grounding import CourseFact
+
+    facts = []
+    for line in text.splitlines():
+        if not line.startswith(_PROFILE_COURSE_LINES) or ":" not in line:
+            continue
+        items = _PROFILE_TAIL.sub("", line.split(":", 1)[1])
+        for item in (x.strip() for x in items.split("、")):
+            if not item or item == "(無)":
+                continue
+            m = _PROFILE_ITEM.match(item)
+            facts.append(CourseFact(name=m["name"], course_id=m["code"], rank=9) if m
+                         else CourseFact(name=item, rank=9))
+    return facts
+
+
+from harness.grounding import register_evidence_extractor  # noqa: E402
+
+register_evidence_extractor(user_profile_tool.name, _grounding_facts)

@@ -286,3 +286,28 @@ def preference_order_tool(
 
 
 register_tool(preference_order_tool)
+
+
+# ---- P0-6 回覆核對的證據來源:只有課名 ----
+# 志願序表格是往年的課,時段、老師不能拿來核對本學期的回覆;只提供課名,
+# 讓模型把這裡的課名寫進表格時不會被當成捏造。同名而有屬性的證據仍然優先。
+def _grounding_facts(text: str) -> list:
+    from harness.grounding import CourseFact
+
+    facts, col = [], None
+    for line in text.splitlines():
+        s = line.strip()
+        if not (s.startswith("|") and s.endswith("|")):
+            col = None
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if "課名" in cells:
+            col = cells.index("課名")
+        elif col is not None and col < len(cells) and cells[col] and not set(cells[col]) <= set("-: "):
+            facts.append(CourseFact(name=cells[col], rank=9))
+    return facts
+
+
+from harness.grounding import register_evidence_extractor  # noqa: E402
+
+register_evidence_extractor(preference_order_tool.name, _grounding_facts)
