@@ -56,6 +56,10 @@ services:
       # GPU 版映像還沒做(見 docs/SETUP.md)。
       V4_DEVICE: ${V4_DEVICE:-auto}
       V4_RERANK: ${V4_RERANK:-auto}
+      # GPU 類錯誤改用 CPU 上的 v5(preload / lazy / off);同一層連續失敗幾次後冷卻幾秒(0 = 不冷卻)。
+      V4_CPU_FALLBACK: ${V4_CPU_FALLBACK:-preload}
+      V4_FALLBACK_AFTER: ${V4_FALLBACK_AFTER:-3}
+      V4_FALLBACK_COOLDOWN: ${V4_FALLBACK_COOLDOWN:-300}
       AGENT_TIMEOUT_SEC: ${AGENT_TIMEOUT_SEC:-600}
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-8}
       # 外部 MCP 工具(校內網站檢索)。容器裡的 localhost 是容器自己,所以吃 DOCKER_ 開頭那個;

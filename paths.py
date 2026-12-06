@@ -140,6 +140,18 @@ V4_PLANNER_TIMEOUT: float = _positive("V4_PLANNER_TIMEOUT", "20", float)
 V4_DEVICE = os.getenv("V4_DEVICE", "auto")
 V4_RERANK = os.getenv("V4_RERANK", "auto")
 
+# GPU 上的 v5 檢索出 GPU 類錯誤(CUDA OOM、CUDA error)時,改用 CPU 上的 v5(同一份成品、fp32、
+# 不重排)回答同一個請求(tools/retrieve.py)。CPU 也失敗就回通用錯誤訊息,細節只進 log。
+#   V4_CPU_FALLBACK  preload(預設):啟動時就載入 CPU 引擎;lazy:第一次 GPU 失敗才載入;off:不用 CPU 引擎。
+#                    主引擎本來就在 CPU 時沒有第二層。
+#   V4_FALLBACK_AFTER / V4_FALLBACK_COOLDOWN:同一層連續失敗幾次後冷卻幾秒(GPU 冷卻中改用 CPU,
+#                    CPU 冷卻中回通用錯誤);冷卻結束只放一個請求去試。COOLDOWN=0 關掉冷卻。
+V4_CPU_FALLBACK = os.getenv("V4_CPU_FALLBACK", "preload").strip().lower()
+if V4_CPU_FALLBACK not in ("preload", "lazy", "off"):
+    raise ValueError(f"V4_CPU_FALLBACK={V4_CPU_FALLBACK!r}: expected preload, lazy or off")
+V4_FALLBACK_AFTER: int = _positive("V4_FALLBACK_AFTER", "3", int)
+V4_FALLBACK_COOLDOWN: float = _positive("V4_FALLBACK_COOLDOWN", "300", float, allow_zero=True)
+
 # ── Retrieval tuning ─────────────────────────────────────────────────────────
 
 RRF_K = int(os.getenv("RRF_K", "60"))

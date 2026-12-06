@@ -138,5 +138,81 @@ def test_planner_warning_reports_the_whole_wait():
     assert secs >= 0.3, warned[0]
 
 
+def test_a_search_failure_carries_the_plan_and_the_original_error():
+    """The GPU work comes after the planner: a failure there hands its plan to the fallback."""
+    import course_search.engine as E
+
+    orig = E.plan_open
+    try:
+        eng = _engine_with_planner("")
+
+        def oom(*a, **k):
+            raise MemoryError("encoder")
+
+        eng.search_impl.search = oom
+        try:
+            eng.query("個經哪個老師好")
+        except E.SearchFailed as e:
+            assert e.plan.need == "個經哪個老師好" and isinstance(e.__cause__, MemoryError)
+            assert str(e) == "encoder" and e.planner_error == ""
+        else:
+            raise AssertionError("SearchFailed not raised")
+    finally:
+        E.plan_open = orig
+
+
+def test_plan_reads_the_sentence_without_searching():
+    import course_search.engine as E
+
+    orig = E.plan_open
+    try:
+        eng = _engine_with_planner("HTTP 500")
+        eng.search_impl.search = None                      # must not be touched
+        plan, error = eng.plan("統計學")
+    finally:
+        E.plan_open = orig
+    assert plan.need == "統計學" and error == "HTTP 500"
+
+
+
+def test_query_can_reuse_the_plan_of_an_earlier_attempt():
+    """The CPU engine answers after the GPU one failed past the planner: no second planner call."""
+    import course_search.engine as E
+    from course_search.planner import Plan
+
+    orig = E.plan_open
+    try:
+        eng = _engine_with_planner("")
+
+        def no_planner(*a, **k):
+            raise AssertionError("planner called again")
+
+        E.plan_open = no_planner
+        result = eng.query("個經哪個老師好", planned=(Plan(need="個體經濟學"), "HTTP 500"))
+    finally:
+        E.plan_open = orig
+    assert result.plan.need == "個體經濟學" and result.planner_error == "HTTP 500"
+
+
+def test_cpu_twin_shares_the_release_runs_on_cpu_and_does_not_rerank():
+    import numpy as np
+
+    import course_search.engine as E
+    from course_search.device import Runtime
+    from course_search.pipeline import V4Search
+
+    emb = np.zeros((0, 1024), dtype=np.float32)
+    bundle = SimpleNamespace(catalog=[], doc_texts={}, offerings=[], embeddings={"e5-large-instruct": emb},
+                             aliases={"個經": ("個體經濟學",)}, assess={}, aspects={}, units=None, meta={})
+    gpu = E.CourseSearch(bundle, V4Search([], "gpu-encoder", "gpu-reranker", doc_emb=emb),
+                         Runtime("cuda", "float16", True, "auto: CUDA"), "gemma4:e4b", hf_id=HF)
+    cpu = gpu.cpu_twin(encoder="cpu-encoder")
+    assert cpu.bundle is gpu.bundle and cpu.planner_model == gpu.planner_model and cpu.hf_id == HF
+    assert (cpu.runtime.device, cpu.runtime.dtype, cpu.runtime.rerank) == ("cpu", "float32", False)
+    s = cpu.search_impl
+    assert s.encoder == "cpu-encoder" and s.reranker is None and s.demb is emb and s.aliases == bundle.aliases
+    assert cpu._lock is not gpu._lock and gpu.search_impl.reranker == "gpu-reranker"
+
+
 if __name__ == "__main__":
     run(globals())

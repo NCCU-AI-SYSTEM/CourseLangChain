@@ -7,7 +7,8 @@ SEARCH_BACKEND picks the implementation (paths.py):
   - USE_SQLITE=true  (deprecated): data.db + faiss_index/, fused by EnsembleRetriever.
 - v4: course_search (scheduling_test v5.0 setting). retrieve_tool(query, top_k) takes the
   student's sentence; the planner and rules read its conditions, the student's identity comes
-  from session_profile.
+  from session_profile. A GPU failure (out of memory, CUDA error) is answered by the same search
+  on the CPU; when neither can answer the agent gets UNAVAILABLE. See _on_cpu and Cooldown.
 
 Same line format in every backend, so parse_formatted_docs and the frontend's courses event
 work unchanged. Data artifacts come from the course-data-prep repo.
@@ -19,6 +20,7 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 from warnings import deprecated
 
 from langchain_classic.retrievers.ensemble import EnsembleRetriever
@@ -528,12 +530,239 @@ def format_v4(result, engine, top_k: int) -> str:
     return "\n".join(head + lines) + _TIME_LEGEND
 
 
-def _v4_retrieve(query: str, top_k: int, session_id: str) -> str:
+def _v4_retrieve(query: str, top_k: int, session_id: str, engine=None, planned=None) -> str:
+    """One v5 search, formatted. engine: the main engine by default; planned: see CourseSearch.query."""
     from tools.session_profile import get_profile
 
-    engine = get_engine()
-    result = engine.query(query, top_k, get_profile(session_id) if session_id else None)
+    engine = engine if engine is not None else get_engine()
+    result = engine.query(query, top_k, get_profile(session_id) if session_id else None, planned=planned)
     return format_v4(result, engine, top_k)
+
+
+# ── v5-gpu -> v5-cpu fallback ───────────────────────────────────────────────────
+
+# What the agent gets when neither engine can answer. The details go to the log only.
+UNAVAILABLE = "ERROR: 課程檢索暫時無法使用，請稍後再試。"
+# Failures of the GPU itself; the same search on the CPU can answer around them. RAM, model
+# files and the database are shared by both engines, and a code bug would repeat, so the other
+# kinds are not retried on the CPU.
+GPU_KINDS = frozenset({"gpu_oom", "cuda"})
+# Narrow on purpose: only torch's allocator messages count, not RuntimeError in general.
+# CPU: c10's DefaultCPUAllocator ("not enough memory" / "can't allocate memory"). GPU: older torch
+# raises CUDA errors as RuntimeError("CUDA error: ..."); newer ones as torch.AcceleratorError.
+_CPU_ALLOC_MESSAGE = re.compile(r"DefaultCPUAllocator|can't allocate memory|not enough memory")
+_GPU_MESSAGE = re.compile(r"CUDA|cuDNN|CUBLAS|cuBLAS|NCCL|out of memory")
+
+
+def runtime_failure_kind(e: BaseException) -> str | None:
+    """The kind of runtime failure (gpu_oom, cuda, memory, database, os), or None for a code bug.
+
+    Runtime failures depend on the machine, not on the query or the code. Only GPU_KINDS move a
+    request to the CPU engine; the kind is also what the log and /api/health report. Pass the
+    original exception, not SearchFailed (see _unwrap).
+    """
+    from course_search.engine import ReleaseMismatch
+
+    if isinstance(e, ReleaseMismatch):
+        return None
+    names = {c.__name__ for c in type(e).__mro__}
+    if "OutOfMemoryError" in names:                  # torch.cuda.OutOfMemoryError
+        return "gpu_oom"
+    if isinstance(e, MemoryError) or (isinstance(e, RuntimeError) and _CPU_ALLOC_MESSAGE.search(str(e))):
+        return "memory"
+    if "AcceleratorError" in names or (isinstance(e, RuntimeError) and _GPU_MESSAGE.search(str(e))):
+        return "cuda"
+    import psycopg2
+
+    if isinstance(e, (psycopg2.OperationalError, psycopg2.InterfaceError)):
+        return "database"
+    if isinstance(e, OSError):                       # model files, Hugging Face hub, sockets, timeouts
+        return "os"
+    return None
+
+
+def _unwrap(e: BaseException):
+    """(original exception, (plan, planner_error) or None). CourseSearch.query raises a failure after
+    the planner as SearchFailed with the planner's reading attached and the original as __cause__."""
+    from course_search.engine import SearchFailed
+
+    if isinstance(e, SearchFailed) and e.__cause__ is not None:
+        return e.__cause__, (e.plan, e.planner_error)
+    return e, None
+
+
+def _iso(t: float | None) -> str | None:
+    from datetime import datetime
+
+    return None if t is None else datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+
+
+class Cooldown:
+    """After `after` runtime failures in a row, skip this engine for `seconds`; then let one
+    request try it (the others keep skipping it for one more period while it does).
+
+    _v4_cooldown guards the GPU engine (skipped: the CPU engine answers), _cpu_cooldown the CPU
+    engine (skipped: unavailable), so a GPU that keeps running out of memory, or a CPU engine that
+    cannot load, does not cost every request a failed attempt. seconds=0 turns this off. A success
+    resets the count. Logs the start (in the caller's warning), the end and the recovery (info);
+    skipped requests only at debug. clock drives the logic (monotonic); wall only stamps the times
+    status() reports.
+    """
+
+    def __init__(self, after: int, seconds: float, clock=time.monotonic, wall=time.time, name: str = "v5-gpu"):
+        self.after, self.seconds, self.clock, self.wall, self.name = after, seconds, clock, wall, name
+        self.failures, self.until, self.until_wall, self.skipped = 0, 0.0, None, 0
+        self.last_kind, self.last_failure_at = None, None
+        self._lock = threading.Lock()
+
+    def _tripped(self) -> bool:
+        return self.seconds > 0 and self.failures >= self.after
+
+    def acquire(self) -> bool:
+        """True: try this engine. False: cooling down, skip it."""
+        with self._lock:
+            if not self._tripped():
+                return True
+            now = self.clock()
+            if now < self.until:
+                self.skipped += 1
+                return False
+            # Cooldown over. This caller probes; pushing `until` on keeps the others off meanwhile,
+            # and if the probe ends without a verdict (a code bug), it is tried again one period later.
+            logger.info("%s cooldown over after skipping it for %d requests; trying it", self.name, self.skipped)
+            self.until, self.until_wall, self.skipped = now + self.seconds, self.wall() + self.seconds, 0
+            return True
+
+    def failed(self, kind: str) -> bool:
+        """Count a runtime failure; True when this one starts a cooldown."""
+        with self._lock:
+            self.failures += 1
+            self.last_kind, self.last_failure_at = kind, self.wall()
+            if not self._tripped():
+                return False
+            self.until, self.until_wall, self.skipped = self.clock() + self.seconds, self.wall() + self.seconds, 0
+            return True
+
+    def state(self) -> str:
+        """For the failure warning: failures=n/N, or that this failure started a cooldown."""
+        return (f"cooldown started for {self.seconds:g}s" if self._tripped()
+                else f"failures={self.failures}/{self.after}")
+
+    def succeeded(self) -> None:
+        with self._lock:
+            if self.failures:
+                logger.info("%s recovered after %d runtime failures", self.name, self.failures)
+            self.failures, self.until, self.until_wall, self.skipped = 0, 0.0, None, 0
+
+    def status(self) -> dict:
+        """For /api/health: no question text and no exception message, only the kind and times."""
+        with self._lock:
+            cooling = self._tripped() and self.clock() < self.until
+            return {"in_cooldown": cooling, "cooldown_until": _iso(self.until_wall) if cooling else None,
+                    "failures": self.failures, "fallback_after": self.after, "cooldown_seconds": self.seconds,
+                    "last_failure_kind": self.last_kind, "last_failure_at": _iso(self.last_failure_at)}
+
+
+def _new_cooldown(name: str) -> Cooldown:
+    from paths import V4_FALLBACK_AFTER, V4_FALLBACK_COOLDOWN
+
+    return Cooldown(V4_FALLBACK_AFTER, V4_FALLBACK_COOLDOWN, name=name)
+
+
+_v4_cooldown = _new_cooldown("v5-gpu")
+_cpu_cooldown = _new_cooldown("v5-cpu")
+_cpu_engine = None
+_cpu_engine_lock = threading.Lock()
+_served = {"v5-gpu": 0, "v5-cpu": 0, "unavailable": 0}
+_last_fallback_at: float | None = None
+
+
+def _cpu_mode() -> str:
+    from paths import V4_CPU_FALLBACK
+
+    return V4_CPU_FALLBACK
+
+
+def _path(engine) -> str:
+    return "v5-gpu" if engine.runtime.device == "cuda" else "v5-cpu"
+
+
+def _has_cpu_tier(engine) -> bool:
+    """A CPU engine behind the GPU one: only when the main engine is on the GPU and it is not off."""
+    return engine is not None and engine.runtime.device == "cuda" and _cpu_mode() != "off"
+
+
+def get_cpu_engine():
+    """The CPU twin of the main engine (same release, float32, no reranking), loaded once."""
+    global _cpu_engine
+    if _cpu_engine is None:
+        with _cpu_engine_lock:
+            if _cpu_engine is None:
+                t0 = time.monotonic()
+                _cpu_engine = get_engine().cpu_twin()
+                logger.info("v5-cpu engine loaded in %.1fs", time.monotonic() - t0)
+    return _cpu_engine
+
+
+def preload_fallback() -> None:
+    """V4_CPU_FALLBACK=preload: load the CPU engine at startup, after the main one. A failure is
+    logged and the engine is loaded on the first GPU failure instead; it never stops the app."""
+    try:
+        if _cpu_mode() == "preload" and _has_cpu_tier(get_engine()):
+            get_cpu_engine()
+    except Exception:  # noqa: BLE001 - the GPU engine still serves
+        logger.exception("v5-cpu engine preload failed; it will be loaded on the first GPU failure")
+
+
+def _answered(path: str, out: str) -> str:
+    global _last_fallback_at
+    _served[path] += 1
+    if path != "v5-gpu":
+        _last_fallback_at = time.time()
+    logger.debug("retrieve path=%s", path)
+    return out
+
+
+def fallback_status() -> dict:
+    """For /api/health. route: what the next request uses (v5-gpu, v5-cpu, unavailable)."""
+    engine = _engine
+    gpu, cpu = _v4_cooldown.status(), _cpu_cooldown.status()
+    if engine is None:
+        route = "unavailable"
+    elif not _has_cpu_tier(engine) or not gpu["in_cooldown"]:
+        route = _path(engine)
+    else:
+        route = "unavailable" if cpu["in_cooldown"] else "v5-cpu"
+    return {"route": route, "primary": _path(engine) if engine is not None else None,
+            "cpu_fallback": _cpu_mode(), "cpu_engine_loaded": _cpu_engine is not None,
+            "gpu": gpu, "cpu": cpu, "served": dict(_served), "last_fallback_at": _iso(_last_fallback_at)}
+
+
+def _log_failure(path: str, cause: BaseException, kind: str | None, then: str, state: str = "") -> None:
+    if kind is None:                                 # a code bug: the traceback, not a warning
+        logger.error("%s search failed (bug, %s); %s", path, type(cause).__name__, then, exc_info=cause)
+        return
+    hint = "; the CUDA context may stay broken until the app restarts" if kind == "cuda" else ""
+    logger.warning("%s search failed (%s, %s: %s); %s%s%s", path, kind, type(cause).__name__,
+                   str(cause)[:200], then, f"; {state}" if state else "", hint)
+
+
+def _on_cpu(query: str, top_k: int, session_id: str, planned=None) -> str:
+    """The CPU engine answers, or UNAVAILABLE."""
+    if not _cpu_cooldown.acquire():
+        logger.debug("v5-cpu cooling down too; unavailable")
+        return _answered("unavailable", UNAVAILABLE)
+    try:
+        out = _v4_retrieve(query, top_k, session_id, get_cpu_engine(), planned)
+    except Exception as e:
+        cause, _ = _unwrap(e)
+        kind = runtime_failure_kind(cause)
+        if kind is not None:
+            _cpu_cooldown.failed(kind)
+        _log_failure("v5-cpu", cause, kind, "unavailable", _cpu_cooldown.state() if kind else "")
+        return _answered("unavailable", UNAVAILABLE)
+    _cpu_cooldown.succeeded()
+    return _answered("v5-cpu", out)
 
 
 def _session_of(config: RunnableConfig | None) -> str:
@@ -557,11 +786,30 @@ def _retrieve_tool_v4(query: str, top_k: int = 10, config: RunnableConfig = None
     偏好依據(評鑑面向分數)。注意事項要一併告訴學生。
     要排課時,把這些 course_id 用逗號接起來傳給 schedule_tool。
     """
+    session_id = _session_of(config)
     try:
-        return _v4_retrieve(query, top_k, _session_of(config))
+        engine = get_engine()
+    except Exception as e:  # noqa: BLE001 - the main engine could not load; nothing can answer
+        _log_failure("v5", e, runtime_failure_kind(e), "unavailable")
+        return _answered("unavailable", UNAVAILABLE)
+    path, cpu_tier = _path(engine), _has_cpu_tier(engine)
+    if cpu_tier and not _v4_cooldown.acquire():
+        logger.debug("v5-gpu cooling down; v5-cpu")
+        return _on_cpu(query, top_k, session_id)
+    try:
+        out = _v4_retrieve(query, top_k, session_id, engine)
     except Exception as e:
-        logger.exception("v4 retrieve failed")
-        return f"ERROR: 檢索時發生錯誤:{e}"
+        cause, planned = _unwrap(e)
+        kind = runtime_failure_kind(cause)
+        if not (cpu_tier and kind in GPU_KINDS):
+            _log_failure(path, cause, kind, "unavailable")
+            return _answered("unavailable", UNAVAILABLE)
+        _v4_cooldown.failed(kind)
+        _log_failure(path, cause, kind, "answering with v5-cpu", _v4_cooldown.state())
+        return _on_cpu(query, top_k, session_id, planned)
+    if cpu_tier:
+        _v4_cooldown.succeeded()
+    return _answered(path, out)
 
 
 # ── Tool ──────────────────────────────────────────────────────────────────────

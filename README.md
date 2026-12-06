@@ -81,6 +81,19 @@ scheduling_test v5.0(`2dd2834`)的查詢端,資料是成品裡的 `v4` schema(Co
   否則 cpu(fp32、不重排);`V4_DEVICE` / `V4_RERANK` 可強制。選擇與原因寫進 log,也在
   `GET /api/health` 回傳。
 - 啟動時載入一次;成品的文件文字雜湊或向量模型跟這份程式對不上就拒絕啟動。
+- GPU 上的 v5 檢索出 GPU 類錯誤(CUDA out of memory、CUDA error)時,同一個請求改由 CPU 上的 v5 回答:
+  同一份成品、e5 用 fp32、不重排,沿用 GPU 那次已經跑完的規劃器結果。CPU 引擎共用 GPU 引擎載入的
+  成品資料,只多一份 CPU 上的 e5;`V4_CPU_FALLBACK=preload`(預設)啟動時就載入,`lazy` 第一次 GPU
+  失敗才載入,`off` 不用。主引擎本來就在 CPU 時沒有第二層。
+- CPU 也失敗,或錯誤不是 GPU 類(記憶體、模型檔、資料庫、程式錯誤,兩個引擎都一樣會遇到),Agent 收到
+  `ERROR: 課程檢索暫時無法使用，請稍後再試。`,不帶內部細節;錯誤種類、哪一層失敗只寫進 log。
+- 冷卻:同一層連續失敗 `V4_FALLBACK_AFTER` 次(預設 3,至少 1)後,`V4_FALLBACK_COOLDOWN` 秒內(預設
+  300,0 = 不冷卻)跳過那一層:GPU 冷卻中直接用 CPU,CPU 也在冷卻中就回上面的錯誤訊息。冷卻結束只讓
+  一個請求去試,其他請求照舊。log:每次失敗一行 warning(哪一層、種類、`failures=n/N` 或
+  `cooldown started`),冷卻結束與恢復各一行 info;冷卻中跳過的請求只記 debug。
+- `GET /api/health` 的 `fallback.route` 是下一個請求會走的路:`v5-gpu`、`v5-cpu`(GPU 冷卻中)或
+  `unavailable`;另有 `gpu`、`cpu` 兩層各自的冷卻狀態與最近一次失敗的種類和時間、各路徑服務過的請求數
+  (`served`)、CPU 引擎是否已載入。不含提問內容與例外訊息。
 - 回傳格式與舊路徑相同(`parse_formatted_docs` 與前端不用改)。第一行是規劃器的解讀,每門課下一行
   縮排的是註記(注意事項、符合與未符合的條件、偏好依據),解析時會略過。
 
