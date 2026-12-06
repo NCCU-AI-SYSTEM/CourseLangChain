@@ -5,13 +5,13 @@ test runs. The pure parts (labels, threshold choice, bootstrap) are tested in te
     # B1 (114-2 release, CONTRACT_PATH pointing at that release's contract.yaml): both paths at once,
     # the reranking engine (V4_DEVICE=cpu V4_RERANK=on, fp32) and its CPU twin (no reranking)
     python -m tests._eval_relevance run --plans plans.pkl --qids-from r_qrels.jsonl --prefix 1142 --out runs_1142.jsonl
-    # B2: hand the listed courses to scheduling_test's judge (same prompt, same cache key)
-    python -m tests._eval_relevance export --runs runs_1142.jsonl --out-dir <scheduling_test>/results/v4/e2e
+    # B2: list the unjudged (need, course) pairs; scheduling_test's src.eval.judge grades them
+    # (same prompt, same cache key), run from a scheduling_test checkout
     python -m tests._eval_relevance todo --runs runs_1142.jsonl --gold r_gold.jsonl --qrels r_qrels.jsonl \\
-        --cache judge_cache.db --max 300
+        --qrels-gold r_gold_1102.jsonl --cache judge_cache.db --max 300 --out todo.jsonl
     # thresholds and the report
     python -m tests._eval_relevance score --runs runs_1142.jsonl --gold r_gold.jsonl --qrels r_qrels.jsonl \\
-        --cache judge_cache.db --out thresholds.json
+        --qrels-gold r_gold_1102.jsonl --cache judge_cache.db --out thresholds.json
     # B3 (115-1 release): the failure questions, read against the thresholds
     python -m tests._eval_relevance run --plans plans.pkl --qids-from r_fail_1151.jsonl --prefix 1151 --out runs_1151.jsonl
     python -m tests._eval_relevance fail --runs runs_1151.jsonl --thresholds thresholds.json
@@ -88,23 +88,25 @@ def cmd_run(a) -> None:
             print(qid, flush=True)
 
 
-def cmd_export(a) -> None:
-    """run_e2e's run format, so its `judge` stage grades the courses nobody graded yet."""
-    out = Path(a.out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    for path in PATHS:
-        rows = [r for r in _jsonl(a.runs) if r["path"] == path]
-        with (out / f"p15_{path}.runs.jsonl").open("w", encoding="utf-8") as f:
-            for r in rows:
-                f.write(json.dumps({"qid": r["qid"], "ranked": [h["course_id"] for h in r["hits"]]}) + "\n")
-
-
 # ── labels ───────────────────────────────────────────────────────────────
 
 
-def load_labels(qrels: list[dict], gold: list[dict], cache_rows: list[tuple]) -> dict[tuple, int]:
-    """(qid, course_id) -> grade. qrels win; the cache is keyed by the gold need."""
-    need = {g["qid"]: (g.get("ref") or {}).get("need", "").strip() for g in gold}
+def _needs(gold: list[dict]) -> dict[str, str]:
+    return {g["qid"]: (g.get("ref") or {}).get("need", "").strip() for g in gold}
+
+
+def stale_questions(gold: list[dict], qrels_gold: list[dict]) -> set[str]:
+    """Questions whose gold need differs from the one the qrels were judged against."""
+    now, then = _needs(gold), _needs(qrels_gold)
+    return {q for q in now if q in then and now[q] != then[q]}
+
+
+def load_labels(qrels: list[dict], gold: list[dict], cache_rows: list[tuple],
+                qrels_gold: list[dict] | None = None) -> dict[tuple, int]:
+    """(qid, course_id) -> grade. qrels win, except for questions whose need changed since they were
+    made (qrels_gold: the gold file they were judged against); the cache is keyed by the gold need."""
+    need = _needs(gold)
+    stale = stale_questions(gold, qrels_gold) if qrels_gold is not None else set()
     by_need: dict[str, list[str]] = {}
     for qid, n in need.items():
         if n:
@@ -115,7 +117,8 @@ def load_labels(qrels: list[dict], gold: list[dict], cache_rows: list[tuple]) ->
             for qid in by_need.get(n, []):
                 out[(qid, cid)] = max(int(grade), 0)
     for q in qrels:
-        out[(q["qid"], q["course_id"])] = max(int(q["grade"]), 0)
+        if q["qid"] not in stale:
+            out[(q["qid"], q["course_id"])] = max(int(q["grade"]), 0)
     return out
 
 
@@ -128,7 +131,10 @@ def _cache_rows(path: str) -> list[tuple]:
 
 
 def _labels(a) -> dict[tuple, int]:
-    return load_labels(_jsonl(a.qrels), _jsonl(a.gold), _cache_rows(a.cache))
+    qrels_gold = _jsonl(a.qrels_gold) if a.qrels_gold else None
+    if qrels_gold is not None:
+        print("qrels not used (need changed):", sorted(stale_questions(_jsonl(a.gold), qrels_gold)))
+    return load_labels(_jsonl(a.qrels), _jsonl(a.gold), _cache_rows(a.cache), qrels_gold)
 
 
 def judged_questions(gold: list[dict]) -> set[str]:
@@ -141,11 +147,16 @@ def unjudged(runs: list[dict], labels: dict[tuple, int], qids: set[str]) -> list
 
 
 def cmd_todo(a) -> None:
-    todo = unjudged(_jsonl(a.runs), _labels(a), judged_questions(_jsonl(a.gold)))
+    gold = _jsonl(a.gold)
+    todo = unjudged(_jsonl(a.runs), _labels(a), judged_questions(gold))
     print(f"unjudged pairs: {len(todo)}")
     if len(todo) > a.max:
         print(f"more than {a.max}: stop and report")
         sys.exit(3)
+    need = _needs(gold)
+    with Path(a.out).open("w", encoding="utf-8") as f:
+        for qid, cid in todo:
+            f.write(json.dumps({"qid": qid, "need": need[qid], "course_id": cid}, ensure_ascii=False) + "\n")
 
 
 # ── samples and thresholds ───────────────────────────────────────────────
@@ -278,17 +289,16 @@ def main_() -> None:
     p.add_argument("--qids-from", required=True, help="a jsonl with a qid field: which plans to run")
     p.add_argument("--prefix", required=True, help="semester lock: 1142 or 1151")
     p.add_argument("--out", required=True)
-    p = sub.add_parser("export")
-    p.add_argument("--runs", required=True)
-    p.add_argument("--out-dir", required=True)
     for name in ("todo", "score"):
         p = sub.add_parser(name)
         p.add_argument("--runs", required=True)
         p.add_argument("--gold", required=True)
         p.add_argument("--qrels", required=True)
         p.add_argument("--cache", required=True)
+        p.add_argument("--qrels-gold", help="the gold file the qrels were judged against")
         if name == "todo":
             p.add_argument("--max", type=int, default=300)
+            p.add_argument("--out", required=True)
         else:
             p.add_argument("--target", type=float, default=0.9)
             p.add_argument("--min-flagged", type=int, default=5)
@@ -298,7 +308,7 @@ def main_() -> None:
     p.add_argument("--runs", required=True)
     p.add_argument("--thresholds", required=True)
     a = ap.parse_args()
-    {"run": cmd_run, "export": cmd_export, "todo": cmd_todo, "score": cmd_score, "fail": cmd_fail}[a.cmd](a)
+    {"run": cmd_run, "todo": cmd_todo, "score": cmd_score, "fail": cmd_fail}[a.cmd](a)
 
 
 if __name__ == "__main__":
