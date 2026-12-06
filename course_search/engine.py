@@ -20,15 +20,18 @@ import hashlib
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from course_search.device import Runtime, runtime as choose_runtime
 from course_search.encoder import Encoder, spec_for
 from course_search.identity import from_profile
-from course_search.pipeline import Config, Hit, V4Search
+from course_search import premise as premise_check
+from course_search.pipeline import Config, Hit, SearchDiag, V4Search
 from course_search.planner import Plan
 from course_search.planner_open import plan_open
+from course_search.premise import Premise
 from course_search.profile import from_session_profile
+from course_search.status import reason_codes
 from course_search.store import StructBundle, load_struct_pg
 
 logger = logging.getLogger(__name__)
@@ -58,6 +61,14 @@ def check_release(bundle: StructBundle, model_name: str, hf_id: str, texts: list
             "here is not the one the vectors were built for")
 
 
+def check_semester(bundle: StructBundle, semester: str | None) -> None:
+    """The release's semester (v4.meta) must be contract.yaml's: the premise check reads v4.course by
+    SQL and has no semester column to filter on (pY 2026/12/06). semester None: not checked."""
+    stored = bundle.meta.get("semester")
+    if semester and stored != semester:
+        raise ReleaseMismatch(f"v4 holds semester {stored!r}, contract.yaml says {semester!r}")
+
+
 class SearchFailed(RuntimeError):
     """The search after the planner failed. Carries the planner's reading (plan, planner_error) so
     the CPU engine can answer the same request without asking the planner again; the original
@@ -83,20 +94,27 @@ class Result:
     hits: list[Hit]
     notice: str          # e.g. 黃琴唐、徐漢陽 這學期沒開統計學 (named_teacher_missing)
     planner_error: str   # the planner reply failed; the search ran on the raw query and the rules
+    codes: list[str] = field(default_factory=list)     # course_search.status reason codes
+    premise: Premise | None = None                     # None when nothing was named
+    diag: SearchDiag | None = None                     # the relaxation ladder's counts
 
 
 class CourseSearch:
-    def __init__(self, bundle: StructBundle, search: V4Search, rt: Runtime, planner_model: str, hf_id: str = ""):
+    def __init__(self, bundle: StructBundle, search: V4Search, rt: Runtime, planner_model: str, hf_id: str = "",
+                 dsn: str | None = None, semester: str | None = None):
+        """dsn: the release database, for the premise check; None checks against the catalogue only.
+        semester: contract.yaml's (115-1); the premise SQL refuses a database holding another one."""
         self.bundle, self.search_impl, self.runtime, self.planner_model = bundle, search, rt, planner_model
-        self.hf_id = hf_id
+        self.hf_id, self.dsn, self.semester = hf_id, dsn, semester
         self.units = {c.course.unit for c in bundle.catalog if c.course.unit}
         self.pos = {c.course_id: i for i, c in enumerate(bundle.catalog)}
         self._lock = threading.Lock()   # V4Search keeps per-query state (timing, last_notice)
 
     @classmethod
     def load(cls, dsn: str, hf_id: str, planner_model: str, device: str = "auto", rerank: str = "auto",
-             encoder=None, reranker=None) -> "CourseSearch":
-        """encoder / reranker are for tests; normally they are built from the runtime choice."""
+             encoder=None, reranker=None, semester: str | None = None) -> "CourseSearch":
+        """encoder / reranker are for tests; normally they are built from the runtime choice.
+        semester: contract.yaml's; a release of another semester is refused."""
         rt = choose_runtime(device, rerank)
         logger.info("course_search runtime: %s", rt.reason)
         spec = spec_for(hf_id)
@@ -106,6 +124,7 @@ class CourseSearch:
             raise ReleaseMismatch(f"{len(missing)} courses have no v4.doc row, e.g. {missing[:3]}")
         texts = [bundle.doc_texts[c.course_id] for c in bundle.catalog]
         check_release(bundle, spec.name, hf_id, texts)
+        check_semester(bundle, semester)
         if encoder is None:
             encoder = Encoder(spec, rt.device, rt.dtype)
         if reranker is None and rt.rerank:
@@ -114,7 +133,7 @@ class CourseSearch:
             reranker = QwenReranker("0.6B", max_len=512, device=rt.device)
         logger.info("course_search loaded %d courses, semester %s", len(bundle.catalog),
                     bundle.meta.get("semester"))
-        return cls(bundle, _search(bundle, spec.name, encoder, reranker), rt, planner_model, hf_id)
+        return cls(bundle, _search(bundle, spec.name, encoder, reranker), rt, planner_model, hf_id, dsn, semester)
 
     def cpu_twin(self, encoder=None) -> "CourseSearch":
         """The same release searched on the CPU (float32, no reranking): the GPU engine's fallback.
@@ -125,7 +144,7 @@ class CourseSearch:
         if encoder is None:
             encoder = Encoder(spec, rt.device, rt.dtype)
         return CourseSearch(self.bundle, _search(self.bundle, spec.name, encoder, None), rt,
-                            self.planner_model, self.hf_id)
+                            self.planner_model, self.hf_id, self.dsn, self.semester)
 
     @property
     def aspects(self) -> dict[str, dict[str, float]]:
@@ -166,6 +185,20 @@ class CourseSearch:
             with self._lock:
                 hits = self.search_impl.search(plan, text, top_k, cfg, profile=sp, identity=identity)
                 notice = self.search_impl.last_notice
+                diag = self.search_impl.last_diag
+                named_course, forms, num = self.search_impl.named_target(plan)
         except Exception as e:
             raise SearchFailed(plan, planner_error) from e
-        return Result(plan, hits, notice, planner_error)
+        premise = self._premise(plan, named_course, forms, num)
+        codes = reason_codes(plan, len(hits), [d for d, _ in diag.steps], premise.codes() if premise else [],
+                             planner_error)
+        return Result(plan, hits, notice, planner_error, codes, premise, diag)
+
+    def _premise(self, plan: Plan, named_course, forms, num) -> Premise | None:
+        """The premise check; a bug in it is logged and the search answers without it."""
+        try:
+            return premise_check.check(named_course, plan.named_teacher, forms, num, self.dsn, self.bundle.catalog,
+                                       getattr(self, "semester", None))
+        except Exception:  # noqa: BLE001
+            logger.exception("premise check failed; answering without it")
+            return None

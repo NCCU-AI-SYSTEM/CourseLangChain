@@ -44,6 +44,22 @@ def _teacher_list(field: str | None) -> list[str]:
     return list(dict.fromkeys(t.strip() for t in re.split(r"[、,，/]", field or "") if t.strip()))
 
 
+# 蔡明峰老師, 王教授: the planner keeps the title. Longest first so 助理教授 is not left as 助理.
+_TITLE = re.compile(r"(?:副教授|助理教授|教授|老師|老师|助教|講師|博士|先生|小姐|女士)+$")
+
+
+def clean_teacher(name: str) -> str:
+    """Drop a trailing title; '' when only a surname is left (蔡老師), which names nobody for sure.
+    Used by the search's teacher filter and by the premise check (pY 2026/12/06, r2 2026/12/07)."""
+    s = _TITLE.sub("", (name or "").strip())
+    return s if len(s) >= 2 else ""
+
+
+def clean_teachers(named: str | None) -> str:
+    """黃琴唐、王小明老師 -> 黃琴唐、王小明; names left empty by clean_teacher are dropped."""
+    return "、".join(dict.fromkeys(t for t in (clean_teacher(x) for x in _teacher_list(named)) if t))
+
+
 def teacher_names(field: str | None) -> set[str]:
     """李嘉綺、林昱錡 -> {李嘉綺, 林昱錡}: co-taught courses list every teacher in one field."""
     return set(_teacher_list(field))
