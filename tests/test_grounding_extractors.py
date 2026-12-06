@@ -99,6 +99,17 @@ def test_course_info_multi() -> None:
         ("1151ZU1850001", "陳老師", "一34", "3", 1)}
 
 
+def test_course_info_teacher_matches_retrieve() -> None:
+    # 回覆用一般寫法寫老師,不能因為 v4 的 JSON 陣列被「更正」(證據只有 course_info,沒有 retrieve 可對)
+    from tools.course_info_tool import course_info_tool
+
+    det = _info({"course_id": "1151703001001", "name": "會計學", "teachers": '["林基煌", "屠美亞"]', "time_raw": "三234"})
+    outs = [(course_info_tool.name, det)]
+    r = ground_answer("| 課程名稱 | 上課時間 | 授課老師 |\n|---|---|---|\n| 會計學 | 三234 | 林基煌、屠美亞 |",
+                      build_evidence(outs, outs))
+    assert r.status == "ok", r.issues
+
+
 def test_course_info_not_found_has_no_facts() -> None:
     from tools.course_info_core import format_info
     from tools.course_info_tool import course_info_tool

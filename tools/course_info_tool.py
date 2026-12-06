@@ -75,8 +75,9 @@ _NAME_HINT = ("ERROR: course_info_tool 只收 13 碼課號,收到「{got}」。"
 
 
 def _table_exists(cur, name: str) -> bool:
-    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (name,))
-    return bool(cur.fetchone()[0])
+    # cur 是 RealDictCursor:一列是 dict,要用欄名取值(用位置取會 KeyError: 0)
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL AS found", (name,))
+    return bool(cur.fetchone()["found"])
 
 
 def _attach(data: dict[str, dict], key: str, rows: list[dict]) -> None:
