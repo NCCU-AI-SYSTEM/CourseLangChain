@@ -248,6 +248,129 @@ def test_tool_reports_ignored_fields():
     assert "password" in out
 
 
+# ── fetch_info 用假連線(不需要資料庫) ─────────────────────────────────────
+
+class _FakeCursor:
+    """依 SQL 開頭回假資料;記下每一句 SQL 與參數。"""
+
+    def __init__(self, db: dict) -> None:
+        self.db, self.sql, self._rows = db, [], []
+
+    def execute(self, sql: str, params=None) -> None:
+        self.sql.append((sql, params))
+        if "to_regclass" in sql:
+            self._rows = [(params[0] in self.db["tables"],)]
+        elif "FROM v4.course" in sql:
+            self._rows = [r for r in self.db["course"] if r["course_id"] in params[0]]
+        elif "FROM public.course" in sql:
+            self._rows = [r for r in self.db["syllabus"] if r["id"] in params[0]]
+        else:
+            table = sql.split("FROM ")[1].split()[0]
+            self._rows = [r for r in self.db.get(table, []) if r["course_id"] in params[0]]
+
+    def fetchone(self):
+        return self._rows[0]
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class _FakeConn:
+    def __init__(self, cur: _FakeCursor) -> None:
+        self.cur = cur
+
+    def set_session(self, **kw) -> None:
+        pass
+
+    def cursor(self, cursor_factory=None):
+        return self.cur
+
+    def close(self) -> None:
+        pass
+
+
+def _with_fake_db(db: dict, fn):
+    import psycopg2
+
+    cur, calls = _FakeCursor(db), []
+    orig = psycopg2.connect
+
+    def connect(*a, **kw):
+        calls.append(kw)
+        return _FakeConn(cur)
+
+    psycopg2.connect = connect
+    try:
+        return fn(), cur, calls
+    finally:
+        psycopg2.connect = orig
+
+
+def _db(n: int = 4, tables=("v4.course", "v4.eval_item", "v4.aspect", "v4.restriction", "v4.weekly", "v4.prereq")):
+    ids = [f"115100000000{i}" for i in range(n)]
+    return ids, {
+        "tables": set(tables),
+        "course": [_course(course_id=c, name=f"課{i}") for i, c in enumerate(ids)],
+        "syllabus": [{"id": c, "objective": f"目標{i}", "textbook": f"書{i}"} for i, c in enumerate(ids)],
+        "v4.aspect": [{"course_id": c, "aspect": "workload", "value": 3.0} for c in ids],
+        "v4.restriction": [{"course_id": ids[0], "type": "prerequisite", "value": "微積分", "polarity": "info",
+                            "hard": 0}],
+    }
+
+
+def test_fetch_connects_with_timeouts_and_read_only():
+    # p16 MEDIUM-1:statement_timeout 要連上才生效,連線本身也要有上限
+    from tools.course_info_tool import fetch_info
+
+    ids, db = _db(1)
+    _, _, calls = _with_fake_db(db, lambda: fetch_info(ids, ("basic",)))
+    kw = calls[0]
+    assert kw.get("connect_timeout") == 3
+    assert "statement_timeout=3000" in kw.get("options", "")
+    assert "default_transaction_read_only=on" in kw.get("options", "")
+
+
+def test_fetch_syllabus_only_first_three_and_asked_columns():
+    from tools.course_info_tool import fetch_info
+
+    ids, db = _db(4)
+    order = [ids[3], ids[1], ids[0], ids[2]]
+    data, cur, _ = _with_fake_db(db, lambda: fetch_info(order, ("basic", "objective", "textbook")))
+    syl = [(sql, params) for sql, params in cur.sql if "public.course" in sql]
+    assert len(syl) == 1
+    sql, params = syl[0]
+    assert params == (order[:3],)                                   # 依傳入順序的前 3 門
+    assert "objective" in sql and "textbook" in sql and "syllabus," not in sql and "evaluation" not in sql
+    assert "syllabus" not in data[order[3]] and data[order[0]]["syllabus"]["objective"] == "目標3"
+
+
+def test_fetch_skips_missing_tables_and_splits_prereqs():
+    from tools.course_info_tool import fetch_info
+
+    ids, db = _db(2, tables=("v4.course", "v4.restriction"))
+    data, cur, _ = _with_fake_db(db, lambda: fetch_info(ids, ("basic", "aspects", "restrictions")))
+    assert not any("FROM v4.aspect" in sql for sql, _ in cur.sql)    # 舊資料包沒有 aspect 表:略過不報錯
+    assert data[ids[0]]["prereqs"] == [{"mention": "微積分"}] and data[ids[0]]["restrictions"] == []
+
+
+def test_tool_reports_missing_v4():
+    from tools.course_info_tool import course_info_tool
+
+    ids, db = _db(1, tables=())
+    out, _, _ = _with_fake_db(db, lambda: course_info_tool.invoke({"course_ids": ids[0]}))
+    assert out.startswith("ERROR") and "v4" in out and "ops.deploy" in out
+
+
+def test_tool_does_not_leak_key_errors():
+    # p16 MEDIUM-2:資料列缺欄位是程式錯誤,回一般的錯誤訊息(並記 log),不能把 'aspect' 這種字串交給模型
+    from tools.course_info_tool import course_info_tool
+
+    ids, db = _db(1)
+    db["v4.aspect"] = [{"course_id": ids[0], "value": 3.0}]          # 少了 aspect 欄
+    out, _, _ = _with_fake_db(db, lambda: course_info_tool.invoke({"course_ids": ids[0], "fields": "aspects"}))
+    assert out == "ERROR: 課程資料庫無法查詢(KeyError)。"
+
+
 def test_fetch_against_db():
     """有 v4 資料的資料庫才跑:確認固定 SQL 的表名、欄位名與真實 schema 對得上。"""
     try:
