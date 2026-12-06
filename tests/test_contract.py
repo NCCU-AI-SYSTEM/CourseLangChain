@@ -117,7 +117,32 @@ def test_deprecation_is_signalled() -> None:
         check(bool(dep), "走 SQLite 路徑會發 DeprecationWarning(PEP 702)")
 
 
+def test_contract_path_from_env() -> None:
+    """CONTRACT_PATH only moves the file: paths reads every value from that one file."""
+    import subprocess
+    import sys
+
+    print("[CONTRACT_PATH]")
+    probe = "import paths; print(paths.CONTRACT_PATH); print(paths.SCHEMA_VERSION)"
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "contract.yaml"), encoding="utf-8") as f:
+        text = f.read()
+    with tempfile.TemporaryDirectory() as d:
+        live = os.path.join(d, "contract.yaml")
+        with open(live, "w", encoding="utf-8") as f:   # a recognisable schema_version
+            f.write(text.replace(f"schema_version: {paths.SCHEMA_VERSION}", "schema_version: 9999", 1))
+        env = {**os.environ, "CONTRACT_PATH": live}
+        out = subprocess.run([sys.executable, "-c", probe], cwd=root, env=env,
+                             capture_output=True, text=True, check=True).stdout.split()
+        check(out == [live, "9999"], "CONTRACT_PATH 指向的檔案取代 repo 內的那份")
+    env = {k: v for k, v in os.environ.items() if k != "CONTRACT_PATH"}
+    out = subprocess.run([sys.executable, "-c", probe], cwd=root, env=env,
+                         capture_output=True, text=True, check=True).stdout.split()
+    check(out[0] == os.path.join(root, "contract.yaml"), "沒設 CONTRACT_PATH 時讀 repo 內的 contract.yaml")
+
+
 if __name__ == "__main__":
+    test_contract_path_from_env()
     test_contract_loaded()
     test_matching_meta_passes()
     test_each_mismatch_is_caught()

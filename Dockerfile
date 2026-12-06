@@ -57,6 +57,9 @@ FROM base AS prod-prepare
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG NONROOT_USERNAME
+# uid/gid of the user that owns the files in the image. A deployment can pick a uid that has
+# no account on the host, so image layers are not charged to a real user's disk quota.
+ARG APP_UID=1000
 
     # Copy from the cache instead of linking since it's a mounted volume
 ENV UV_LINK_MODE=copy \
@@ -69,7 +72,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     && apt install -y --no-install-recommends \
         build-essential
 
-RUN useradd -ms /bin/bash ${NONROOT_USERNAME} --user-group || true
+RUN groupadd -g ${APP_UID} ${NONROOT_USERNAME} \
+    && useradd -ms /bin/bash -u ${APP_UID} -g ${APP_UID} ${NONROOT_USERNAME}
 USER ${NONROOT_USERNAME}
 WORKDIR ${PROJECT_PATH}
 
@@ -104,7 +108,7 @@ RUN --mount=from=ghcr.io/astral-sh/uv:latest,source=/uv,target=/bin/uv \
     --mount=type=bind,source=pyproject.toml,target=${PROJECT_PATH}/pyproject.toml \
     --mount=type=bind,source=uv.lock,target=${PROJECT_PATH}/uv.lock \
     # uv download cache (keeps wheels across rebuilds when the lock changes)
-    --mount=type=cache,target=${UV_CACHE_DIR},uid=1000,gid=1000 \
+    --mount=type=cache,target=${UV_CACHE_DIR},uid=${APP_UID},gid=${APP_UID} \
     # If there are projects need ssh access
     # --mount=type=ssh \
     uv sync --frozen --no-install-project --no-install-workspace --no-dev
@@ -118,8 +122,24 @@ RUN --mount=from=ghcr.io/astral-sh/uv:latest,source=/uv,target=/bin/uv \
     --mount=type=bind,source=pyproject.toml,target=${PROJECT_PATH}/pyproject.toml \
     --mount=type=bind,source=uv.lock,target=${PROJECT_PATH}/uv.lock \
     # uv download cache (shared with the step above)
-    --mount=type=cache,target=${UV_CACHE_DIR},uid=1000,gid=1000 \
+    --mount=type=cache,target=${UV_CACHE_DIR},uid=${APP_UID},gid=${APP_UID} \
     uv sync --locked --no-dev
+
+# Optional CUDA build of torch. Empty TORCH_CUDA keeps the torch that uv.lock resolves.
+# TORCH_CUDA=cu130 reinstalls the same torch/torchvision version from PyTorch's cu130 index
+# (RTX 50 series is sm_120 and needs CUDA 12.8 or newer). Versions come from what uv just
+# installed, so they follow uv.lock.
+ARG TORCH_CUDA=""
+RUN --mount=from=ghcr.io/astral-sh/uv:latest,source=/uv,target=/bin/uv \
+    --mount=type=cache,target=${UV_CACHE_DIR},uid=${APP_UID},gid=${APP_UID} \
+    if [ -n "$TORCH_CUDA" ]; then \
+      TV=$(${VENV_PATH}/bin/python -c "import torch; print(torch.__version__.split('+')[0])") && \
+      VV=$(${VENV_PATH}/bin/python -c "import torchvision; print(torchvision.__version__.split('+')[0])") && \
+      uv pip install --python ${VENV_PATH}/bin/python \
+        --reinstall-package torch --reinstall-package torchvision \
+        --index "https://download.pytorch.org/whl/${TORCH_CUDA}" --default-index https://pypi.org/simple \
+        "torch==${TV}+${TORCH_CUDA}" "torchvision==${VV}+${TORCH_CUDA}"; \
+    fi
 
 # for compatibility with prod stage COPY when uv is using python from /usr/bin
 RUN mkdir -p /home/${NONROOT_USERNAME}/.local/share/uv/python
@@ -129,8 +149,16 @@ RUN mkdir -p /home/${NONROOT_USERNAME}/.local/share/uv/python
 FROM base AS prod
 ARG DEBIAN_FRONTEND=noninteractive
 ARG NONROOT_USERNAME
+ARG APP_UID=1000
 
-RUN useradd -ms /bin/bash ${NONROOT_USERNAME} --user-group || true
+# psql: ops.deploy imports a data release by streaming it through psql. The release is
+# dumped by pg_dump 18 and starts with \restrict, which needs psql 17.6 or newer.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -g ${APP_UID} ${NONROOT_USERNAME} \
+    && useradd -ms /bin/bash -u ${APP_UID} -g ${APP_UID} ${NONROOT_USERNAME}
 USER ${NONROOT_USERNAME}
 
 
