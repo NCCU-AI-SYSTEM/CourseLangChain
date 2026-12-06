@@ -94,6 +94,17 @@ def test_v4_prompt_maps_every_reason_code_to_an_action():
     assert "直接回覆「抱歉,沒有找到符合條件的課程」" in a["legacy"]
 
 
+def test_v4_prompt_says_low_relevance_first_after_the_premise():
+    """PR-B (lead p8, 2026/12/07): a course card whose 命中依據 starts with 低相關 is said before the
+    list. A reason code, not a per-course note, opens the reply: premise and condition lines first."""
+    from course_search.relevance import LOW_WORD
+
+    rules = (p := _agent("v4")["v4"])[p.index("# 通用規則"):]
+    assert LOW_WORD in rules and "命中依據" in rules
+    assert rules.index("relaxed:") < rules.index(LOW_WORD) < rules.index("ERROR: 課程檢索暫時無法使用")
+    assert LOW_WORD not in _agent("v4")["legacy"]
+
+
 def test_v4_prompt_does_not_repeat_the_retrieve_tool_schema():
     """The retrieve_tool docstring reaches the model as the tool schema; the v4 prompt only points at it."""
     p = _agent("v4")["v4"]
