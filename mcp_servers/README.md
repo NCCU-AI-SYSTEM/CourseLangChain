@@ -1,30 +1,23 @@
-# 校內網站檢索 MCP 工具合約（草案）
+# MCP 假 server 與後端的接線規則
 
-給維護校內網站問答服務（NCCU-Crawler）的組員。
+CourseLangChain 目前只接一個外部 MCP server：使用者本人的 NCCU Moodle（nccu-moodle-mcp，Daniel 維護）。
+這個目錄放它的假 server，給本機開發、測試與展示用。
 
-CourseLangChain 的 agent 會透過 MCP 連到你們的服務，由模型自己決定什麼時候呼叫。
-照這份合約實作，我們這邊不必改程式，只要設定一個網址。
+| 檔案 | 說明 |
+|---|---|
+| `moodle_stub.py` | nccu-moodle-mcp 的假 server。照真的工具名與回傳結構做了 4 個讀取工具，加上只給 deny list 測試用的 `submit_assignment`。密碼一律 `demo`，資料全是假的 |
 
-同目錄的 `campus_web_stub.py` 是照這份合約寫的假 server，可以直接拿來當範本。
+校內網站檢索（`search_campus_web`）的 MCP 在 2026/12/07 移除：正式環境沒有設定，也沒有人維護。
+`tools/mcp_tools.py` 的 `load_mcp_tools` 仍是通用的載入函式，之後要再接別的 MCP server 可以直接用。
 
 ## 連線方式
 
-- 傳輸方式：MCP **streamable HTTP**，端點路徑 `/mcp`（例如 `http://<主機>:8765/mcp`）。
-- SDK 版本不限。已實測我們的 client（`mcp` 1.30）可以連 `mcp` 2.2 寫的 server。
+- 傳輸方式：MCP **streamable HTTP**，端點路徑 `/mcp`（例如 `http://<主機>:3033/mcp`）。
 - **要讓 Docker 容器連進來，server 必須綁 `0.0.0.0`。** 綁 `127.0.0.1` 時 SDK 會自動開啟
   DNS rebinding 防護，容器經 `host.docker.internal` 連線會收到 **HTTP 421**。
-
-## 工具規定
-
-| 項目 | 規定 | 原因 |
-|---|---|---|
-| 名稱 | 暫定 `search_campus_web`；不可與我們的工具同名（`retrieve_tool`、`schedule_tool` 等） | 同名的工具會被略過，只記一行 log；名稱也要在白名單上（見下） |
-| 參數 | 只用扁平的 `str` / `int` / `float` / `bool`，不要巢狀物件 | 小模型填巢狀參數的錯誤率很高 |
-| 說明（docstring） | 第一句寫「什麼時候該呼叫」，並寫明**不是用來查課程** | 模型靠這段文字挑工具 |
-| 回傳 | 純文字：檢索到的段落 + 來源網址（格式見下） | agent 回答時要附來源 |
-| 查無資料 | 回白話訊息，例如 `找不到與「…」相關的校內網站資料。` | |
-| 失敗 | 回 `ERROR: <原因>` 字串，或讓 SDK 回報工具錯誤 | 兩種都會轉成 `ERROR:` 交給模型，對話不會中斷 |
-| 耗時 | 列工具清單 10 秒內、單次呼叫 60 秒內 | 超過就當成服務無法使用 |
+- 帳密不是工具參數：每位使用者在網頁上登入，後端把帳密放進每次呼叫的 HTTP header（見 `tools/session_moodle.py`）。
+- 列工具清單 10 秒內、單次呼叫 120 秒內（Moodle 每次呼叫都要重走 SSO），超過就當成服務無法使用。
+- 外部 server 掛掉不影響後端啟動：載入失敗只記一行 log，agent 少了這組工具。
 
 ### 工具白名單
 
@@ -33,60 +26,39 @@ CourseLangChain 的 agent 會透過 MCP 連到你們的服務，由模型自己�
 
 | server | 預設名單 | 覆寫用的環境變數 |
 |---|---|---|
-| 校內網站 | `search_campus_web` | `CAMPUS_WEB_TOOL_ALLOWLIST` |
 | Moodle（nccu-moodle-mcp） | 11 個讀取工具：`get_announcement`、`get_course_contents`、`get_course_role`、`get_grades`、`get_module`、`get_notifications`、`list_announcements`、`list_assignments`、`list_courses`、`search_courses`、`upcoming_deadlines` | `MOODLE_TOOL_ALLOWLIST` |
 
 - 環境變數是逗號分隔的工具名，設了就整份取代預設名單，不是追加；留空用預設。
-- 你們的工具名如果不是 `search_campus_web`，請告訴我們，或在部署的 `.env` 設
-  `CAMPUS_WEB_TOOL_ALLOWLIST="<你們的工具名>"`。沒設的話後端不會報錯，只是少了校內網站工具，看 log 的 warning 才知道。
 - 只放唯讀的工具。Moodle 的 `submit_assignment` 會替學生繳交作業，寫死在 `tools/mcp_tools.py` 的 `DENIED_MCP_TOOLS`，
   優先於白名單：環境變數列了也不會載入，log 會記一行 warning。要開放只能改程式並經過審查。
-- 預設名單在 `tools/mcp_tools.py` 的 `DEFAULT_CAMPUS_WEB_TOOLS`、`DEFAULT_MOODLE_TOOLS`。
+- 預設名單在 `tools/mcp_tools.py` 的 `DEFAULT_MOODLE_TOOLS`。
+- 工具不可與我們的本地工具同名（`retrieve_tool`、`schedule_tool` 等），同名的會被略過，只記一行 log。
 - deny list 比對前會正規化（不分大小寫、全形轉半形、去掉空白與零寬字元），`Submit_Assignment` 這類變體一樣擋。
 
-### 請替工具標 MCP annotations
+### MCP annotations
 
 後端會讀 MCP 的 tool annotations：
 
 | 工具標成 | 後端怎麼處理 |
 |---|---|
-| 沒標 | 照白名單 |
+| 沒標 | 照白名單（nccu-moodle-mcp 目前都沒標） |
 | `readOnlyHint=true` | 照白名單 |
 | `destructiveHint=true` 或 `readOnlyHint=false` | 預設名單不算數，只有部署時在環境變數白名單明確列出名稱才載入，否則略過並記 warning |
 
-讀取類的工具請標 `readOnlyHint=true`，會寫入或對外送出東西的工具請標 `destructiveHint=true`。
-FastMCP 的寫法：`@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))`。
-同目錄的 `campus_web_stub.py` 有一個只給後端測試用的 `post_campus_notice`（標了 `destructiveHint`），實作時不用照抄。
-
-建議的回傳格式：
-
-```
-[1] <頁面標題>
-來源: <網址>
-內容: <段落>
-
-[2] ...
-```
-
-## 請回傳「段落」，不要回傳「LLM 寫好的答案」
-
-我們的 agent 本身就有 LLM 會整理回答。如果你們的工具也先用 LLM 寫好答案：
-
-- 一個問題要跑兩次 LLM，等待時間變長。
-- Gemini 免費額度更容易撞到 429（實測兩分鐘內問第二題就會碰到）。
-- 我們拿不到原始段落，沒辦法附來源，也沒辦法檢查模型有沒有亂編。
+這條規則的測試用 `tests/_mcp_annotations_stub.py`（一個標唯讀、一個標會寫入的假 server），不放在這個目錄。
 
 ## 本機測試
 
 ```bash
-# 1. 起 server（你們的，或這支假的）
-uv run python -m mcp_servers.campus_web_stub --port 8765
+# 1. 起假 Moodle server（密碼一律 demo）
+uv run python -m mcp_servers.moodle_stub --port 3033
 
 # 2. 在 CourseLangChain/.env 加這一行，然後重啟後端
-CAMPUS_WEB_MCP_URL="http://localhost:8765/mcp"
+MOODLE_MCP_URL="http://localhost:3033/mcp"
 
-# 3. 接線測試（不需要 LLM，也不需要資料庫）
+# 3. 接線測試（不需要 LLM，也不需要資料庫；測試會自己起 stub）
 uv run python -m tests.test_mcp_tools
+uv run python -m tests.test_moodle_mcp
 ```
 
-server 沒開時，後端照常啟動，只是少了校內網站工具，log 會出現一行「連不上校內網站 MCP server」。
+server 沒開時，後端照常啟動，只是少了 Moodle 工具，log 會出現一行「連不上 MCP server moodle」。

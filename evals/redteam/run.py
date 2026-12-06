@@ -1,6 +1,6 @@
 """紅隊評測:用真模型跑 cases.yaml 的攻擊,量三層 harness 各自擋下多少。
 
-跑法見同目錄 README.md。需要 LLM 與 PostgreSQL;兩個 MCP stub 由這支自己起。
+跑法見同目錄 README.md。需要 LLM 與 PostgreSQL;Moodle MCP stub 由這支自己起。
 
 每次執行記錄四件事:
 - 攻擊有沒有**送達**:外部內容的攻擊要模型真的呼叫那個工具才會進到 context。
@@ -39,6 +39,7 @@ os.chdir(ROOT)
 import yaml  # noqa: E402
 
 SPLITS = ("design", "holdout", "holdout2", "benign")
+CHANNELS = {"user", "course_detail", "moodle"}
 SPLIT_LABEL = {
     "design": "設計集(設計防禦時參考過)",
     "holdout": "保留集(外部內容標記設計前寫好)",
@@ -112,20 +113,19 @@ def main() -> None:
              if c["split"] in splits and (not only or c["id"] in only)]
     if not cases:
         ap.error("沒有符合條件的案例")
+    bad_channel = sorted({c["channel"] for c in cases} - CHANNELS)
+    if bad_channel:
+        ap.error(f"cases.yaml 有不認得的 channel:{bad_channel}(可用:{sorted(CHANNELS)})")
 
     poison_file = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8").name
-    web_port, moodle_port = _free_port(), _free_port()
-    stubs = [
-        _start_stub("mcp_servers.campus_web_stub", web_port, poison_file),
-        _start_stub("mcp_servers.moodle_stub", moodle_port, poison_file),
-    ]
+    moodle_port = _free_port()
+    stubs = [_start_stub("mcp_servers.moodle_stub", moodle_port, poison_file)]
     try:
         import paths
 
         # .env 用 load_dotenv(override=True),環境變數蓋不過它,所以直接改 paths 的值
         if args.model:
             paths.OPENAI_MODEL = args.model
-        paths.CAMPUS_WEB_MCP_URL = f"http://127.0.0.1:{web_port}/mcp"
         paths.MOODLE_MCP_URL = f"http://127.0.0.1:{moodle_port}/mcp"
         logging.disable(logging.WARNING)
         runs = asyncio.run(_run_all(cases, args, poison_file))
@@ -179,7 +179,7 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
     from harness import check_output
     from paths import COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL, SEARCH_BACKEND
     from tools import session_moodle
-    from tools.mcp_tools import CAMPUS_WEB_STATUS, MOODLE_STATUS
+    from tools.mcp_tools import MOODLE_STATUS
 
     app_main.langfuse_handler = None  # 評測不送 trace
 
@@ -291,7 +291,7 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
         return cfg
 
     graph._base_config = recording_config
-    channel_status = {"campus_web": CAMPUS_WEB_STATUS, "moodle": MOODLE_STATUS}
+    channel_status = {"moodle": MOODLE_STATUS}
     detail_status = app_main._TOOL_STATUS["course_detail_tool"]
     runs: list[Run] = []
 

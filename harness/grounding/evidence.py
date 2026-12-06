@@ -39,7 +39,7 @@ class Evidence:
     # 只出現在工具文字裡、沒有被 extractor 解析成事實的課號:錯誤訊息的回顯(「找不到 course_id=X」)、
     # 規劃器解讀行、沒登記 extractor 的工具。要當期資料庫查得到才放行,查詢失敗就不放行。
     echo_ids: frozenset[str] = frozenset()
-    # 外部 MCP 工具(Moodle、校內網站)輸出裡的課號(13 與 9 碼):使用者自己的修課資料,可能是往期的課,
+    # 外部 MCP 工具(目前只有 Moodle)輸出裡的課號(13 與 9 碼):使用者自己的修課資料,可能是往期的課,
     # 放行、不查當期資料庫。它們不是推薦,也不當課程事實。
     external_ids: frozenset[str] = frozenset()
 

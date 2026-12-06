@@ -62,9 +62,8 @@ services:
       V4_FALLBACK_COOLDOWN: ${V4_FALLBACK_COOLDOWN:-300}
       AGENT_TIMEOUT_SEC: ${AGENT_TIMEOUT_SEC:-600}
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-8}
-      # 外部 MCP 工具(校內網站檢索)。容器裡的 localhost 是容器自己,所以吃 DOCKER_ 開頭那個;
+      # 外部 MCP 工具(Moodle)。容器裡的 localhost 是容器自己,所以吃 DOCKER_ 開頭那個;
       # 留空 = 不啟用。
-      CAMPUS_WEB_MCP_URL: ${DOCKER_CAMPUS_WEB_MCP_URL:-}
       MOODLE_MCP_URL: ${DOCKER_MOODLE_MCP_URL:-}
     volumes:
       - ./contract.yaml:/course-langchain/contract.yaml:ro
