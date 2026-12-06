@@ -18,13 +18,30 @@ CourseLangChain 的 agent 會透過 MCP 連到你們的服務，由模型自己�
 
 | 項目 | 規定 | 原因 |
 |---|---|---|
-| 名稱 | 暫定 `search_campus_web`；不可與我們的工具同名（`retrieve_tool`、`schedule_tool` 等） | 同名的工具會被略過，只記一行 log |
+| 名稱 | 暫定 `search_campus_web`；不可與我們的工具同名（`retrieve_tool`、`schedule_tool` 等） | 同名的工具會被略過，只記一行 log；名稱也要在白名單上（見下） |
 | 參數 | 只用扁平的 `str` / `int` / `float` / `bool`，不要巢狀物件 | 小模型填巢狀參數的錯誤率很高 |
 | 說明（docstring） | 第一句寫「什麼時候該呼叫」，並寫明**不是用來查課程** | 模型靠這段文字挑工具 |
 | 回傳 | 純文字：檢索到的段落 + 來源網址（格式見下） | agent 回答時要附來源 |
 | 查無資料 | 回白話訊息，例如 `找不到與「…」相關的校內網站資料。` | |
 | 失敗 | 回 `ERROR: <原因>` 字串，或讓 SDK 回報工具錯誤 | 兩種都會轉成 `ERROR:` 交給模型，對話不會中斷 |
 | 耗時 | 列工具清單 10 秒內、單次呼叫 60 秒內 | 超過就當成服務無法使用 |
+
+### 工具白名單
+
+後端只載入白名單上的工具，server 提供的其他工具都會略過，開機 log 會有一行 warning 列出被略過的名稱與目前的白名單。
+對方新增一個會寫入的工具時，agent 不會自動拿到那個權限。
+
+| server | 預設名單 | 覆寫用的環境變數 |
+|---|---|---|
+| 校內網站 | `search_campus_web` | `CAMPUS_WEB_TOOL_ALLOWLIST` |
+| Moodle（nccu-moodle-mcp） | 11 個讀取工具：`get_announcement`、`get_course_contents`、`get_course_role`、`get_grades`、`get_module`、`get_notifications`、`list_announcements`、`list_assignments`、`list_courses`、`search_courses`、`upcoming_deadlines` | `MOODLE_TOOL_ALLOWLIST` |
+
+- 環境變數是逗號分隔的工具名，設了就整份取代預設名單，不是追加；留空用預設。
+- 你們的工具名如果不是 `search_campus_web`，請告訴我們，或在部署的 `.env` 設
+  `CAMPUS_WEB_TOOL_ALLOWLIST="<你們的工具名>"`。沒設的話後端不會報錯，只是少了校內網站工具，看 log 的 warning 才知道。
+- 只放唯讀的工具。Moodle 的 `submit_assignment` 會替學生繳交作業，寫死在 `tools/mcp_tools.py` 的 `DENIED_MCP_TOOLS`，
+  優先於白名單：環境變數列了也不會載入，log 會記一行 warning。要開放只能改程式並經過審查。
+- 預設名單在 `tools/mcp_tools.py` 的 `DEFAULT_CAMPUS_WEB_TOOLS`、`DEFAULT_MOODLE_TOOLS`。
 
 建議的回傳格式：
 

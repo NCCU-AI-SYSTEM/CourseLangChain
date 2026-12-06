@@ -142,13 +142,26 @@ for t in tests/test_cs_*.py; do uv run python -m tests.$(basename $t .py); done 
 
 ### 已知問題
 
-- Moodle MCP 的寫入工具。`nccu-moodle-mcp` 有 `submit_assignment`（替學生送出作業），後端載入 MCP 工具時沒有白名單
-  （`tools/mcp_tools.py`），agent 會拿到這個工具。建議只放行唯讀工具。
+- 校內網站 MCP 的工具名還沒跟 NCCU-Crawler 確認。白名單預設 `search_campus_web`，對不上時用
+  `CAMPUS_WEB_TOOL_ALLOWLIST` 覆寫（見下方外部 MCP 工具白名單）。
 - 排課方案的上課日以 Unicode 排序，會顯示成一三二四（`tools/scheduler.py` 的 `format_schedules_markdown` 與
   `plans_to_dicts`，兩處要一起改）。
 - 前端呼叫的 `/api/preference/*` 在 `main` 沒有路由，見上方 API 一節。
 - legacy 檢索的已知問題（`sql_filter` 字串插入 SQL、沒有相關度門檻等）見
   [RETRIEVAL.md 的 legacy 已知問題](RETRIEVAL.md#已知問題)。
+
+### 外部 MCP 工具白名單
+
+後端只載入白名單上的 MCP 工具（`tools/mcp_tools.py`），其餘略過，開機時記一行 warning 列出被略過的工具名。
+名稱對不上（例如校內網站實際的工具名不是預設那個）時，看這行 log 就知道。
+
+| 環境變數 | 預設 | 說明 |
+|---|---|---|
+| `CAMPUS_WEB_TOOL_ALLOWLIST` | `search_campus_web` | 校內網站 MCP 允許的工具，逗號分隔 |
+| `MOODLE_TOOL_ALLOWLIST` | nccu-moodle-mcp 的 11 個讀取工具（清單見 [mcp_servers/README.md](../mcp_servers/README.md#工具白名單)） | Moodle MCP 允許的工具，逗號分隔 |
+
+設了就整份取代預設，留空用預設。`submit_assignment`（替學生繳交作業）在程式寫死的 deny list（`DENIED_MCP_TOOLS`），
+優先於白名單，環境變數列了也不會載入。Brain Agent 面對所有學生，不能由 LLM 代替學生繳交作業；要開放只能改程式並經過審查。
 
 ## 文件索引
 

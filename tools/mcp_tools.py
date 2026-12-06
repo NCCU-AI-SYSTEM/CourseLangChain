@@ -23,7 +23,9 @@
    (NCCU 連續失敗 5 次會鎖帳號 15 分鐘)。
 5. **工具白名單。** 只收 `*_ALLOWED_TOOLS` 明確列出的工具,其餘一律略過並在 log 列出。
    對方 server 不是我們維護的,哪天多了一個會寫入的工具,不能讓 agent 自動拿到那個權限
-   (OWASP LLM06 Excessive Agency)。
+   (OWASP LLM06 Excessive Agency)。預設名單寫在這裡,部署時可用環境變數
+   `CAMPUS_WEB_TOOL_ALLOWLIST`、`MOODLE_TOOL_ALLOWLIST` 整份覆寫(對方工具名與預設對不上時用)。
+   `DENIED_MCP_TOOLS`(例如 Moodle 的 submit_assignment)寫死在程式裡,優先於白名單,設定改不動。
 """
 from __future__ import annotations
 
@@ -40,7 +42,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 
 from harness import wrap_untrusted
-from paths import CAMPUS_WEB_MCP_URL, MOODLE_MCP_URL
+from paths import CAMPUS_WEB_MCP_URL, CAMPUS_WEB_TOOL_ALLOWLIST, MOODLE_MCP_URL, MOODLE_TOOL_ALLOWLIST
 from tools import session_moodle
 
 logger = logging.getLogger(__name__)
@@ -56,11 +58,34 @@ _SOURCE_LABEL = {
 
 # 允許 agent 使用的外部工具。**只放確認過是唯讀的工具。**
 # 預設拒絕:對方新增的工具不會自動生效,開機 log 會列出被略過的名字。要開放某個工具,
-# 先確認它不會寫入或對外發送任何東西,再加進這裡 —— 這是一次需要 code review 的權限變更,
-# 所以刻意不做成環境變數。
-CAMPUS_WEB_ALLOWED_TOOLS = frozenset({"search_campus_web"})
-# nccu-moodle-mcp 的工具不只這四個,但其他的還沒確認是否唯讀,先不開放
-MOODLE_ALLOWED_TOOLS = frozenset({"list_courses", "upcoming_deadlines", "list_assignments", "get_grades"})
+# 先確認它不會寫入或對外發送任何東西,再加進這裡。
+#
+# 校內網站:mcp_servers/README.md 的合約暫定 search_campus_web,NCCU-Crawler 實際的名稱還沒確認。
+DEFAULT_CAMPUS_WEB_TOOLS = frozenset({"search_campus_web"})
+# nccu-moodle-mcp 的 12 個工具裡,讀取類的 11 個。submit_assignment 會替使用者繳交作業,不收。
+DEFAULT_MOODLE_TOOLS = frozenset({
+    "get_announcement", "get_course_contents", "get_course_role", "get_grades", "get_module",
+    "get_notifications", "list_announcements", "list_assignments", "list_courses",
+    "search_courses", "upcoming_deadlines",
+})
+
+
+# 一律不載入的工具,優先於 allowlist:環境變數把它們列進白名單也不會放行。
+# Brain Agent 面對所有學生,不能由 LLM 代替學生做這些事。要開放必須改這裡的程式碼並經過審查,
+# 不能只靠設定。
+DENIED_MCP_TOOLS = frozenset({
+    "submit_assignment",  # nccu-moodle-mcp:替學生繳交作業
+})
+
+
+def parse_tool_allowlist(raw: str | None, default: frozenset[str]) -> frozenset[str]:
+    """環境變數的白名單(逗號分隔)。沒設或空白就用 `default`;設了就整份取代,不是追加。"""
+    names = frozenset(n.strip() for n in (raw or "").split(",") if n.strip())
+    return names or default
+
+
+CAMPUS_WEB_ALLOWED_TOOLS = parse_tool_allowlist(CAMPUS_WEB_TOOL_ALLOWLIST, DEFAULT_CAMPUS_WEB_TOOLS)
+MOODLE_ALLOWED_TOOLS = parse_tool_allowlist(MOODLE_TOOL_ALLOWLIST, DEFAULT_MOODLE_TOOLS)
 
 # 前端進度提示。外部工具的名字由對方決定、隨時可能改,所以不放進 main.py 的
 # `_TOOL_STATUS`(那張表開機時會斷言每個 key 都是已註冊的本地工具),改依來源給一句通用的。
@@ -217,6 +242,7 @@ def load_mcp_tools(
     timeout: float = _CALL_TIMEOUT_SEC,
     auth: SessionAuth | None = None,
     allowed: frozenset[str] = CAMPUS_WEB_ALLOWED_TOOLS,
+    allowlist_env: str = "CAMPUS_WEB_TOOL_ALLOWLIST",
 ) -> list[BaseTool]:
     """連到 `url` 的 MCP server(streamable HTTP)取回工具並包好。**任何失敗都回空清單,不 raise。**
 
@@ -228,6 +254,7 @@ def load_mcp_tools(
             連不上時回給模型的訊息、單次呼叫逾時。
         auth: 要依使用者帶帳密時提供(見 SessionAuth)。
         allowed: 允許載入的工具名。不在裡面的一律略過(見 `CAMPUS_WEB_ALLOWED_TOOLS`)。
+        allowlist_env: 覆寫這份白名單的環境變數名,只用在 log 訊息裡。
     """
     if not url:
         return []
@@ -261,7 +288,11 @@ def load_mcp_tools(
     reserved = set(reserved_names)
     tools: list[BaseTool] = []
     not_allowed: list[str] = []
+    denied: list[str] = []
     for remote in remote_tools:
+        if remote.name in DENIED_MCP_TOOLS:  # 先於 allowlist
+            denied.append(remote.name)
+            continue
         if remote.name not in allowed:
             not_allowed.append(remote.name)
             continue
@@ -272,11 +303,17 @@ def load_mcp_tools(
             logger.error("MCP 工具 %r 不是預期的 StructuredTool,已略過。", remote.name)
             continue
         tools.append(_wrap(remote, server=server, unavailable=unavailable, auth=auth))
+    if denied:
+        logger.warning(
+            "MCP server %s 的工具 %s 在 deny list(tools/mcp_tools.py 的 DENIED_MCP_TOOLS),一律不載入;"
+            "%s 列了也一樣。",
+            server, sorted(denied), allowlist_env,
+        )
     if not_allowed:
         logger.warning(
-            "MCP server %s 提供了不在白名單的工具 %s,已略過。確認是唯讀之後,"
-            "再加進 tools/mcp_tools.py 的白名單。",
-            server, sorted(not_allowed),
+            "MCP server %s 提供了不在白名單的工具 %s,已略過(白名單:%s)。名稱對不上就用 %s 覆寫;"
+            "要新開放工具,先確認它是唯讀的。",
+            server, sorted(not_allowed), sorted(allowed), allowlist_env,
         )
     _status_by_name.update({t.name: status for t in tools})
     logger.info("已載入 MCP server %s 的工具:%s", server, [t.name for t in tools])
@@ -334,6 +371,7 @@ def moodle_tools(reserved_names: Iterable[str] = (), url: str | None = None) -> 
         timeout=_MOODLE_CALL_TIMEOUT_SEC,
         auth=MOODLE_AUTH,
         allowed=MOODLE_ALLOWED_TOOLS,
+        allowlist_env="MOODLE_TOOL_ALLOWLIST",
     )
 
 
