@@ -81,5 +81,22 @@ def test_preference_subject_code_keeps_letters():
     assert _subject_code("1151044M01001") != _subject_code("1151044001001")
 
 
+def test_find_course_ids_in_text():
+    from tools.course_code import find_course_ids
+
+    text = "可以選 1151044M01001、1151303001001,或暑修 1143ZU1850001。"
+    assert find_course_ids(text) == ["1151044M01001", "1151303001001", "1143ZU1850001"]
+    assert find_course_ids("重複 1151303001001 和 1151303001001") == ["1151303001001"]
+
+
+def test_find_course_ids_skips_other_13_digit_numbers():
+    from tools.course_code import find_course_ids
+
+    # 課綱的教科書欄常帶 ISBN(審查 hv2-review-p0);日期流水號、學期碼不合理的也不算
+    for text in ("ISBN 9789571234567", "ISBN 978-957-123-456-7", "單號 2026120700001",
+                 "1154303001001 不是合理的學期", "0991303001001", "X1151044M01001", "1151044M010019"):
+        assert find_course_ids(text) == [], text
+
+
 if __name__ == "__main__":
     run(globals())

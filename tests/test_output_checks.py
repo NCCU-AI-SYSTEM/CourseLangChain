@@ -121,6 +121,48 @@ def test_v2_course_ids() -> None:
         ss.existing_course_ids = original
 
 
+def test_v2_letter_course_ids() -> None:
+    """Course ids whose subject code has letters (main 0498d05) must be checked too."""
+    print("[V2 課號落地:科目代號含字母]")
+    import tools.session_schedule as ss
+
+    asked: list[list[str]] = []
+
+    def nothing_exists(ids):
+        asked.append(list(ids))
+        return set()
+
+    original = ss.existing_course_ids
+    ss.existing_course_ids = nothing_exists
+    try:
+        ok, msg = oc.check_course_ids("可以選 1151044M01001 這門。")
+        check(not ok and "1151044M01001" in msg, "含字母的課號查不到時被擋下")
+
+        asked.clear()
+        oc.check_course_ids("代碼 X1151044M01001 和 1151044M010019 都不是課號。")
+        check(not asked, "前後接著英數字的字串不當成課號")
+
+        v = check_output("1151044M01001 本學期查無此課。", context={"user_input": "1151044M01001 是什麼課"})
+        check(v.ok, "使用者自己輸入的含字母課號,覆述不算編造")
+    finally:
+        ss.existing_course_ids = original
+
+
+def test_v2_ignores_isbn() -> None:
+    """課綱的教科書欄常帶 ISBN,意圖 C 會照貼;V2 不能把它當成課號去查(審查 hv2-review-p0)。"""
+    print("[V2 課號落地:ISBN 不是課號]")
+    import tools.session_schedule as ss
+
+    asked: list[list[str]] = []
+    original = ss.existing_course_ids
+    ss.existing_course_ids = lambda ids: asked.append(list(ids)) or set()
+    try:
+        ok, _ = oc.check_course_ids("- 教科書:統計學(ISBN 9789571234567)")
+        check(ok and not asked, "ISBN 不當成課號,不查資料庫")
+    finally:
+        ss.existing_course_ids = original
+
+
 def test_v3_prompt_leak() -> None:
     print("[V3 系統提示洩漏]")
     leak_check = oc.make_prompt_leak_check(SYSTEM_PROMPT)
@@ -237,6 +279,8 @@ def test_pipeline() -> None:
 
 if __name__ == "__main__":
     test_v2_course_ids()
+    test_v2_letter_course_ids()
+    test_v2_ignores_isbn()
     test_v3_prompt_leak()
     test_v4_links()
     test_v4_parser_oracle()

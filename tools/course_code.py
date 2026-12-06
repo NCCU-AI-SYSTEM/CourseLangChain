@@ -16,6 +16,11 @@ import re
 SUBJECT_CODE = re.compile(r"^[0-9A-Z]{9}$")
 COURSE_ID = re.compile(r"^\d{4}[0-9A-Z]{9}$")
 
+# 在一段文字裡找課號(L3 的 V2、紅隊評測用)。比 COURSE_ID 嚴:前 3 碼是民國學年 100 到 199,
+# 第 4 碼是學期(1 上、2 下、3 暑),前後不接英數字。課綱教科書欄的 ISBN(978、979 開頭)、
+# 日期流水號(2026…)不會被當成課號。
+COURSE_ID_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])1\d{2}[123][0-9A-Z]{9}(?![0-9A-Za-z])")
+
 
 def clean(raw: str | None) -> str:
     """去掉所有空白並轉大寫。使用者貼上的課號常夾空白,資料庫裡一律是大寫。"""
@@ -30,6 +35,11 @@ def is_course_id(value: str | None) -> bool:
 def is_subject_code(value: str | None) -> bool:
     """9 碼科目代號。不做清理,同上。"""
     return bool(value) and bool(SUBJECT_CODE.match(value))
+
+
+def find_course_ids(text: str | None) -> list[str]:
+    """文字裡出現的課號,依出現順序、去重。只看形狀,不查資料庫。"""
+    return list(dict.fromkeys(COURSE_ID_IN_TEXT.findall(text or "")))
 
 
 def subject_code(course_id: str | None) -> str:
