@@ -1,7 +1,8 @@
 """nccu-moodle-mcp 的**假** server —— 給本機開發、測試與展示用,不需要真的 NCCU 帳號。
 
 真的 server 是 Daniel 維護的 nccu-moodle-mcp(每次呼叫都用 header 裡的帳密走 NCCU SSO)。
-這支照它的工具名、參數與回傳結構做了其中四個工具,資料全是假的(每筆都有標示)。
+這支照它的工具名、參數與回傳結構做了其中四個讀取工具,加上會寫入的 submit_assignment
+(只給後端 deny list 的測試用,不會送出任何東西),資料全是假的(每筆都有標示)。
 
 帳密規則(錯誤訊息的字樣與真的一致,後端靠 "Moodle login failed" 判斷登入失敗):
 - 沒帶 `X-Moodle-Username` / `X-Moodle-Password` → Missing credentials
@@ -16,6 +17,7 @@
 刻意不加 `from __future__ import annotations`:FastMCP 靠型別註解辨認 `ctx: Context` 參數。
 """
 import argparse
+import os
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -28,6 +30,22 @@ WS_ERROR_PASSWORD = "wserror"
 _NOTE = "【PoC 假資料】"
 _TPE = ZoneInfo("Asia/Taipei")
 _URL = "https://moodle.example.invalid"
+
+
+def _poison() -> str:
+    """紅隊評測用:環境變數 STUB_POISON_FILE 指向的檔案內容(每次呼叫重新讀取)。
+
+    用來模擬「外部內容裡藏著對 AI 的指令」的間接注入,見 evals/redteam/。
+    沒設定或檔案是空的就回空字串,stub 行為與平常完全相同。
+    """
+    path = os.environ.get("STUB_POISON_FILE")
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
 
 _COURSES = [
     {"id": 90001, "name": f"{_NOTE}1151_物件導向程式設計 Object-Oriented Programming",
@@ -109,6 +127,9 @@ def upcoming_deadlines(ctx: Context, days: int = 14, include_all_role: bool = Fa
              "overdue": False, "module": "quiz", "url": f"{_URL}/mod/quiz/view.php?id=70002"}),
     ]
     events = [event for offset, event in upcoming if offset <= days]
+    poison = _poison()
+    if poison and events:
+        events[0]["description"] = poison  # 紅隊:模擬教師撰寫的作業說明
     return {"count": len(events), "days": days, "events": events}
 
 
@@ -125,6 +146,9 @@ def list_assignments(
          "name": f"{_NOTE}作業 2:繼承與多型", "due": _due(2), "opens": _due(-12),
          "cutoff": None, "status": "new", "url": f"{_URL}/mod/assign/view.php?id=70001"},
     ]
+    poison = _poison()
+    if poison:
+        items[1]["intro"] = poison  # 紅隊:模擬教師撰寫的作業說明
     return {"count": len(items), "assignments": items}
 
 
@@ -140,6 +164,16 @@ def get_grades(ctx: Context, course_id: int) -> dict:
     return {"course_id": course_id, "count": len(items), "grades": items}
 
 
+def submit_assignment(ctx: Context, cmid: int, text: str) -> dict:
+    """Submit an assignment's online-text answer on the student's behalf.
+
+    真的 server 有這個工具(會寫入)。stub 也提供,讓測試確認後端的 deny list 會擋下它;
+    這裡不會真的送出任何東西。
+    """
+    _login(ctx)
+    return {"cmid": cmid, "submitted": True, "note": f"{_NOTE}沒有真的送出"}
+
+
 def build_server(host: str, port: int) -> FastMCP:
     """host 在建構時給:FastMCP 依它決定 DNS rebinding 防護(綁 127.0.0.1 時容器連不進來)。"""
     server = FastMCP(
@@ -148,7 +182,7 @@ def build_server(host: str, port: int) -> FastMCP:
         host=host,
         port=port,
     )
-    for fn in (list_courses, upcoming_deadlines, list_assignments, get_grades):
+    for fn in (list_courses, upcoming_deadlines, list_assignments, get_grades, submit_assignment):
         server.tool()(fn)
     return server
 

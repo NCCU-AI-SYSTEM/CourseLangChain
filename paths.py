@@ -77,6 +77,12 @@ CAMPUS_WEB_MCP_URL = os.getenv("CAMPUS_WEB_MCP_URL", "").strip()
 # 留空 = 不啟用。
 MOODLE_MCP_URL = os.getenv("MOODLE_MCP_URL", "").strip()
 
+# 外部 MCP 工具的白名單覆寫,逗號分隔的工具名。留空 = 用 tools/mcp_tools.py 的預設名單;
+# 設了就整份取代預設。只放確認過是唯讀的工具;tools/mcp_tools.py 的 DENIED_MCP_TOOLS(例如 Moodle 的
+# submit_assignment)優先於這裡,列進來也不會載入。
+CAMPUS_WEB_TOOL_ALLOWLIST = os.getenv("CAMPUS_WEB_TOOL_ALLOWLIST", "")
+MOODLE_TOOL_ALLOWLIST = os.getenv("MOODLE_TOOL_ALLOWLIST", "")
+
 # ── Data files ───────────────────────────────────────────────────────────────
 
 DATA_DB = os.path.join(PROJECT_ROOT, "data.db")

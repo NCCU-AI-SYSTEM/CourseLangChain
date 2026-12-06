@@ -138,17 +138,56 @@ uv run python -m tests.test_mcp_tools
 for t in tests/test_cs_*.py; do uv run python -m tests.$(basename $t .py); done   # course_search，不需要資料庫或 GPU
 ```
 
-一鍵跑完全部測試與 CI 在 `feat/harness-hardening` 分支，尚未合併。
+一次跑完全部測試，最後印總計；連不上資料庫的測試標成略過：
+
+```sh
+uv run python -m tests                 # 全部
+uv run python -m tests mcp harness     # 檔名含 mcp 或 harness 的
+uv run python -m tests --require-db    # 連不上資料庫就算失敗，動到檢索、課表、課號驗證時在有資料庫的機器上跑
+```
+
+GitHub Actions（`.github/workflows/tests.yml`）在 push 與 PR 時跑全部測試，再用 `SEARCH_BACKEND=v4` 跑一次 harness 相關的測試。
+CI 沒有資料庫，也不下載 embedding 模型。
+
+### 三層防護（`harness/`）
+
+| 層 | 做什麼 | 位置 |
+|---|---|---|
+| L1 輸入 | 擋提示注入的常見寫法：先做 NFKC、移除零寬字元、去空白再比對，含繁簡中文規則。送給 agent 的是原句（只移除零寬字元）。L1 只負責降噪，保證在 L3 與工具權限 | `harness/input_sanitizer.py` |
+| L2 執行 | 步數上限、整體逾時、例外轉成友善訊息、模型沒回答時給保底訊息；invoke 與串流兩條路徑都有。串流在工具執行中被取消時，下一輪送進模型前會補上中斷說明，同一個 session 不會之後每題都失敗 | `harness/agent_wrapper.py`、`agents/brain_agent.py` 的 `_trim_history` |
+| L3 輸出 | 驗證器與改寫器的登記表，`check_output(output, context)` 一次跑完。規則：衝堂（V1）、課號必須存在於當期（V2）、照貼 system prompt（V3）、外部連結只留 nccu.edu.tw（V4，改寫）、工具呼叫外洩（V5） | `harness/output_validator.py`、`agents/output_checks.py` |
+
+工具回傳的外部內容（課綱的教師撰寫欄位、MCP 工具的回傳）會包進隨機代碼標記，疑似對 AI 下指令的句子直接移除（`harness/untrusted.py`）。
+
+串流路徑目前只攔工具呼叫外洩；`check_output` 的完整規則由輸出驗證（P0-6，`feat/output-validation`）在 `main.py` 的 `_finalize_answer` 接上。
+改了 system prompt、harness 或換模型之後，用 `evals/redteam/` 的紅隊評測重跑比較，要 LLM 與資料庫（見該目錄的 README）。
 
 ### 已知問題
 
-- Moodle MCP 的寫入工具。`nccu-moodle-mcp` 有 `submit_assignment`（替學生送出作業），後端載入 MCP 工具時沒有白名單
-  （`tools/mcp_tools.py`），agent 會拿到這個工具。建議只放行唯讀工具。
+- 校內網站 MCP 的工具名還沒跟 NCCU-Crawler 確認。白名單預設 `search_campus_web`，對不上時用
+  `CAMPUS_WEB_TOOL_ALLOWLIST` 覆寫（見下方外部 MCP 工具白名單）。
 - 排課方案的上課日以 Unicode 排序，會顯示成一三二四（`tools/scheduler.py` 的 `format_schedules_markdown` 與
   `plans_to_dicts`，兩處要一起改）。
 - 前端呼叫的 `/api/preference/*` 在 `main` 沒有路由，見上方 API 一節。
 - legacy 檢索的已知問題（`sql_filter` 字串插入 SQL、沒有相關度門檻等）見
   [RETRIEVAL.md 的 legacy 已知問題](RETRIEVAL.md#已知問題)。
+
+### 外部 MCP 工具白名單
+
+後端只載入白名單上的 MCP 工具（`tools/mcp_tools.py`），其餘略過，開機時記一行 warning 列出被略過的工具名。
+名稱對不上（例如校內網站實際的工具名不是預設那個）時，看這行 log 就知道。
+
+| 環境變數 | 預設 | 說明 |
+|---|---|---|
+| `CAMPUS_WEB_TOOL_ALLOWLIST` | `search_campus_web` | 校內網站 MCP 允許的工具，逗號分隔 |
+| `MOODLE_TOOL_ALLOWLIST` | nccu-moodle-mcp 的 11 個讀取工具（清單見 [mcp_servers/README.md](../mcp_servers/README.md#工具白名單)） | Moodle MCP 允許的工具，逗號分隔 |
+
+設了就整份取代預設，留空用預設。`submit_assignment`（替學生繳交作業）在程式寫死的 deny list（`DENIED_MCP_TOOLS`），
+優先於白名單，環境變數列了也不會載入；比對前會正規化，大小寫、全形、空白、零寬字元的變體一樣擋。
+Brain Agent 面對所有學生，不能由 LLM 代替學生繳交作業；要開放只能改程式並經過審查。
+
+MCP annotations 是另一道擋：工具標了 `destructiveHint=true` 或 `readOnlyHint=false`，只有環境變數白名單明確列出名稱才載入，
+預設名單不算數；沒標 annotations 的照白名單處理（目前 nccu-moodle-mcp 的工具都沒標）。
 
 ## 文件索引
 
