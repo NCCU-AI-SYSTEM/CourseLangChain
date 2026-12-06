@@ -169,6 +169,16 @@ def test_restrictions():
     assert "大綱未列" in _one(("basic", "restrictions"), restrictions=[], prereqs=[])
 
 
+def test_dept_only_says_add_permit():
+    # p16 MEDIUM-3、使用者決策:限本系只給警告(加簽可解),說法與 retrieve_tool 相同;限學院照舊是硬性
+    out = _one(("basic", "restrictions"), prereqs=[], restrictions=[
+        {"type": "dept_only", "value": "經濟學系", "polarity": "only", "hard": 1},
+        {"type": "college_only", "value": "商學院", "polarity": "only", "hard": 1}])
+    assert "限經濟學系（加簽可解）" in out
+    assert "限商學院（硬性）" in out
+    assert out.count("硬性") == 1
+
+
 def test_weekly_truncated():
     out = _one(("basic", "weekly"), weekly=[{"topic": "x" * 500}] * 30)
     assert len(out) < 3000
