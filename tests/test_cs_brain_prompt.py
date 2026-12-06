@@ -94,15 +94,19 @@ def test_v4_prompt_maps_every_reason_code_to_an_action():
     assert "直接回覆「抱歉,沒有找到符合條件的課程」" in a["legacy"]
 
 
-def test_v4_prompt_says_low_relevance_first_after_the_premise():
-    """PR-B (lead p8, 2026/12/07): a course card whose 命中依據 starts with 低相關 is said before the
-    list. A reason code, not a per-course note, opens the reply: premise and condition lines first."""
-    from course_search.relevance import LOW_WORD
+def test_v4_prompt_reads_the_evidence_line_but_has_no_low_relevance_rule():
+    """PR-B (lead p8, 2026/12/07): 命中依據 may be quoted as a reason. The low-relevance thresholds are not
+    set (docs/RELEVANCE_THRESHOLDS.md), so no rule about 低相關: it would never fire, cost tokens and
+    invite the model to call courses low on its own. Add it back with the thresholds."""
+    from course_search.relevance import LOW_WORD, THRESHOLDS
 
     rules = (p := _agent("v4")["v4"])[p.index("# 通用規則"):]
-    assert LOW_WORD in rules and "命中依據" in rules
-    assert rules.index("relaxed:") < rules.index(LOW_WORD) < rules.index("ERROR: 課程檢索暫時無法使用")
-    assert LOW_WORD not in _agent("v4")["legacy"]
+    assert "命中依據" in rules
+    if THRESHOLDS.rerank_prob is None and THRESHOLDS.dense_cos is None:
+        assert LOW_WORD not in p
+        from tools.retrieve import retrieve_tool
+
+        assert LOW_WORD not in retrieve_tool.description
 
 
 def test_v4_prompt_does_not_repeat_the_retrieve_tool_schema():
