@@ -43,9 +43,26 @@ from tools.course_code import is_course_id
 from utils.zh_tokenize import tokenize
 
 from .registry import register_tool
+from .session_profile import TakenCourses, taken_courses_for
 from .text_to_sql import resolve_filter
 
 logger = logging.getLogger(__name__)
+
+# 有成績單時多撈幾門:被排除的課空出來的名額要有人補上,否則 top_k=20 可能只剩十幾門
+_TAKEN_MARGIN = 20
+_TAKEN_NOTE_MAX = 10
+
+
+def _taken_note(dropped: list[str]) -> str:
+    """列出被排除的課,讓模型照實告訴使用者「這幾門你修過了」,而不是當成查不到。"""
+    counts: dict[str, int] = {}
+    for name in dropped:
+        counts[name] = counts.get(name, 0) + 1
+    parts = [f"{n}({c} 班)" if c > 1 else n for n, c in counts.items()]
+    shown = "、".join(parts[:_TAKEN_NOTE_MAX])
+    if len(parts) > _TAKEN_NOTE_MAX:
+        shown += f" 等 {len(parts)} 門"
+    return f"\n\n(已依使用者上傳的成績單排除修過或本學期已選的課:{shown})"
 
 _MISSING_ARTIFACT_HINT = (
     "請先用 course-data-prep repo 產生檢索索引(faiss_index/ 與 courses.jsonl),"
@@ -370,7 +387,13 @@ LIMIT %(top_k)s
 """
 
 
-def _pg_retrieve(keyword: str, top_k: int, where: str, filter_params: dict) -> str:
+def _pg_retrieve(
+    keyword: str,
+    top_k: int,
+    where: str,
+    filter_params: dict,
+    taken: TakenCourses | None = None,
+) -> str:
     import psycopg2
     import psycopg2.extras
 
@@ -385,7 +408,7 @@ def _pg_retrieve(keyword: str, top_k: int, where: str, filter_params: dict) -> s
         "bm25_q": keyword,
         "year": COURSE_YEAR,
         "sem": COURSE_SEMESTER,
-        "top_k": top_k,
+        "top_k": top_k + (_TAKEN_MARGIN if taken else 0),
         "cand": RRF_CANDIDATES,
         "raw": RRF_CANDIDATES * _DUP_FACTOR,
         "vec_raw": RRF_CANDIDATES * _CHUNK_FACTOR,
@@ -405,9 +428,21 @@ def _pg_retrieve(keyword: str, top_k: int, where: str, filter_params: dict) -> s
         cur.close()
         conn.close()
 
+    # 已修 / 本學期已選的課在這裡濾掉,模型根本看不到 —— 不靠它自己比對課號
+    dropped: list[str] = []
+    if taken:
+        kept = []
+        for r in rows:
+            if taken.matches(r["id"], r["name"]):
+                dropped.append(r["name"])
+            else:
+                kept.append(r)
+        rows = kept
+    note = _taken_note(dropped) if dropped else ""
+
     if not rows:
-        return "找不到符合條件的課程。"
-    return _format_rows(rows, top_k) + _TIME_LEGEND
+        return "找不到符合條件的課程。" + note
+    return _format_rows(rows, top_k) + note + _TIME_LEGEND
 
 
 # ── v4 path (SEARCH_BACKEND=v4, course_search) ──────────────────────────────────
@@ -959,7 +994,12 @@ def _retrieve_tool_v4(query: str, top_k: int = 10, config: RunnableConfig = None
 
 
 @tool("retrieve_tool")
-def _retrieve_tool_legacy(keyword: str, top_k: int = 10, sql_filter: str = "") -> str:
+def _retrieve_tool_legacy(
+    keyword: str,
+    top_k: int = 10,
+    sql_filter: str = "",
+    config: RunnableConfig = None,
+) -> str:
     """檢索符合條件的課程候選清單(查課與排課都用這個)。
 
     參數:
@@ -970,7 +1010,10 @@ def _retrieve_tool_legacy(keyword: str, top_k: int = 10, sql_filter: str = "") -
 
     回傳:編號候選清單,每門含 **course_id(13 位)**、課名、時間、老師、學分。
     要排課時,把這些 course_id 用逗號接起來傳給 schedule_tool。
+    使用者上傳過成績單時,修過或本學期已選的課會自動排除,並在清單後註明排除了哪些。
     """
+    # session_id 由框架注入,LLM 看不到也填不了(同 my_schedule_tool)
+    session_id = ((config or {}).get("configurable") or {}).get("thread_id")
     try:
         if sql_filter and sql_filter.startswith("ERROR:"):
             return f"ERROR: 時間過濾條件無效，請重新執行 text_to_sql_tool。原始錯誤: {sql_filter[len('ERROR:'):]}"
@@ -985,9 +1028,12 @@ def _retrieve_tool_legacy(keyword: str, top_k: int = 10, sql_filter: str = "") -
                 )
             where, filter_params = resolved
         if USE_SQLITE:
+            # 已棄用的路徑不加新功能:這裡不排除已修課
             return _sqlite_retrieve(keyword, top_k, where)
         else:
-            return _pg_retrieve(keyword, top_k, where, filter_params)
+            return _pg_retrieve(
+                keyword, top_k, where, filter_params, taken=taken_courses_for(session_id)
+            )
     except FileNotFoundError as e:
         return f"ERROR: 找不到檢索索引({e.filename or e})。{_MISSING_ARTIFACT_HINT}"
     except sqlite3.Error as e:
