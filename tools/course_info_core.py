@@ -193,7 +193,8 @@ def _aspects(scores: dict[str, float]) -> list[str]:
 def _restriction(r: dict) -> str:
     label = _RESTRICTION_TYPES.get(r.get("type") or "", r.get("type") or "其他")
     pol = _POLARITY.get(r.get("polarity") or "", "")
-    hard = "硬性" if r.get("hard") else "說明"
+    # 限本系只是警告,外系生加簽可以修(使用者 2026/10/19 決策,說法同 retrieve_tool 的 dept_only)
+    hard = "加簽可解" if r.get("type") == "dept_only" else ("硬性" if r.get("hard") else "說明")
     value = _cut(r.get("value"), 30)
     return f"{label}: {pol}{value}（{hard}）" if value else f"{label}（{hard}）"
 
