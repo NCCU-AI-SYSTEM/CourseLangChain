@@ -18,6 +18,9 @@ import urllib.request
 from dataclasses import dataclass
 
 
+_MIN_ATTEMPT_SEC = 1.0
+
+
 @dataclass
 class ChatResult:
     content: str
@@ -44,9 +47,16 @@ def parse_json_object(text: str) -> dict | None:
 
 
 def chat(model: str, messages: list[dict], *, fmt: dict | str | None = None, temperature: float = 0.0,
-         timeout: int = 60, retries: int = 2, options: dict | None = None, **_ignored) -> ChatResult:
-    """options (Ollama runtime options) have no equivalent on these endpoints and are dropped."""
-    from paths import V4_PLANNER_API_KEY, V4_PLANNER_BASE_URL, V4_PLANNER_EXTRA
+         timeout: float | None = None, retries: int = 2, options: dict | None = None, **_ignored) -> ChatResult:
+    """options (Ollama runtime options) have no equivalent on these endpoints and are dropped.
+
+    timeout (default V4_PLANNER_TIMEOUT) bounds the whole call, 429 retries included: each attempt
+    gets what is left of it, and a retry is made only if at least _MIN_ATTEMPT_SEC is left after
+    its back-off (a retry with less would almost surely time out).
+    """
+    from paths import V4_PLANNER_API_KEY, V4_PLANNER_BASE_URL, V4_PLANNER_EXTRA, V4_PLANNER_TIMEOUT
+
+    deadline = time.monotonic() + (V4_PLANNER_TIMEOUT if timeout is None else timeout)
 
     base = V4_PLANNER_BASE_URL.rstrip("/")
     body: dict = {"model": model, "messages": messages, "stream": False, "temperature": temperature}
@@ -63,7 +73,7 @@ def chat(model: str, messages: list[dict], *, fmt: dict | str | None = None, tem
         t0 = time.time()
         try:
             req = urllib.request.Request(f"{base}/chat/completions", data=data, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with urllib.request.urlopen(req, timeout=max(deadline - time.monotonic(), 0.1)) as r:
                 d = json.loads(r.read())
             usage = d.get("usage") or {}
             msg = (d.get("choices") or [{}])[0].get("message") or {}
@@ -71,8 +81,9 @@ def chat(model: str, messages: list[dict], *, fmt: dict | str | None = None, tem
             return ChatResult(msg.get("content") or "", msg.get("tool_calls") or [], seconds,
                               usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), seconds)
         except urllib.error.HTTPError as e:
-            if e.code == 429 and attempt < retries:
-                time.sleep(2 * 2 ** attempt)
+            backoff = 2 * 2 ** attempt
+            if e.code == 429 and attempt < retries and deadline - (time.monotonic() + backoff) >= _MIN_ATTEMPT_SEC:
+                time.sleep(backoff)
                 continue
             return ChatResult("", [], time.time() - t0, 0, 0, 0, error=f"HTTP {e.code}")
         except Exception as e:  # noqa: BLE001 - the planner falls back to the raw query; record why

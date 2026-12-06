@@ -17,6 +17,7 @@ or IDE starts from another directory (SQLite quietly creates an empty db).
 from __future__ import annotations
 
 import json
+import math
 import os
 from warnings import deprecated
 
@@ -102,6 +103,19 @@ DATABASE_URL = os.getenv(
 
 # ── Search backend (env) ─────────────────────────────────────────────────────
 
+
+def _positive(name: str, default: str, cast, allow_zero: bool = False):
+    """A numeric env setting; a value that is not a number, or is out of range, refuses to start."""
+    raw = os.getenv(name, default)
+    try:
+        value = cast(raw)
+    except ValueError:
+        value = None
+    if value is None or not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
+        raise ValueError(f"{name}={raw!r}: expected a number {'>= 0' if allow_zero else '> 0'}")
+    return value
+
+
 # legacy = BM25 + bge 切段向量 RRF,條件由 text_to_sql_tool 產生(tools/retrieve.py 舊路徑)。
 # v4     = v5 設定(course_search/):規劃器 + 規則、e5 向量、GPU 上重排。
 # 預設 legacy,驗收過才切 v4;改回 legacy 並重啟就回退。
@@ -116,12 +130,27 @@ V4_PLANNER_BASE_URL = os.getenv("V4_PLANNER_BASE_URL", OPENAI_BASE_URL)
 V4_PLANNER_API_KEY = os.getenv("V4_PLANNER_API_KEY", OPENAI_API_KEY or "")
 # 併進請求本體的欄位。預設關掉 thinking(PORTING.md §5 量過 Ollama /v1 的 reasoning_effort: none)。
 V4_PLANNER_EXTRA: dict = json.loads(os.getenv("V4_PLANNER_EXTRA") or '{"reasoning_effort": "none"}')
+# 規劃器一次請求最多等幾秒(含 429 重試),逾時就只用原句與規則搜尋。只管規劃器;
+# Brain Agent 走 utils/llm.py,不受影響。端點卡住(例如 docker pause)時,這就是使用者多等的時間。
+V4_PLANNER_TIMEOUT: float = _positive("V4_PLANNER_TIMEOUT", "20", float)
 
 # GPU 優先、沒有可用 VRAM 才退回 CPU(course_search/device.py)。
 #   V4_DEVICE  auto(預設):有 CUDA 且可用 VRAM >= 4 GB 才用 cuda;cuda / cpu 強制
 #   V4_RERANK  auto(預設):cuda 才重排;on / off 強制
 V4_DEVICE = os.getenv("V4_DEVICE", "auto")
 V4_RERANK = os.getenv("V4_RERANK", "auto")
+
+# GPU 上的 v5 檢索出 GPU 類錯誤(CUDA OOM、CUDA error)時,改用 CPU 上的 v5(同一份成品、fp32、
+# 不重排)回答同一個請求(tools/retrieve.py)。CPU 也失敗就回通用錯誤訊息,細節只進 log。
+#   V4_CPU_FALLBACK  preload(預設):啟動時就載入 CPU 引擎;lazy:第一次 GPU 失敗才載入;off:不用 CPU 引擎。
+#                    主引擎本來就在 CPU 時沒有第二層。
+#   V4_FALLBACK_AFTER / V4_FALLBACK_COOLDOWN:同一層連續失敗幾次後冷卻幾秒(GPU 冷卻中改用 CPU,
+#                    CPU 冷卻中回通用錯誤);冷卻結束只放一個請求去試。COOLDOWN=0 關掉冷卻。
+V4_CPU_FALLBACK = os.getenv("V4_CPU_FALLBACK", "preload").strip().lower()
+if V4_CPU_FALLBACK not in ("preload", "lazy", "off"):
+    raise ValueError(f"V4_CPU_FALLBACK={V4_CPU_FALLBACK!r}: expected preload, lazy or off")
+V4_FALLBACK_AFTER: int = _positive("V4_FALLBACK_AFTER", "3", int)
+V4_FALLBACK_COOLDOWN: float = _positive("V4_FALLBACK_COOLDOWN", "300", float, allow_zero=True)
 
 # ── Retrieval tuning ─────────────────────────────────────────────────────────
 
