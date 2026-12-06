@@ -61,6 +61,13 @@ def set_credentials(session_id: str, username: str, password: str) -> None:
         _FAILURES.pop(session_id, None)
 
 
+def secrets_for(session_id: str) -> tuple[str, ...]:
+    """The stored student id and password of this session, for log redaction (no renewal)."""
+    with _LOCK:
+        creds = _STORE.get(session_id)
+    return tuple(creds) if creds else ()
+
+
 def headers_for(session_id: str) -> dict[str, str] | None:
     """這個 session 呼叫 Moodle 工具時要帶的 header;還沒登入或閒置過久回 None。
 
