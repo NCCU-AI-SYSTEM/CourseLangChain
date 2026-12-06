@@ -42,6 +42,21 @@ CourseLangChain 的 agent 會透過 MCP 連到你們的服務，由模型自己�
 - 只放唯讀的工具。Moodle 的 `submit_assignment` 會替學生繳交作業，寫死在 `tools/mcp_tools.py` 的 `DENIED_MCP_TOOLS`，
   優先於白名單：環境變數列了也不會載入，log 會記一行 warning。要開放只能改程式並經過審查。
 - 預設名單在 `tools/mcp_tools.py` 的 `DEFAULT_CAMPUS_WEB_TOOLS`、`DEFAULT_MOODLE_TOOLS`。
+- deny list 比對前會正規化（不分大小寫、全形轉半形、去掉空白與零寬字元），`Submit_Assignment` 這類變體一樣擋。
+
+### 請替工具標 MCP annotations
+
+後端會讀 MCP 的 tool annotations：
+
+| 工具標成 | 後端怎麼處理 |
+|---|---|
+| 沒標 | 照白名單 |
+| `readOnlyHint=true` | 照白名單 |
+| `destructiveHint=true` 或 `readOnlyHint=false` | 預設名單不算數，只有部署時在環境變數白名單明確列出名稱才載入，否則略過並記 warning |
+
+讀取類的工具請標 `readOnlyHint=true`，會寫入或對外送出東西的工具請標 `destructiveHint=true`。
+FastMCP 的寫法：`@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))`。
+同目錄的 `campus_web_stub.py` 有一個只給後端測試用的 `post_campus_notice`（標了 `destructiveHint`），實作時不用照抄。
 
 建議的回傳格式：
 

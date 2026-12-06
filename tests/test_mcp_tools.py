@@ -153,6 +153,73 @@ def test_allowlist(url: str) -> None:
     )
 
 
+def test_annotations(url: str) -> None:
+    """MCP annotations 是 allowlist 之外的另一道擋(總控決定 A 案)。
+
+    - 沒標 annotations:照 allowlist(Moodle stub 與真的 nccu-moodle-mcp 都沒標,見 test_moodle_mcp)
+    - 標了唯讀:照 allowlist
+    - 標了會寫入(destructiveHint=true 或 readOnlyHint=false):只有環境變數 allowlist 明確列名才載入
+    """
+    print("[MCP annotations:標了會寫入的工具,要環境變數明確列名才載入]")
+    import logging
+    import os
+
+    from tools.mcp_tools import marks_write
+
+    by_name = {t.name: t for t in load_mcp_tools(url)}
+    check(list(by_name) == ["search_campus_web"], f"預設名單:只載入唯讀的 search_campus_web(實際:{list(by_name)})")
+    meta = by_name["search_campus_web"].metadata or {} if "search_campus_web" in by_name else {}
+    check(meta.get("readOnlyHint") is True, f"annotations 經 MCP 傳到工具的 metadata(實際:{meta.get('readOnlyHint')!r})")
+
+    records: list[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    both = frozenset({"search_campus_web", "post_campus_notice"})
+    handler = _Keep(level=logging.WARNING)
+    mcp_logger = logging.getLogger("tools.mcp_tools")
+    mcp_logger.addHandler(handler)
+    try:
+        names = sorted(t.name for t in load_mcp_tools(url, allowed=both))
+    finally:
+        mcp_logger.removeHandler(handler)
+    check(names == ["search_campus_web"], f"allowlist 有列、但不是環境變數明確列名:不載入會寫入的工具(實際:{names})")
+    flagged = [r.getMessage() for r in records if "annotations" in r.getMessage()]
+    check(len(flagged) == 1 and "post_campus_notice" in flagged[0], f"記一行 warning(實際:{flagged})")
+
+    names = sorted(t.name for t in load_mcp_tools(url, allowed=both, explicitly_allowed=frozenset({"post_campus_notice"})))
+    check(names == ["post_campus_notice", "search_campus_web"], f"環境變數明確列名:載入(實際:{names})")
+
+    # 經環境變數:新的程序,CAMPUS_WEB_TOOL_ALLOWLIST 列了它
+    env = {**os.environ, "CAMPUS_WEB_MCP_URL": url, "CAMPUS_WEB_TOOL_ALLOWLIST": "search_campus_web,post_campus_notice"}
+    out = subprocess.run(
+        [sys.executable, "-c", "from tools.mcp_tools import campus_web_tools; print(sorted(t.name for t in campus_web_tools()))"],
+        env=env, capture_output=True, text=True, timeout=120,
+    ).stdout.strip().splitlines()
+    check(bool(out) and out[-1] == "['post_campus_notice', 'search_campus_web']",
+          f"CAMPUS_WEB_TOOL_ALLOWLIST 列名:會寫入的工具也載入(實際:{out[-1:]})")
+
+    check(not marks_write(None) and not marks_write({}), "沒有 annotations 不算會寫入")
+    check(not marks_write({"readOnlyHint": None, "destructiveHint": None}), "annotations 欄位都是 None 不算")
+    check(not marks_write({"readOnlyHint": True}), "readOnlyHint=true 不算")
+    check(marks_write({"readOnlyHint": False}), "readOnlyHint=false 算會寫入")
+    check(marks_write({"readOnlyHint": True, "destructiveHint": True}), "destructiveHint=true 算會寫入")
+
+
+def test_deny_list_names() -> None:
+    """deny list 比對前先正規化(審查 hv2-review-p0):大小寫、全形、空白、零寬字元的變體都擋。"""
+    print("[deny list:名稱變體]")
+    from tools.mcp_tools import is_denied
+
+    for name in ("submit_assignment", "Submit_Assignment", "SUBMIT_ASSIGNMENT", "submit_assignment ",
+                 " submit_assignment", "ｓｕｂｍｉｔ＿ａｓｓｉｇｎｍｅｎｔ", "submit\u200b_assignment", "submit _assignment"):
+        check(is_denied(name), f"擋下 {name!r}")
+    for name in ("list_courses", "submit", "assignment", "list_assignments"):
+        check(not is_denied(name), f"不擋 {name!r}")
+
+
 def test_remote_errors_are_wrapped() -> None:
     """對方回的錯誤一樣是外部資料:以 ERROR: 開頭的內容、ToolException 的訊息都要包標記、移除指令。
 
@@ -259,6 +326,7 @@ def test_server_dies_mid_session(url: str, proc: subprocess.Popen) -> None:
 if __name__ == "__main__":
     test_allowlist_config()
     test_remote_errors_are_wrapped()
+    test_deny_list_names()
     test_disabled()
     test_server_down()
     port = _free_port()
@@ -268,6 +336,7 @@ if __name__ == "__main__":
         tools = test_load_and_call(url)
         test_reserved_name(url)
         test_allowlist(url)
+        test_annotations(url)
         test_prompt(tools)
         test_server_dies_mid_session(url, proc)
     finally:

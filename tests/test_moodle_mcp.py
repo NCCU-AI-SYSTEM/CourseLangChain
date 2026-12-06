@@ -87,6 +87,9 @@ def test_load(url: str) -> dict:
     tools = {t.name: t for t in moodle_tools(url=url)}
     expected = {"list_courses", "upcoming_deadlines", "list_assignments", "get_grades"}
     check(expected <= set(tools), f"取得 Moodle 工具(實際:{sorted(tools)})")
+    # 真的 nccu-moodle-mcp 與 stub 都沒標 annotations:照 allowlist 載入,不因為沒標 readOnlyHint 就擋
+    unannotated = [n for n in expected & set(tools) if (tools[n].metadata or {}).get("readOnlyHint") is None]
+    check(sorted(unannotated) == sorted(expected), "沒標 annotations 的讀取工具照 allowlist 載入")
     if "list_courses" in tools:
         check("config" not in tools["list_courses"].args, "注入用的 config 不會出現在給模型看的參數裡")
     check(tool_status("list_courses") == MOODLE_STATUS, "Moodle 工具有自己的進度提示")

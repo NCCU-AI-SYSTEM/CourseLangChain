@@ -161,7 +161,11 @@ for t in tests/test_cs_*.py; do uv run python -m tests.$(basename $t .py); done 
 | `MOODLE_TOOL_ALLOWLIST` | nccu-moodle-mcp 的 11 個讀取工具（清單見 [mcp_servers/README.md](../mcp_servers/README.md#工具白名單)） | Moodle MCP 允許的工具，逗號分隔 |
 
 設了就整份取代預設，留空用預設。`submit_assignment`（替學生繳交作業）在程式寫死的 deny list（`DENIED_MCP_TOOLS`），
-優先於白名單，環境變數列了也不會載入。Brain Agent 面對所有學生，不能由 LLM 代替學生繳交作業；要開放只能改程式並經過審查。
+優先於白名單，環境變數列了也不會載入；比對前會正規化，大小寫、全形、空白、零寬字元的變體一樣擋。
+Brain Agent 面對所有學生，不能由 LLM 代替學生繳交作業；要開放只能改程式並經過審查。
+
+MCP annotations 是另一道擋：工具標了 `destructiveHint=true` 或 `readOnlyHint=false`，只有環境變數白名單明確列出名稱才載入，
+預設名單不算數；沒標 annotations 的照白名單處理（目前 nccu-moodle-mcp 的工具都沒標）。
 
 ## 文件索引
 
