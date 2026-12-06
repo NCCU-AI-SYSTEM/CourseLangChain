@@ -7,7 +7,7 @@ from langgraph.prebuilt import create_react_agent
 
 from agents.output_checks import protect_system_prompt
 from harness import UNTRUSTED_DATA_RULES
-from tools.course_detail import course_detail_tool
+from tools.course_info_tool import course_info_tool
 from tools.mcp_tools import campus_web_tools, moodle_tools
 from tools.my_schedule import my_schedule_tool
 from tools.preference_order import preference_order_tool
@@ -32,9 +32,15 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
    檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
    查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
-3. course_detail_tool(course_name: str, course_id: Optional[str]) -> str
-   查詢「單一門」課的詳細資料(教學內容、評分、教科書、上課方式、備註等)。
-   若使用者是在前一輪課表結果之後追問某門課,務必把該課的 course_id 一起帶入,以免比對到多筆同名課。
+3. course_info_tool(course_ids: str, fields: str) -> str
+   用 course_id 查一到多門課(最多 10 門):老師、時間、學分、評分方式、授課方式、修課限制與先修。
+   fields 留空用預設;另可要 aspects(負擔、難度、分組等面向分數)、weekly(每週主題)、ai_policy(AI 使用規定)、
+   objective(課程目標)、content(教學內容)、textbook(教科書)、evaluation(評分方式的大綱原文)、note(備註)、
+   info(異動資訊)。評分寫「大綱未註明」但學生追問時,可以再要 evaluation 看原文。
+   **只收課號**:course_ids 一律從 retrieve_tool 或先前對話的結果照抄;只知道課名時先用 retrieve_tool 查出課號。
+   比較幾門課、挑推薦、追問細節(有沒有期中考、要不要分組、外系能不能修、要不要先修)時用,不要為此再搜尋一次。
+   只查本學期的課;工具回「非本學期」時照實告訴學生,不要自己補資料。
+   面向分數標了來源(歷屆評鑑 / 大綱 / 選課人數),轉述時一併說明;工具寫「大綱未註明」時照實說,不要自己補。
 4. schedule_tool(course_ids: str, min_credits: float, max_credits: float, avoid_weekdays: str, max_results: int) -> str
    排課:接一串逗號分隔的 course_id,排出「無衝堂、學分達標」的課表方案。
    course_ids 一律從 retrieve_tool 的結果原樣抄過來,不可自己編造。avoid_weekdays 用中文字逗號分隔(如 "五")。
@@ -77,14 +83,15 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 |----------|----------|----------|
 | 機器學習 | 三234    | 王老師   |
 
-## C. 課程詳細查詢(查單一門課的詳情)
+## C. 課程詳細查詢(單一或幾門課的詳情、比較)
 條件:訊息含「詳細」「課綱」「評分」「教科書」「教學內容」「怎麼上課」「上課方式」「syllabus」「objective」等關鍵字,
-     或在前一輪課表結果之後追問某「特定」課(例如「第二門課的詳細課綱」「機器學習這門的評分方式」)。
+     或在前一輪課程清單之後追問、比較其中幾門(例如「第二門課的評分」「哪門比較輕鬆」「有沒有期中考」)。
 動作:
-- 若是追問前一輪課表中的某門課 → 從先前 messages 找出對應 course_id,呼叫 course_detail_tool(course_name, course_id)
-- 否則只傳 course_name,呼叫 course_detail_tool(course_name)
-- 若工具回傳「找到多筆」候選,把候選清單原樣呈現給使用者並請其澄清,不要自己選
-輸出格式:直接把工具回傳的 Markdown 區塊化內容呈現出來(不要自己重寫;可在開頭加一句簡短引言)。
+- 先前的工具結果裡已有這幾門課 → 照抄 course_id,呼叫 course_info_tool(course_ids, fields)
+- 只有課名 → 先 retrieve_tool 查這門課;只有一門符合就接著 course_info_tool;
+  有好幾門同名或名稱相近 → 列出課名、老師、時間請使用者選,不要自己選
+- 問課綱、教學內容、教科書 → fields 加上需要的 objective、content、textbook
+輸出格式:直接呈現工具回傳的內容(不要自己重寫;可在開頭加一句簡短引言)。比較時可以整理成表格,欄位值照工具寫。
 
 ## D2. 志願序建議(這是最容易判斷錯的意圖,先看這裡)
 條件:訊息裡出現下列任一種說法,**一律走這個意圖,不要當成查課或排課**:
@@ -138,11 +145,11 @@ _V4_REPLACEMENTS = [
 2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
    檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
    查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
-3. course_detail_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
+3. course_info_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
    檢索「多門」課程候選,查課與排課都用這個。參數與回傳格式見工具說明;重點:query 傳學生的需求原句,
    接續上文的追問補成完整一句(「那星期四的呢」→「星期四的機器學習」);回傳第二行的檢索狀態照通用規則處理;
    註記裡的注意事項要告訴學生,偏好依據可以當推薦理由。
-2. course_detail_tool"""),
+2. course_info_tool"""),
     # 2026/11/30 (PR #11 acceptance): e4b answered 個經哪個老師好 by asking back in 11 of 20 runs without
     # searching; with this section it searched in 20 of 20. The ask-after-search case keys on the planner
     # line: 推薦一個老師 / 有什麼好課 / 有沒有推薦的課 asked back after searching in 14 of 15 runs (5 of 15
@@ -185,7 +192,7 @@ _V4_REPLACEMENTS = [
   有好幾個時,照下面列的先後處理,前面的先講:
   - named_teacher_missing、named_teacher_not_teaching、named_course_missing、named_course_cancelled:
     第一句用「前提檢查」那行更正學生的前提,再回答最接近的問題(老師這學期開的課、這門課這學期的老師、名稱相近的課)。
-    那行的課只有課名、課號、時間,只講這三項,不要補學分或其他欄位;學生要細節就呼叫 course_detail_tool。
+    那行的課只有課名、課號、時間,只講這三項,不要補學分或其他欄位;學生要細節就呼叫 course_info_tool。
   - no_candidates:照「條件檢查」那行說是哪一項限制把課都排除了(身分不能修、已修過或衝堂、指名老師),
     不要叫學生放寬條件,也不要只說抱歉;可以請學生換個老師、換門課,或確認成績單與身分資料。
   - relaxed:先說放寬了哪個條件、符合全部條件的有幾門(「條件檢查」那行),列課時每門的「未符合」要講。
@@ -390,7 +397,7 @@ def build_brain_agent():
     local_tools = [
         *([] if SEARCH_BACKEND == "v4" else [text_to_sql_tool]),
         retrieve_tool,
-        course_detail_tool,
+        course_info_tool,
         schedule_tool,
         user_profile_tool,
         my_schedule_tool,
