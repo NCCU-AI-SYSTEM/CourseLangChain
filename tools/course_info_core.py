@@ -28,7 +28,7 @@ from tools.course_code import clean, is_course_id
 from tools.course_info import PLACEHOLDER
 
 MAX_IDS = 10
-_SPLIT_RE = re.compile(r"[,，、\s]+")
+_SPLIT_RE = re.compile(r"[,，、;；\s]+")
 
 # 欄位白名單,也是輸出順序。basic 一定會查:沒有課名與老師,其他欄位沒辦法對應。
 # 大綱原文的欄位最後,篇幅最大。
@@ -54,6 +54,8 @@ SYLLABUS_TRUNCATE = 800
 SYLLABUS_MAX_IDS = 3
 _PLACEHOLDER_FIELDS = ("note", "info")
 _SOURCE = "課綱(由授課教師撰寫)"
+# 面向分數來自歷屆評鑑(LLM 摘要)、大綱與選課人數,不是教師寫的課綱;另包一段,轉述時說得出出處。
+_ASPECT_SOURCE = "歷屆評鑑與選課人數整理"
 _UNSTATED = "大綱未註明"
 
 _WEEKLY_LIMIT = 18
@@ -112,7 +114,7 @@ def parse_course_ids(raw: str) -> tuple[list[str], list[str], int]:
 
 def parse_fields(raw: str) -> tuple[tuple[str, ...], list[str]]:
     """白名單內的欄位(basic 一定在,依 ALL_FIELDS 排序)與白名單外的名稱。空字串用預設。"""
-    asked = [f.strip() for f in _SPLIT_RE.split(raw or "") if f.strip()]
+    asked = [f.strip().lower() for f in _SPLIT_RE.split(raw or "") if f.strip()]
     if not asked:
         return DEFAULT_FIELDS, []
     unknown = [f for f in asked if f not in ALL_FIELDS]
@@ -159,10 +161,12 @@ def _basic(cid: str, c: dict) -> list[str]:
         f"- 課程編號：{cid}",
         f"- 授課老師：{c.get('teachers') or '－'}",
         f"- 上課時間：{c.get('time_raw') or '未定'}",
-        f"- 學分：{_num(c.get('credits'))}",
         f"- 語言：{c.get('lang') or '－'}｜類別：{kind}｜開課單位：{c.get('dept_name') or '－'}"
         f"｜教室：{c.get('classroom_raw') or '－'}｜選課結果人數/上限：{people}",
     ]
+    if c.get("credits") is not None:
+        # 學分不明時不寫:回覆核對會把回覆的學分「更正」成這裡的值
+        lines.insert(4, f"- 學分：{_num(c['credits'])}")
     if c.get("cancelled"):
         lines.append("- 狀態：本學期停開")
     if c.get("url"):
@@ -233,8 +237,6 @@ def _detail(c: dict, d: dict, fields: tuple[str, ...], with_syllabus: bool) -> l
             lines += _grading(c, d.get("eval_items", []))
         elif f == "teaching":
             lines += _teaching(c)
-        elif f == "aspects":
-            lines += _aspects(d.get("aspects", {}))
         elif f == "restrictions":
             lines += _restrictions(d.get("restrictions", []), d.get("prereqs", []))
         elif f == "weekly":
@@ -247,11 +249,15 @@ def _detail(c: dict, d: dict, fields: tuple[str, ...], with_syllabus: bool) -> l
 
 
 def format_one(cid: str, d: dict, fields: tuple[str, ...], with_syllabus: bool = True) -> str:
-    """一門課:基本資料在外部資料標記外,其餘欄位整段包進標記。"""
+    """一門課:基本資料在外部資料標記外;大綱來的欄位包一段,面向分數另包一段。"""
     c = d["course"]
-    basic = "\n".join(_basic(cid, c))
+    parts = ["\n".join(_basic(cid, c))]
     detail = _detail(c, d, fields, with_syllabus)
-    return basic + "\n" + wrap_untrusted("\n".join(detail), _SOURCE) if detail else basic
+    if detail:
+        parts.append(wrap_untrusted("\n".join(detail), _SOURCE))
+    if "aspects" in fields:
+        parts.append(wrap_untrusted("\n".join(_aspects(d.get("aspects", {}))), _ASPECT_SOURCE))
+    return "\n".join(parts)
 
 
 def format_info(ids: list[str], data: dict[str, dict], fields: tuple[str, ...], *, term: str) -> str:

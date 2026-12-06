@@ -65,7 +65,7 @@ def test_parse_course_ids_order_and_dedupe():
 def test_parse_course_ids_rejects_garbage():
     ids, bad, _ = parse_course_ids(f"{ID_A}, 123, abc'; DROP TABLE x;--")
     assert ids == [ID_A]
-    assert "123" in bad and "abc';" in bad
+    assert "123" in bad and "abc'" in bad and "DROP" in bad        # 分號也是分隔符號
 
 
 def test_ids_accept_letters_in_subject_code():
@@ -95,6 +95,17 @@ def test_parse_fields_whitelist():
 def test_syllabus_fields_in_whitelist():
     for f in ("objective", "content", "textbook", "evaluation", "note", "info"):
         assert f in ALL_FIELDS and f not in DEFAULT_FIELDS, f
+
+
+def test_ids_split_on_semicolons():
+    # p16 LOW-2
+    ids, bad, _ = parse_course_ids(f"{ID_A};{ID_B}；{ID_LETTER}")
+    assert ids == [ID_A, ID_B, ID_LETTER] and bad == []
+
+
+def test_fields_ignore_case():
+    # p16 LOW-4
+    assert parse_fields("Grading, ASPECTS") == (("basic", "grading", "aspects"), [])
 
 
 def test_split_term():
@@ -225,6 +236,23 @@ def test_free_text_inside_marker():
     assert f"- 課程編號：{ID_A}" in before and "- 授課老師：王小明" in before
     for text in ("期末報告 40%", "大三以上", "導論", "學會監督式學習", "PRML", "需自備筆電", "教室異動"):
         assert text in inside and text not in before, text
+
+
+def test_unknown_credits_line_omitted():
+    # p16 LOW-3:學分不明時不寫「學分：?」,否則回覆核對會把回覆的學分「更正」成 ?
+    out = format_info([ID_A], {ID_A: {"course": _course(credits=None)}}, ("basic",), term=TERM)
+    assert "- 學分：" not in out and "?" not in out
+
+
+def test_aspects_wrapped_with_their_own_source():
+    # p16 LOW-1:面向分數來自歷屆評鑑與選課人數,不是教師寫的課綱,標記來源要分開
+    out = _one(("basic", "grading", "aspects"), eval_items=[{"label": "期末報告", "pct": 40.0}],
+               aspects={"workload": 3.0})
+    sources = re.findall(r"<<外部資料:\w+ 來源:([^>]*)>>", out)
+    assert sources == ["課綱(由授課教師撰寫)", "歷屆評鑑與選課人數整理"]
+    syllabus_part = out[out.index(sources[0]):out.index(sources[1])]
+    assert "期末報告" in syllabus_part and "負擔" not in syllabus_part
+    assert "負擔 3" in out[out.index(sources[1]):]
 
 
 def test_basic_only_has_no_marker():
