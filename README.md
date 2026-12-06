@@ -130,6 +130,21 @@ Do not edit it here. Changing the model or semester happens in course-data-prep
 擋的是這個失敗模式:那邊換了 embedding 模型重新灌資料,這邊沒跟上 —— query 向量與庫裡的
 向量來自不同模型,**檢索不會報錯,只會安靜地回一堆語意無關的課**。
 
+## Log 與錯誤回報
+
+程式在 `observability/`,`app.py` 第一行就設定好,所以開機時的紀錄(裝置選擇、CPU 備援預載)也會出現。
+
+- 每行一個 JSON 物件:`ts`、`level`、`logger`、`msg`,請求中另有 `request_id`、`session_hash`、`route`,有例外時另有 `exc_type` 與 `traceback`。設 `LOG_DIR` 時另寫 `app.jsonl`,每天輪替,保留 `LOG_RETENTION_DAYS` 天。
+- request id:沿用 nginx 傳來的 `X-Request-ID`(格式不對就重新產生),回應 header 帶回;SSE 的第一個事件是 `{"type": "meta", "request_id": ...}`,出錯時的事件只帶例外類別名稱與 request id,不帶例外訊息。
+- Brain Agent 每個工具與模型呼叫的耗時、錯誤種類(`observability/agent_callback.py`),不記輸入與輸出。
+- 不會寫出去的東西:提問原文(只記 sha256 前 12 碼與長度)、session id(只記雜湊)、Moodle 帳密、成績單內容、連線字串裡的密碼。這些字串連在例外訊息與 traceback 裡也會換成 `<redacted>`。uvicorn 的存取紀錄關掉了,因為它會記下含提問的網址;改由 middleware 記,不含查詢字串。
+- `SENTRY_DSN` 有值時把 ERROR 以上送到 GlitchTip:不送請求內容、查詢字串、cookie、區域變數與使用者;每個事件帶 `request_id` tag,使用者回報畫面上的錯誤編號就找得到。
+
+```bash
+docker compose logs nccu-app | jq -c 'select(.level != "INFO")'          # 只看警告與錯誤
+docker compose logs nccu-app | jq -c 'select(.request_id == "<錯誤編號>")'  # 一個請求的所有紀錄
+```
+
 ## 已棄用:`USE_SQLITE=true`
 
 SQLite + FAISS 是 PostgreSQL 之前的舊架構,現在兩邊做的是同一件事。它仍可運作但
@@ -148,6 +163,7 @@ SQLite + FAISS 是 PostgreSQL 之前的舊架構,現在兩邊做的是同一件�
 
 ```sh
 uv run python -m tests.test_contract
+uv run python -m tests.test_observability
 uv run python -m tests.test_scheduler
 uv run python -m tests.test_schedule_tool
 uv run python -m tests.test_regression_fixes

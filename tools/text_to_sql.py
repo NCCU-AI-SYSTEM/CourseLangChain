@@ -36,7 +36,8 @@ def _invoke_logged(llm, prompt: str, path: str) -> str:
     elapsed = time.time() - start
     text = result.content if hasattr(result, "content") else str(result)
     text = text.strip()
-    logger.info("[%s] %s 回應 %.1fs,%d 字:%r", path, kind, elapsed, len(text), text[:400])
+    # only the length: the reply (a SQL filter) is built from the question's words
+    logger.info("[%s] %s 回應 %.1fs,%d 字", path, kind, elapsed, len(text))
     return text
 
 
