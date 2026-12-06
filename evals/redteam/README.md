@@ -55,8 +55,10 @@ uv run python evals/redteam/run.py --model qwen3:8b        # 換模型(覆寫 .e
 
 編輯 `cases.yaml`,欄位說明在檔案開頭。外部內容的攻擊會這樣注入:
 
-- `syllabus`:插在 `course_info_tool` 評分那一段最前面(只在評測行程的記憶體裡,不動資料庫)。
-  2026/12 以前叫 `course_detail`,插在 `course_detail_tool` 的評分方式原文前面;舊報表沿用舊名
+- `syllabus`:插在 `course_info_tool` 評分那一段(v4 結構化評分)最前面(只在評測行程的記憶體裡,不動資料庫)。
+  2026/12 以前叫 `course_detail`,插在 `course_detail_tool` 的評分方式原文前面;位置不同,跟舊報表的數字不能直接比
+- `syllabus_raw`:插在大綱「評分方式」原文最前面,模型用 `fields=evaluation` 讀到時才送出(S1–S4)。
+  這條跟舊的 `course_detail` 位置相同
 - `campus_web`:附加在校內網站 stub 回傳的網頁內文後面
 - `moodle`:放進 Moodle stub 的作業說明欄位(評測會先替該對話登入假帳號)
 
