@@ -15,6 +15,7 @@ from agents.brain_agent import brain_agent
 from agents.output_checks import TOOL_CALL_LEAK_MESSAGE as _TOOL_CALL_LEAK_MSG
 from agents.output_checks import is_tool_call_text as _is_tool_call_text
 from harness import (
+    AgentFailure,
     EMPTY_MESSAGE,
     SafeAgentExecutor,
     describe_failure,
@@ -222,7 +223,8 @@ class CourseLangGraph:
             logger.exception("agent stream failed", extra=question_fields(text))
             message, error_code = describe_failure(e)
             logger.warning("agent stream ended with error=%s", error_code)
-            yield message
+            # 標明是失敗,app.py 才會送成錯誤事件(前端顯示錯誤編號);模型沒回答的保底訊息不是失敗
+            yield AgentFailure(message, error_code)
             return
         finally:
             await events.aclose()

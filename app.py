@@ -28,6 +28,7 @@ from langfuse import get_client  # noqa: E402
 from langfuse.langchain import CallbackHandler  # noqa: E402
 
 from paths import SEARCH_BACKEND, USE_SQLITE, check_contract  # noqa: E402
+from harness import AgentFailure  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +71,18 @@ else:
     langfuse_handler = None
 
 
-def _error_event(exc: BaseException) -> str:
-    """The SSE event for a failed answer: a readable message, the exception class and the
-    request id. Never str(exc): it can carry internal URLs, SQL or file paths."""
-    msg = f"抱歉,系統發生錯誤,暫時無法處理您的要求。({type(exc).__name__})"
-    payload = {"data": msg, "error": type(exc).__name__, "request_id": request_id.get()}
+def _failure_event(message: str, code: str) -> str:
+    """The SSE event for a failed answer: a readable message, an error code and the request id.
+    The front end shows it as an error with the request id."""
+    payload = {"data": message, "error": code, "request_id": request_id.get()}
     return f"data: {json.dumps(payload)}\n\n"
+
+
+def _error_event(exc: BaseException) -> str:
+    """An exception outside the harness. Never str(exc): it can carry internal URLs, SQL or file
+    paths; only the class name goes out."""
+    name = type(exc).__name__
+    return _failure_event(f"抱歉,系統發生錯誤,暫時無法處理您的要求。({name})", name)
 
 
 def _meta_event() -> str:
@@ -169,6 +176,10 @@ async def _stream_answer(question: str, session_id: str | None):
                 # traceback 進 log(與 GlitchTip),前端只拿到類別名稱與 request id
                 logger.error("agent stream failed", exc_info=item, extra=question_fields(question))
                 yield _error_event(item)
+                continue
+            if isinstance(item, AgentFailure):
+                # L2 擋下的失敗(逾時、步數超限、例外):data 是友善訊息,error 是錯誤代碼
+                yield _failure_event(str(item), item.code)
                 continue
             if not item:
                 continue
