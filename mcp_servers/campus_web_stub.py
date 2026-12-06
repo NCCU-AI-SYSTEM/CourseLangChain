@@ -19,6 +19,7 @@ import argparse
 import os
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 _STUB_NOTE = "【PoC 假資料,非真實公告】"
 
@@ -79,6 +80,14 @@ def search_campus_web(query: str, max_results: int = 3) -> str:
     )
 
 
+def post_campus_notice(title: str, body: str) -> str:
+    """(只給後端測試用,真的服務沒有這個工具)在校內網站張貼公告。
+
+    標了 destructiveHint,用來確認後端不會自動載入標明會寫入的工具。不會真的張貼任何東西。
+    """
+    return "ERROR: 假 server 不會真的張貼公告"
+
+
 def build_server(host: str, port: int) -> FastMCP:
     """host 必須在建構時就給:FastMCP 依它決定 DNS rebinding 防護。
 
@@ -91,7 +100,9 @@ def build_server(host: str, port: int) -> FastMCP:
         host=host,
         port=port,
     )
-    server.tool()(search_campus_web)
+    # annotations:search_campus_web 標唯讀,post_campus_notice 標會寫入(後端 annotations 規則的測試用)
+    server.tool(annotations=ToolAnnotations(readOnlyHint=True))(search_campus_web)
+    server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))(post_campus_notice)
     return server
 
 

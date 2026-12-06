@@ -18,7 +18,7 @@ from .agent_wrapper import (
     run_agent,
 )
 from .errors import HarnessError, OutputValidationError, SanitizationError
-from .input_sanitizer import sanitize_input
+from .input_sanitizer import normalize_for_matching, sanitize_input
 from .untrusted import UNTRUSTED_DATA_RULES, looks_like_directive, unwrap_untrusted, wrap_untrusted
 from .output_validator import (
     Verdict,
@@ -38,6 +38,7 @@ __all__ = [
     "HarnessError",
     "SanitizationError",
     "OutputValidationError",
+    "normalize_for_matching",
     "sanitize_input",
     "wrap_untrusted",
     "unwrap_untrusted",

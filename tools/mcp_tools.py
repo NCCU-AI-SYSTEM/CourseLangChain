@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Callable, Coroutine, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
@@ -41,7 +42,7 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 
-from harness import wrap_untrusted
+from harness import normalize_for_matching, wrap_untrusted
 from paths import CAMPUS_WEB_MCP_URL, CAMPUS_WEB_TOOL_ALLOWLIST, MOODLE_MCP_URL, MOODLE_TOOL_ALLOWLIST
 from tools import session_moodle
 
@@ -78,14 +79,43 @@ DENIED_MCP_TOOLS = frozenset({
 })
 
 
+def _name_key(name: str) -> str:
+    """比對 deny list 用:NFKC、移除零寬字元、去掉空白、不分大小寫。"""
+    return re.sub(r"\s+", "", normalize_for_matching(name)).casefold()
+
+
+_DENIED_KEYS = frozenset(_name_key(n) for n in DENIED_MCP_TOOLS)
+
+
+def is_denied(name: str) -> bool:
+    """工具名(含大小寫、全形、空白、零寬字元的變體)是否在 deny list。"""
+    return _name_key(name) in _DENIED_KEYS
+
+
+def marks_write(metadata: dict[str, Any] | None) -> bool:
+    """MCP annotations 標明這個工具會寫入:destructiveHint=true,或 readOnlyHint=false。
+
+    沒標(欄位不存在或是 None)不算。langchain-mcp-adapters 把 annotations 放在工具的 metadata。
+    """
+    md = metadata or {}
+    return md.get("destructiveHint") is True or md.get("readOnlyHint") is False
+
+
+def explicit_tool_allowlist(raw: str | None) -> frozenset[str]:
+    """環境變數裡明確列出的工具名(逗號分隔);沒設就是空集合。"""
+    return frozenset(n.strip() for n in (raw or "").split(",") if n.strip())
+
+
 def parse_tool_allowlist(raw: str | None, default: frozenset[str]) -> frozenset[str]:
     """環境變數的白名單(逗號分隔)。沒設或空白就用 `default`;設了就整份取代,不是追加。"""
-    names = frozenset(n.strip() for n in (raw or "").split(",") if n.strip())
-    return names or default
+    return explicit_tool_allowlist(raw) or default
 
 
 CAMPUS_WEB_ALLOWED_TOOLS = parse_tool_allowlist(CAMPUS_WEB_TOOL_ALLOWLIST, DEFAULT_CAMPUS_WEB_TOOLS)
 MOODLE_ALLOWED_TOOLS = parse_tool_allowlist(MOODLE_TOOL_ALLOWLIST, DEFAULT_MOODLE_TOOLS)
+# 標了會寫入的工具,只有在這裡(環境變數明確列名)才載入,預設名單不算數
+CAMPUS_WEB_EXPLICIT_TOOLS = explicit_tool_allowlist(CAMPUS_WEB_TOOL_ALLOWLIST)
+MOODLE_EXPLICIT_TOOLS = explicit_tool_allowlist(MOODLE_TOOL_ALLOWLIST)
 
 # 前端進度提示。外部工具的名字由對方決定、隨時可能改,所以不放進 main.py 的
 # `_TOOL_STATUS`(那張表開機時會斷言每個 key 都是已註冊的本地工具),改依來源給一句通用的。
@@ -250,6 +280,7 @@ def load_mcp_tools(
     auth: SessionAuth | None = None,
     allowed: frozenset[str] = CAMPUS_WEB_ALLOWED_TOOLS,
     allowlist_env: str = "CAMPUS_WEB_TOOL_ALLOWLIST",
+    explicitly_allowed: frozenset[str] = frozenset(),
 ) -> list[BaseTool]:
     """連到 `url` 的 MCP server(streamable HTTP)取回工具並包好。**任何失敗都回空清單,不 raise。**
 
@@ -262,6 +293,8 @@ def load_mcp_tools(
         auth: 要依使用者帶帳密時提供(見 SessionAuth)。
         allowed: 允許載入的工具名。不在裡面的一律略過(見 `CAMPUS_WEB_ALLOWED_TOOLS`)。
         allowlist_env: 覆寫這份白名單的環境變數名,只用在 log 訊息裡。
+        explicitly_allowed: 環境變數明確列名的工具。MCP annotations 標明會寫入的工具
+            (destructiveHint=true 或 readOnlyHint=false)只有在這裡才載入,`allowed` 的預設名單不算。
     """
     if not url:
         return []
@@ -296,12 +329,16 @@ def load_mcp_tools(
     tools: list[BaseTool] = []
     not_allowed: list[str] = []
     denied: list[str] = []
+    marked_write: list[str] = []
     for remote in remote_tools:
-        if remote.name in DENIED_MCP_TOOLS:  # 先於 allowlist
+        if is_denied(remote.name):  # 先於 allowlist
             denied.append(remote.name)
             continue
         if remote.name not in allowed:
             not_allowed.append(remote.name)
+            continue
+        if marks_write(remote.metadata) and remote.name not in explicitly_allowed:
+            marked_write.append(remote.name)
             continue
         if remote.name in reserved:
             logger.error("MCP 工具 %r(%s)與已載入的工具同名,已略過。請對方改名。", remote.name, server)
@@ -316,6 +353,12 @@ def load_mcp_tools(
             "%s 列了也一樣。",
             server, sorted(denied), allowlist_env,
         )
+    if marked_write:
+        logger.warning(
+            "MCP server %s 的工具 %s 的 annotations 標明會寫入(destructiveHint 或 readOnlyHint=false),"
+            "預設名單不算數,只有 %s 明確列名才載入,已略過。",
+            server, sorted(marked_write), allowlist_env,
+        )
     if not_allowed:
         logger.warning(
             "MCP server %s 提供了不在白名單的工具 %s,已略過(白名單:%s)。名稱對不上就用 %s 覆寫;"
@@ -329,7 +372,7 @@ def load_mcp_tools(
 
 def campus_web_tools(reserved_names: Iterable[str] = ()) -> list[BaseTool]:
     """依 `CAMPUS_WEB_MCP_URL` 載入校內網站工具;未設定就是空清單。"""
-    return load_mcp_tools(CAMPUS_WEB_MCP_URL, reserved_names)
+    return load_mcp_tools(CAMPUS_WEB_MCP_URL, reserved_names, explicitly_allowed=CAMPUS_WEB_EXPLICIT_TOOLS)
 
 
 # ── Moodle:使用者本人的資料,每位使用者自己登入 ─────────────────────────────
@@ -379,6 +422,7 @@ def moodle_tools(reserved_names: Iterable[str] = (), url: str | None = None) -> 
         auth=MOODLE_AUTH,
         allowed=MOODLE_ALLOWED_TOOLS,
         allowlist_env="MOODLE_TOOL_ALLOWLIST",
+        explicitly_allowed=MOODLE_EXPLICIT_TOOLS,
     )
 
 
