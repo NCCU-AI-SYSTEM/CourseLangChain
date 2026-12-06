@@ -40,6 +40,21 @@ ERROR_MESSAGE = "系統暫時無法處理您的要求,請稍後再試。"
 EMPTY_MESSAGE = "這次沒能組出回覆,請換個問法再試一次。"
 
 
+class AgentFailure(str):
+    """L2 擋下的失敗:給使用者看的友善訊息,加上錯誤代碼(`describe_failure` 的第二個值)。
+
+    串流路徑用它標明「這則不是回答,是失敗」,app.py 據此送出錯誤事件(帶 error 與
+    request_id),前端才會顯示錯誤樣式與錯誤編號。它本身是 str,不認得它的呼叫端照樣當文字處理。
+    """
+
+    code: str
+
+    def __new__(cls, message: str, code: str) -> "AgentFailure":
+        obj = super().__new__(cls, message)
+        obj.code = code
+        return obj
+
+
 def describe_failure(exc: BaseException) -> tuple[str, str]:
     """把 agent 執行中的例外轉成 `(給使用者的訊息, 錯誤代碼)`。
 

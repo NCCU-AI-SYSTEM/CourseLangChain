@@ -12,6 +12,7 @@
 
 from .agent_wrapper import (
     EMPTY_MESSAGE,
+    AgentFailure,
     TIMEOUT_MESSAGE,
     SafeAgentExecutor,
     describe_failure,
@@ -35,6 +36,7 @@ __all__ = [
     "describe_failure",
     "TIMEOUT_MESSAGE",
     "EMPTY_MESSAGE",
+    "AgentFailure",
     "HarnessError",
     "SanitizationError",
     "OutputValidationError",
