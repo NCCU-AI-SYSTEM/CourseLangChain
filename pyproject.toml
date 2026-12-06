@@ -25,6 +25,9 @@ dependencies = [
     "pyyaml>=6.0",
     "rank-bm25>=0.2.2",
     "sentence-transformers>=5.3.0",
+    # GlitchTip error reports; 3.x replaced send_default_pii and include_local_variables
+    # with data_collection, see observability/sentry_setup.py before upgrading
+    "sentry-sdk[fastapi]>=2.75.0,<3",
     "streamlit>=1.55.0",
     "torch>=2.10.0",
     "torchvision>=0.25.0",
