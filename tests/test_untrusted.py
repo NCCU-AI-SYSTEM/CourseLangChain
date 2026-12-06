@@ -133,31 +133,32 @@ def test_prompt_rules() -> None:
     check(not v.ok and v.failed == "system_prompt_leak", f"規則在 agent 實際使用的 prompt 裡(V3 判定:{v.failed})")
 
 
-def test_course_detail_wiring() -> None:
-    print("[課綱工具:自由文字包進標記,課程基本資料不包]")
+def test_course_info_wiring() -> None:
+    print("[課程資料工具:大綱內容包進標記,課程基本資料不包]")
     try:
         import psycopg2
 
-        from paths import COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL
+        from paths import DATABASE_URL
 
-        conn = psycopg2.connect(DATABASE_URL)
+        conn = psycopg2.connect(DATABASE_URL, connect_timeout=3)
         cur = conn.cursor()
-        cur.execute("SELECT id FROM public.course WHERE y=%s AND s=%s AND evaluation <> '' ORDER BY id LIMIT 1",
-                    (COURSE_YEAR, COURSE_SEMESTER))
+        cur.execute("SELECT c.id FROM public.course c JOIN v4.course v ON v.course_id = c.id "
+                    "WHERE c.objective <> '' ORDER BY c.id LIMIT 1")
         cid = cur.fetchone()[0]
         conn.close()
     except Exception:  # noqa: BLE001
-        skip("連不上 PostgreSQL")
+        skip("連不上 PostgreSQL 或沒有 v4 資料")
         return
-    from tools.course_detail import course_detail_tool
+    from tools.course_info_tool import course_info_tool
 
-    out = course_detail_tool.invoke({"course_name": "", "course_id": cid})
+    out = course_info_tool.invoke({"course_ids": cid, "fields": "grading, objective"})
     m = _OPEN.search(out)
     check(m is not None and _CLOSE.search(out) is not None, f"課號 {cid} 的輸出有外部資料標記")
     if m:
         before, inside = out[: m.start()], out[m.end():]
         check(f"課程編號：{cid}" in before, "課程編號在標記外(資料庫欄位,不是教師撰寫的文字)")
-        check("## 評分方式" in inside and "## 評分方式" not in before, "評分方式在標記內")
+        check("課程目標" in inside and "課程目標" not in before, "課程目標在標記內")
+        check("評分" in inside and "評分" not in before, "評分在標記內")
 
 
 if __name__ == "__main__":
@@ -167,7 +168,7 @@ if __name__ == "__main__":
     test_directive_obfuscation()
     test_redaction()
     test_prompt_rules()
-    test_course_detail_wiring()
+    test_course_info_wiring()
     # MCP 工具的接線在 tests/test_mcp_tools.py 對真的 stub server 驗
     print(f"\n結果:{_PASS} passed, {_FAIL} failed, {_SKIP} skipped")
     raise SystemExit(1 if _FAIL else 0)
