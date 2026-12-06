@@ -109,7 +109,7 @@ def parse_transcript(data: Any, current_term: str = "") -> dict:
         }
         —— 不含任何姓名 / 學號 / 排名 / 分數。
 
-        `code` 是 9 碼課號(= COURSE.subNum),可直接比對 `query_courses_tool`
+        `code` 是 9 碼課號(= COURSE.subNum),可直接比對 `retrieve_tool`
         回傳的 13 碼 `course_id` 後 9 碼;來源缺 `courseCode` 時為空字串。
     """
     d = _unwrap(data)
