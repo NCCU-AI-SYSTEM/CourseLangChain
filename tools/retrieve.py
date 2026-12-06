@@ -632,13 +632,19 @@ def _low_flags(result, top_k: int) -> list[bool]:
 
 
 def _evidence_line(h, c, result, engine, low: bool) -> str:
+    """The 命中依據 line; a bug here drops the line, never the answer."""
     from course_search import relevance
 
-    assessment = getattr(engine, "assessment", None)
-    parts = relevance.evidence(h, c, assessment(h.course_id) if assessment else None, result.plan,
-                               list(getattr(result, "expansions", None) or []),
-                               relevance.by_named_teacher(getattr(result, "diag", None)))
-    return relevance.card_line(parts, low)
+    try:
+        assessment = getattr(engine, "assessment", None)
+        parts = relevance.evidence(h, c, assessment(h.course_id) if assessment else None, result.plan,
+                                   list(getattr(result, "expansions", None) or []),
+                                   relevance.by_named_teacher(getattr(result, "diag", None)))
+        return relevance.card_line(parts, low)
+    except Exception as e:  # noqa: BLE001
+        # the type only: a message could carry the student's topic words
+        logger.warning("evidence line skipped (bug, %s) for %s", type(e).__name__, h.course_id)
+        return relevance.card_line([], low)
 
 
 def format_v4(result, engine, top_k: int) -> str:

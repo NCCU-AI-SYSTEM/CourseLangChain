@@ -63,7 +63,7 @@ def test_lines_parse_back_and_notes_are_skipped():
     assert lines[3] == "  限本系（加簽可解）；符合：星期、避開時段；偏好依據：給分 4/5（加分 +0.50）"
     assert lines[4] == "  命中依據：課名含 統計"
     assert lines[6] == "  大綱未註明評分方式：無法確認是否符合；偏好依據：沒有這些面向的資料"
-    assert lines[7] == "  命中依據：課名與每週主題沒有 統計"
+    assert lines[7] == "  命中依據：課名沒有 統計，大綱沒有列每週主題"     # the fake has no weekly topics
     parsed = R.parse_formatted_docs("\n".join(lines))
     assert [c["course_id"] for c in parsed] == ["1151303001001", "1151703834001"]
     assert parsed[0] == {"course_id": "1151303001001", "name": "統計學（一）", "time": "三234",
@@ -308,7 +308,7 @@ def test_card_shows_evidence_and_the_low_word_without_numbers():
     assert lines[2].startswith("1. 統計學（一）｜course_id: 1151303001001")
     assert lines[3] == "  命中依據：課名含 統計"
     assert lines[4].startswith("2. 自然語言處理｜course_id: 1151703834001")
-    assert lines[5] == "  命中依據：低相關；課名與每週主題沒有 統計，只是語意相近"
+    assert lines[5] == "  命中依據：低相關；課名沒有 統計，大綱沒有列每週主題，只是語意相近"
     for number in ("0.82", "0.91", "0.40", "0.41", "0.12", "1.91"):
         assert number not in text, number
 
@@ -342,6 +342,18 @@ def test_evidence_line_echoing_the_query_adds_no_grounding_fact():
     assert all(f.course_id != "1151000000009" for f in R._grounding_facts(text))
     # today the topic is split on spaces and commas before it is shown; the skip does not rely on that
     assert R._premise_facts("  命中依據：低相關；課名含 統計。" + fake) == []
+
+
+def test_a_broken_evidence_line_does_not_cost_the_answer():
+    from course_search import relevance as RV
+
+    orig = RV.evidence
+    RV.evidence = lambda *a, **k: 1 / 0
+    try:
+        text = R.format_v4(_result(_scored_hits(), plan=Plan(need="統計")), FakeEngine(), 10)
+    finally:
+        RV.evidence = orig
+    assert "命中依據" not in text and len(R.parse_formatted_docs(text)) == 2
 
 
 def test_no_evidence_line_for_a_search_by_conditions_alone():
