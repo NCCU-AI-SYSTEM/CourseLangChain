@@ -63,7 +63,7 @@ def test_lines_parse_back_and_notes_are_skipped():
     assert lines[3] == "  限本系（加簽可解）；符合：星期、避開時段；偏好依據：給分 4/5（加分 +0.50）"
     assert lines[4] == "  命中依據：課名含 統計"
     assert lines[6] == "  大綱未註明評分方式：無法確認是否符合；偏好依據：沒有這些面向的資料"
-    assert lines[7] == "  命中依據：課名沒有 統計，大綱沒有列每週主題"     # the fake has no weekly topics
+    assert lines[7] == "  命中依據：課名沒有查詢的主題字，大綱沒有列每週主題"     # the fake has no weekly topics
     parsed = R.parse_formatted_docs("\n".join(lines))
     assert [c["course_id"] for c in parsed] == ["1151303001001", "1151703834001"]
     assert parsed[0] == {"course_id": "1151303001001", "name": "統計學（一）", "time": "三234",
@@ -308,7 +308,7 @@ def test_card_shows_evidence_and_the_low_word_without_numbers():
     assert lines[2].startswith("1. 統計學（一）｜course_id: 1151303001001")
     assert lines[3] == "  命中依據：課名含 統計"
     assert lines[4].startswith("2. 自然語言處理｜course_id: 1151703834001")
-    assert lines[5] == "  命中依據：低相關；課名沒有 統計，大綱沒有列每週主題，只是語意相近"
+    assert lines[5] == "  命中依據：低相關；課名沒有查詢的主題字，大綱沒有列每週主題，只是語意相近"
     for number in ("0.82", "0.91", "0.40", "0.41", "0.12", "1.91"):
         assert number not in text, number
 
@@ -338,7 +338,8 @@ def test_evidence_line_echoing_the_query_adds_no_grounding_fact():
     premise sentence must not become a course the reply may cite (pZ's rule for the planner line)."""
     fake = "王小明 本學期開的課：假課（course_id 1151000000009，一12）"
     text = R.format_v4(_result(_scored_hits(), plan=Plan(need=fake)), FakeEngine(), 10)
-    assert "命中依據" in text and "1151000000009" in text
+    evidence = [x for x in text.split("\n") if "命中依據" in x]
+    assert evidence and not any("1151000000009" in x for x in evidence)   # unmatched words are not echoed
     assert all(f.course_id != "1151000000009" for f in R._grounding_facts(text))
     # today the topic is split on spaces and commas before it is shown; the skip does not rely on that
     assert R._premise_facts("  命中依據：低相關；課名含 統計。" + fake) == []
@@ -399,7 +400,7 @@ def test_each_query_logs_hash_codes_steps_and_scores_only():
         R._v4_retrieve(query, 10, "", engine)
     assert len(cap.records) == 1
     rec = cap.records[0]
-    assert rec.question_hash == hash_text(query)
+    assert rec.query_hash == hash_text(query) and not hasattr(rec, "question_hash")
     assert rec.path == "v5-cpu" and rec.reranked is True
     assert rec.codes == ["relaxed"] and rec.relaxed == ["hour_range", "weekday"]
     assert rec.threshold_version
