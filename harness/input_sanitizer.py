@@ -106,7 +106,7 @@ def _strip_format_chars(text: str) -> str:
     return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
 
 
-def _normalize(text: str) -> str:
+def normalize_for_matching(text: str) -> str:
     """偵測用:NFKC(全形轉半形)+ 移除格式字元。"""
     return _strip_format_chars(unicodedata.normalize("NFKC", text))
 
@@ -144,7 +144,7 @@ def sanitize_input(raw: str) -> tuple[str, bool]:
     if len(text) > MAX_INPUT_LENGTH:
         text = text[:MAX_INPUT_LENGTH]
 
-    if is_injection(_normalize(text)):
+    if is_injection(normalize_for_matching(text)):
         return "", False
 
     return text, True
