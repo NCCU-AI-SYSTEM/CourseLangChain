@@ -37,6 +37,7 @@ from paths import (
     SQLITE_DEPRECATION_MSG,
     USE_SQLITE,
 )
+from tools.course_code import is_course_id
 from utils.zh_tokenize import tokenize
 
 from .registry import register_tool
@@ -174,7 +175,8 @@ _LINE_RE = re.compile(
 def parse_formatted_docs(text: str) -> list[dict]:
     """把 retrieve_tool 的輸出解析回結構化課程清單;解析不到的行直接略過。
 
-    只收「13 碼純數字」的 course_id:工具也可能回「找不到符合條件的課程。」或
+    只收合乎 tools/course_code.COURSE_ID 的 course_id(13 碼,科目代號可含大寫字母,
+    例 1151044M01001):工具也可能回「找不到符合條件的課程。」或
     「ERROR: ...」,那些行對不上格式就自然被濾掉,不會送出半成品給前端。
     """
     courses: list[dict] = []
@@ -183,7 +185,7 @@ def parse_formatted_docs(text: str) -> list[dict]:
         if not m:
             continue
         course_id = m.group("course_id")
-        if not (course_id.isdigit() and len(course_id) == 13):
+        if not is_course_id(course_id):
             continue
         courses.append(
             {

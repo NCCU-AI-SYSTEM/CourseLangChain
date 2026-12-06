@@ -23,6 +23,7 @@ from paths import (
     SQLITE_DEPRECATION_MSG,
     USE_SQLITE,
 )
+from tools import course_code
 from tools.scheduler import CourseSlot, has_conflict, make_course
 
 # session_id -> 已排定的 course_id 清單(保序)
@@ -119,11 +120,12 @@ def normalize_course_id(raw: str | None, term: str | None = None) -> str:
     全校課程查詢系統顯示的是 **9 碼科目代號**,但課表用的是 **13 碼**(4 碼學期 + 9 碼)。
     使用者直接複製 9 碼貼進面板時,用選單選的學期把前綴補上。
 
-    - 9 碼純數字 → 補上 term(沒給就用目前系統鎖定的學期)
+    - 先去空白、轉大寫(資料庫的課號一律大寫)
+    - 9 碼科目代號(可含大寫字母,如 044M01001、ZU1850001)→ 補上 term(沒給就用目前系統鎖定的學期)
     - 其他一律原樣回傳:13 碼本身已含學期前綴;長度不對的就交給 _fetch_course 回「找不到」
     """
-    cid = "".join(str(raw or "").split())
-    if len(cid) == 9 and cid.isdigit():
+    cid = course_code.clean(raw)
+    if course_code.is_subject_code(cid):
         prefix = "".join(str(term or "").split()) or f"{COURSE_YEAR}{COURSE_SEMESTER}"
         return f"{prefix}{cid}"
     return cid

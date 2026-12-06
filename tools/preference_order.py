@@ -36,6 +36,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
+from . import course_code
 from .registry import register_tool
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -92,9 +93,11 @@ def _fmt_term(term: str) -> str:
 
 
 def _subject_code(course_id: str) -> str:
-    """13 碼 course_id 去掉學期前綴,留 9 碼科目代號 —— 用它跨學期比對同一門課。"""
-    cid = re.sub(r"\D", "", course_id or "")
-    return cid[4:] if len(cid) == 13 else ""
+    """13 碼 course_id 去掉學期前綴,留 9 碼科目代號 —— 用它跨學期比對同一門課。
+
+    科目代號可含大寫字母(044M01001),不能用「只留數字」的方式清理。
+    """
+    return course_code.subject_code(course_id)
 
 
 def _match_official(course_name: str, course_id: str) -> list[dict]:
