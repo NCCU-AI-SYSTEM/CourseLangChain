@@ -29,13 +29,15 @@ COURSES = {c.course_id: c for c in [
 
 
 class FakeEngine:
+    runtime = SimpleNamespace(device="cpu")
+
     def __init__(self, result=None, aspects=None):
         self.result, self.calls, self.aspects = result, [], aspects or {}
 
     def course(self, cid):
         return COURSES.get(cid)
 
-    def query(self, text, top_k, profile):
+    def query(self, text, top_k, profile, planned=None):
         self.calls.append((text, top_k, profile))
         return self.result
 
@@ -107,13 +109,14 @@ def test_tool_passes_the_sentence_and_the_session_profile():
 
 
 def test_tool_errors_are_reported_not_raised():
+    """A fixed message for the agent; the exception (db down) goes to the log only."""
     class Broken(FakeEngine):
-        def query(self, *a):
+        def query(self, *a, **k):
             raise RuntimeError("db down")
 
     R._engine = Broken()
     try:
-        assert R._retrieve_tool_v4.invoke({"query": "統計學"}) == "ERROR: 檢索時發生錯誤:db down"
+        assert R._retrieve_tool_v4.invoke({"query": "統計學"}) == R.UNAVAILABLE
     finally:
         R._engine = None
 
