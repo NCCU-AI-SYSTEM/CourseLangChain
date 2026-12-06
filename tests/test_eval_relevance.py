@@ -3,7 +3,7 @@
     uv run python -m tests.test_eval_relevance
 """
 from tests._eval_relevance import (bootstrap, check_prefix, choose_threshold, flag_stats, judged_questions,
-                                   load_labels, samples, unjudged)
+                                   load_labels, samples, stale_questions, unjudged)
 from tests._runner import raises, run
 
 GOLD = [{"qid": "r010", "ref": {"need": "機器學習"}}, {"qid": "r011", "ref": {"need": "機器學習"}},
@@ -21,6 +21,17 @@ def test_qrels_win_over_the_cache_and_the_cache_is_keyed_by_the_gold_need():
     assert lab[("r011", "1142000000001")] == 1                 # same need, from the cache
     assert lab[("r010", "1142000000002")] == 0                 # unparseable counts as 0
     assert ("r010", "1142000000003") not in lab and ("r010", "1142000000004") not in lab
+
+
+def test_qrels_of_a_question_whose_need_changed_are_not_used():
+    """r162's gold need changed after the qrels were made (11/29-30 reconciliation): its old grades
+    judged another need, so the cache under the current need is used instead."""
+    old_gold = [{"qid": "r010", "ref": {"need": "機器學習"}}, {"qid": "r011", "ref": {"need": "機器學習、統計"}}]
+    qrels = [{"qid": "r010", "course_id": "a", "grade": 3}, {"qid": "r011", "course_id": "a", "grade": 0}]
+    cache = [("qwen3:14b", "umbrela-zh-v1", "機器學習", "a", 2)]
+    lab = load_labels(qrels, GOLD, cache, qrels_gold=old_gold)
+    assert lab[("r010", "a")] == 3 and lab[("r011", "a")] == 2
+    assert stale_questions(GOLD, old_gold) == {"r011"}
 
 
 def test_only_questions_with_a_gold_topic_are_judged():
