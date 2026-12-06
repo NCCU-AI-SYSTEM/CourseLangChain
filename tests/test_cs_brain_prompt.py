@@ -54,11 +54,44 @@ def test_v4_prompt_searches_before_asking():
     a = _agent("v4")
     p = a["v4"]
     rule = p[p.index("## B1."):p.index("## C.")]
-    for word in ("個經", "哪個老師好", "retrieve_tool", "不要先反問", "查無結果", "補充", "規劃器解讀", "不要列表格"):
+    for word in ("個經", "哪個老師好", "retrieve_tool", "不要先反問", "補充", "vague", "不要列表格"):
         assert word in rule, word
     for word in ("my_schedule_tool", "Moodle", "user_profile_tool"):
         assert word in rule, word
     assert "## B1." not in a["legacy"]
+
+
+def test_v4_prompt_maps_every_reason_code_to_an_action():
+    """P0-1: retrieve_tool's status line replaces the blanket 抱歉 reply. Every code the tool can emit
+    has one line saying how the reply opens; the 抱歉 sentence stays only for the other tools, so the
+    E and Moodle sections that say they override it still point at something."""
+    from course_search.status import ALL
+
+    a = _agent("v4")
+    p = a["v4"]
+    rules = p[p.index("# 通用規則"):]
+    assert "檢索狀態" in rules
+    for code in ALL:
+        assert code in rules, code
+    for word in ("前提檢查", "條件檢查", "未符合", "不要只說抱歉"):
+        assert word in rules, word
+    # pY 2026/12/06: several codes at once need an order; no_candidates comes from the hard filters only,
+    # so the reply names that limit instead of asking to relax a condition; premise courses carry only
+    # name, id and time, so nothing else may be added to them.
+    for word in ("先後", "course_detail_tool", "不要叫學生放寬條件", "沒有課可以舉例", "稍後再試"):
+        assert word in rules, word
+    # The unavailable rule names retrieve_tool's own message: harness-v2 (#18) also writes tool results
+    # that start with ERROR (an interrupted call: call the tool again), which must not read as unavailable.
+    from agents.brain_agent import INTERRUPTED_TOOL_RESULT
+    from tools.retrieve import UNAVAILABLE
+
+    assert UNAVAILABLE.split("，")[0] in rules                       # ERROR: 課程檢索暫時無法使用
+    assert INTERRUPTED_TOOL_RESULT.split("，")[0] not in rules and "ERROR 開頭" not in rules
+    order = [rules.index(c) for c in ("named_teacher_missing", "no_candidates", "relaxed", "out_of_scope")]
+    assert order == sorted(order)
+    assert "retrieve_tool 以外" in rules and "抱歉,沒有找到符合條件的課程" in rules
+    assert "檢索狀態" not in a["legacy"]                              # legacy prompt unchanged
+    assert "直接回覆「抱歉,沒有找到符合條件的課程」" in a["legacy"]
 
 
 def test_v4_prompt_does_not_repeat_the_retrieve_tool_schema():
