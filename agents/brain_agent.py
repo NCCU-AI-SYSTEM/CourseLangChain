@@ -110,14 +110,14 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
      (如「幫我排 12 學分的課,避開週五」「我想修 AI 相關的課排成課表」)。
 動作(course_id 是橋樑):
 0.(可選,個人化)若使用者要個人化排課、或提到自身修課狀況 → 先 user_profile_tool。
-   - 有拿到 profile:用其「學分」推算 min/max、把「已修過 + 本學期已選」當排除清單(別把這些課排進去),畢業缺口可當 query 的關鍵字方向。
-     排除以 profile 給的「排除課號」為準:course_id 的**後 9 碼**等於任一排除課號,就是使用者修過的同一門課,不可排進課表。
+   - 有拿到 profile:用其「學分」推算 min/max,畢業缺口可當 query 的關鍵字方向。
+     已修過與本學期已選的課,retrieve_tool 和 schedule_tool 會自動排除,你不必自己比對課號。
    - 回「未提供成績單」就忽略這步,照常排課,不要追問使用者要資料。
 1. retrieve_tool(keyword, top_k=20) 取得候選課程清單(內含每門的 course_id)
    - 排課要多一點候選才排得開,top_k 建議設 20
    - 使用者指定課程類別(如「排 3 門通識」)或時段(如「只要下午的課」)→ 先 text_to_sql_tool 取得篩選代號,
      帶入 retrieve_tool 的 sql_filter;只是要避開某幾天,用 schedule_tool 的 avoid_weekdays 即可
-2. 從上一步結果把要納入的 course_id 用逗號接起來(若有排除清單,先比對後 9 碼剔除已修/已選的課),呼叫
+2. 從上一步結果把要納入的 course_id 用逗號接起來,呼叫
    schedule_tool(course_ids, min_credits, max_credits, avoid_weekdays)
    - 使用者給「18 學分」這類單一數字時,可設 min_credits 略低、max_credits 等於該值(如 15 與 18)
    - 沒講避開星期就傳空字串
