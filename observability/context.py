@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import uuid
 from contextvars import ContextVar
 from urllib.parse import quote, quote_plus
@@ -23,6 +24,10 @@ request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 _secrets: ContextVar[tuple[str, ...]] = ContextVar("secrets", default=())
 session_hash: ContextVar[str | None] = ContextVar("session_hash", default=None)
 route: ContextVar[str | None] = ContextVar("route", default=None)
+# Set when this request's answer is over: answered, stopped by the student, or timed out (L2). Tool
+# threads keep running after the answer task is cancelled; work they have not started yet checks this
+# and drops itself (a queued planner request, course_search/planner_gate.py). None outside an answer.
+answer_over: ContextVar[threading.Event | None] = ContextVar("answer_over", default=None)
 
 # What we accept from X-Request-ID (nginx sends its own $request_id, 32 hex characters).
 # Anything else is replaced, so a client cannot write arbitrary text into the logs.

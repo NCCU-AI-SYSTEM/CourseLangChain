@@ -24,7 +24,7 @@ import threading
 import time
 from typing import Any
 
-from observability.context import question_fields
+from observability.context import answer_over, question_fields
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,11 @@ def describe_failure(exc: BaseException) -> tuple[str, str]:
     錯誤代碼給 log / telemetry 用;訊息不含例外內容 —— 例外字串可能帶著
     內部網址、SQL、檔案路徑,不該出現在使用者畫面上。
     """
+    # 自己帶錯誤代碼與訊息的例外(規劃器忙碌 planner_busy、planner_unavailable,見
+    # course_search/planner_gate.py):訊息是寫好給學生看的,不含例外內容
+    code, message = getattr(exc, "failure_code", None), getattr(exc, "user_message", None)
+    if isinstance(code, str) and isinstance(message, str):
+        return message, code
     # GraphRecursionError(步數超限)給「把問題拆小」的建議,而不是一般錯誤
     if "Recursion" in type(exc).__name__:
         return RECURSION_MESSAGE, "recursion_limit"
@@ -118,9 +123,13 @@ class SafeAgentExecutor:
         # daemon thread:逾時可提早返回,且不阻擋程序結束(背景殘留任務自行結束)
         # copy_context:執行緒不會自動繼承 contextvars,不複製的話這一輪的 log 沒有 request_id
         ctx = contextvars.copy_context()
+        # 這一題結束時 set(含逾時後執行緒還在跑的情況):還在排隊的規劃器請求就不送出
+        over = threading.Event()
+        ctx.run(answer_over.set, over)
         worker = threading.Thread(target=ctx.run, args=(_invoke,), daemon=True)
         worker.start()
         worker.join(self.timeout_sec)
+        over.set()
 
         try:
             if worker.is_alive():

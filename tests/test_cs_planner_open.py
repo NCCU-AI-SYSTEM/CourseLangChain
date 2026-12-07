@@ -17,14 +17,7 @@ def test_rules_supply_conditions_and_units_are_cleaned():
     assert p.cond.must == {"weekday": [3], "slot": [{"weekday": [3], "hour_range": [13, 18], "fit": "overlap"}],
                            "unit": ["法律"]}
     assert p.cond.must_not == {"hour_range": [8, 9]}
-    assert p.prefs == [{"aspect": "workload", "want": "low"}] and p.ok
-
-
-def test_unparsable_reply_keeps_rule_conditions():
-    p = to_plan(None, "週五晚上的通識", UNITS, 0.1)
-    assert not p.ok and p.need == "週五晚上的通識"
-    assert p.cond.must == {"weekday": [5], "slot": [{"weekday": [5], "hour_range": [18, 24], "fit": "overlap"}],
-                           "kind_ge": ["通識"]}
+    assert p.prefs == [{"aspect": "workload", "want": "low"}]
 
 
 def test_assessment_rules_still_apply():

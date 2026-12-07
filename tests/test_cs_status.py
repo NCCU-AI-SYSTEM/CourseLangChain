@@ -13,7 +13,6 @@ from course_search.status import (
     NO_CANDIDATES,
     OK,
     OUT_OF_SCOPE,
-    PLANNER_FAILED,
     RELAXED,
     VAGUE,
     is_vague,
@@ -24,8 +23,8 @@ from course_search.status import (
 from tests._runner import run
 
 
-def _codes(plan=None, n_hits=5, relaxed=(), premise=(), planner_error=""):
-    return reason_codes(plan or Plan(need="統計"), n_hits, list(relaxed), list(premise), planner_error)
+def _codes(plan=None, n_hits=5, relaxed=(), premise=()):
+    return reason_codes(plan or Plan(need="統計"), n_hits, list(relaxed), list(premise))
 
 
 def test_plain_search_is_ok():
@@ -66,9 +65,25 @@ def test_out_of_scope_wins_over_vague():
     assert _codes(Plan(need="統計", intents=["search", "out_of_scope"])) == [OK]
 
 
-def test_planner_failure_is_not_vague():
-    """With the planner down the plan is the raw sentence and the rules; that is not a vague question."""
-    assert _codes(Plan(ok=False), planner_error="HTTP 500") == [PLANNER_FAILED]
+def test_textbook_questions_stay_out_of_scope():
+    """課本 is a question about one course's materials (p15 planner comparison, r209): with the
+    planner's out_of_scope tag it stays out_of_scope even when the planner filled a topic or a
+    course name."""
+    for q, plan in (("微積分要買課本嗎", Plan(named_course="微積分", intents=["out_of_scope"])),
+                    ("這門課的課本可以用舊版的嗎", Plan(need="課本", intents=["out_of_scope"])),
+                    ("教科書去哪裡買", Plan(need="教科書", intents=["out_of_scope"]))):
+        assert reason_codes(plan, 5, [], [], query=q) == [OUT_OF_SCOPE], q
+
+
+def test_courses_using_a_textbook_are_still_a_search():
+    """Asking for courses that use a book is a search: the out_of_scope tag does not block it."""
+    for q, plan in (("有用到 Campbell 課本的生物課", Plan(need="生物", intents=["out_of_scope"])),
+                    ("有哪些課用原文課本", Plan(intents=["out_of_scope"])),
+                    ("推薦不用買課本的通識", Plan(intents=["out_of_scope"])),
+                    ("想修用中文教科書的統計", Plan(need="統計", intents=["out_of_scope"]))):
+        assert OUT_OF_SCOPE not in reason_codes(plan, 5, [], [], query=q), q
+    # without the tag nothing changes: the rule only reads sentences the planner called out_of_scope
+    assert reason_codes(Plan(need="生物"), 5, [], [], query="用 Campbell 課本的生物課") == [OK]
 
 
 def test_status_line_round_trip():
