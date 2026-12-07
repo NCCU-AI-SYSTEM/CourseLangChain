@@ -159,6 +159,17 @@ def test_grading():
     assert "大綱未註明" in out
 
 
+def test_grading_label_kept_up_to_40_chars():
+    # 驗收 b1:評分項目名稱 20 字就截斷,模型把「…」後面的內容猜錯;放寬到 40 字,超過才截
+    label40 = "課堂參與與討論含每週閱讀心得" * 3  # 14 字 x 3 = 42,取前 40
+    label40 = label40[:40]
+    assert len(label40) == 40
+    out = _one(("basic", "grading"), eval_items=[{"label": label40, "pct": 20.0}])
+    assert f"{label40} 20%" in out
+    out = _one(("basic", "grading"), eval_items=[{"label": label40 + "多", "pct": 20.0}])
+    assert label40[:39] + "… 20%" in out and label40 + "多" not in out
+
+
 def test_teaching():
     out = _one(("basic", "teaching"))
     assert "講述 60%" in out and "討論 20%" in out and "數位" not in out

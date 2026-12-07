@@ -61,6 +61,7 @@ _UNSTATED = "大綱未註明"
 
 _WEEKLY_LIMIT = 18
 _TEXT_LIMIT = 60
+_LABEL_LIMIT = 40   # 評分項目名稱;20 字時模型會去猜「…」後面的內容(驗收 b1)
 
 # 面向 -> (中文名, 來源)。只收 scheduling_test 人工核對過的面向(LAB_NOTEBOOK 2026/10/18):
 # 評鑑抽出的 grading 3/3 不符、attendance 2/3 不符,所以 grading 不輸出,
@@ -201,8 +202,8 @@ def _basic(cid: str, c: dict) -> list[str]:
 def _grading(c: dict, items: list[dict]) -> list[str]:
     if not items or not c.get("eval_reliable"):
         return ["- 評分: 大綱未註明"]
-    parts = [f"{_cut(i.get('label'), 20)} {_num(i['pct'])}%" if i.get("pct") is not None
-             else _cut(i.get("label"), 20) for i in items]
+    parts = [f"{_cut(i.get('label'), _LABEL_LIMIT)} {_num(i['pct'])}%" if i.get("pct") is not None
+             else _cut(i.get("label"), _LABEL_LIMIT) for i in items]
     return ["- 評分: " + "、".join(parts)]
 
 
