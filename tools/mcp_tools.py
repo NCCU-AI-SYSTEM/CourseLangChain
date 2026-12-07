@@ -117,7 +117,7 @@ MOODLE_STATUS = "正在查詢你的 Moodle…"
 
 # 開機時取工具清單的上限:對方服務沒開時要快點放棄,不能讓後端卡在啟動。
 _LOAD_TIMEOUT_SEC = 10.0
-# 單次工具呼叫的 HTTP 逾時。對方若是「檢索 + LLM 生成」會比純檢索慢很多,抓寬一點。
+# 單次工具呼叫的 HTTP 逾時預設值;各 server 可用 `load_mcp_tools(timeout=...)` 覆寫(Moodle 見下一個常數)。
 _CALL_TIMEOUT_SEC = 60.0
 # Moodle 每次呼叫都要重走一次 SSO 登入,作業清單還要逐份查繳交狀態,再寬一點。
 _MOODLE_CALL_TIMEOUT_SEC = 120.0
