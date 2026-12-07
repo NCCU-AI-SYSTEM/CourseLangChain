@@ -36,7 +36,7 @@ from course_search.planner import Plan
 from course_search.planner_open import plan_open
 from course_search.premise import Premise
 from course_search.profile import from_session_profile
-from course_search.status import NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, reason_codes
+from course_search.status import NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, is_vague, reason_codes
 from course_search.store import StructBundle, load_struct_pg
 
 logger = logging.getLogger(__name__)
@@ -246,6 +246,11 @@ class CourseSearch:
         # 統計課 is a topic: no named lookup, no premise check (production 2026/12/07)
         plan = vet_named(plan, text, self.named_keys)
         plan, guess = resolve_teacher(plan, self.teacher_set, text)
+        if guess is not None and guess.chosen is None and not guess.candidates and is_vague(plan):
+            # 周一騰老師的課: no such teacher this term and nothing else to search by. Searching would
+            # send cards of arbitrary courses (pF 2026/12/07: 10 Monday courses), so nothing is listed.
+            codes = reason_codes(plan, 0, [], [NAMED_TEACHER_UNCLEAR], planner_error, query=text)
+            return Result(plan, [], "", planner_error, codes, None, SearchDiag(), [], guess, None)
         try:
             sp = from_session_profile(profile) if profile else None
             identity = None

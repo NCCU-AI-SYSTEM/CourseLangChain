@@ -88,7 +88,7 @@ def reason_codes(plan: Plan, n_hits: int, relaxed: list[str], premise: list[str]
         codes.append(PLANNER_FAILED)
     elif _OUT_OF_SCOPE_INTENTS & set(plan.intents) and not is_searchable(plan, query):
         codes.append(OUT_OF_SCOPE)
-    elif is_vague(plan):
+    elif is_vague(plan) and NAMED_TEACHER_UNCLEAR not in premise:   # the student did name a teacher
         codes.append(VAGUE)
     return codes or [OK]
 
