@@ -239,7 +239,7 @@ def test_deny_list_names() -> None:
     from tools.mcp_tools import is_denied
 
     for name in ("submit_assignment", "Submit_Assignment", "SUBMIT_ASSIGNMENT", "submit_assignment ",
-                 " submit_assignment", "ｓｕｂｍｉｔ＿ａｓｓｉｇｎｍｅｎｔ", "submit​_assignment", "submit _assignment"):
+                 " submit_assignment", "ｓｕｂｍｉｔ＿ａｓｓｉｇｎｍｅｎｔ", "submit\u200b_assignment", "submit _assignment"):
         check(is_denied(name), f"擋下 {name!r}")
     for name in ("list_courses", "submit", "assignment", "list_assignments"):
         check(not is_denied(name), f"不擋 {name!r}")
@@ -315,28 +315,39 @@ def test_allowlist_config() -> None:
 
 
 def test_removed_campus_web() -> None:
-    """校內網站檢索 MCP 已整套移除:設了舊的環境變數也不會載入任何工具。"""
+    """校內網站檢索 MCP 已整套移除:設了舊的環境變數也不會載入任何工具。
+
+    匯入 agents.brain_agent 會在匯入時建 Brain Agent(要有 OPENAI_*),所以放進子程序:
+    環境不齊時只有這一組檢查失敗並印出原因,不會讓整支測試崩掉、後面的項目也跑不到。
+    """
     print("[校內網站 MCP 已移除]")
-    import importlib
-
-    from tools import mcp_tools
-
-    # `agents/__init__.py` 把 brain_agent 這個名字換成編好的 agent 物件,要用 importlib 才拿得到模組
-    brain_module = importlib.import_module("agents.brain_agent")
-
-    check(not hasattr(mcp_tools, "campus_web_tools"), "tools.mcp_tools 沒有 campus_web_tools")
-    check(not hasattr(brain_module, "_campus_web_prompt"), "brain_agent 模組沒有校內網站的 prompt 區塊")
     check(not os.path.exists(os.path.join(os.path.dirname(__file__), "..", "mcp_servers", "campus_web_stub.py")),
           "campus_web_stub.py 已刪除")
 
+    snippet = (
+        "import json, sys\n"
+        "import tools.mcp_tools as m\n"
+        "import agents.brain_agent  # 建 Brain Agent\n"
+        # `agents/__init__.py` 把 brain_agent 這個名字換成編好的 agent 物件,模組要從 sys.modules 拿
+        "b = sys.modules['agents.brain_agent']\n"
+        "print(json.dumps({\n"
+        "    'campus_web_tools': hasattr(m, 'campus_web_tools'),\n"
+        "    'campus_web_prompt': hasattr(b, '_campus_web_prompt'),\n"
+        "    'tools': sorted(b.brain_agent.nodes['tools'].bound.tools_by_name),\n"
+        "}))\n"
+    )
     env = {**os.environ, "CAMPUS_WEB_MCP_URL": "http://127.0.0.1:9/mcp", "MOODLE_MCP_URL": ""}
-    out = subprocess.run(
-        [sys.executable, "-c",
-         "import json, sys, agents.brain_agent; b = sys.modules['agents.brain_agent']; "
-         "print(json.dumps(sorted(b.brain_agent.nodes['tools'].bound.tools_by_name)))"],
-        env=env, capture_output=True, text=True, timeout=300,
-    ).stdout.strip().splitlines()
-    tools = json.loads(out[-1]) if out else []
+    proc = subprocess.run([sys.executable, "-c", snippet], env=env, capture_output=True, text=True, timeout=300)
+    lines = proc.stdout.strip().splitlines()
+    try:
+        result = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        check(False, f"子程序建不起 Brain Agent(rc={proc.returncode},需要 OPENAI_API_KEY、OPENAI_MODEL):"
+                     f"{proc.stderr.strip().splitlines()[-1:]}")
+        return
+    check(not result["campus_web_tools"], "tools.mcp_tools 沒有 campus_web_tools")
+    check(not result["campus_web_prompt"], "brain_agent 模組沒有校內網站的 prompt 區塊")
+    tools = result["tools"]
     check(bool(tools) and not any("campus" in n for n in tools),
           f"舊的 CAMPUS_WEB_MCP_URL 不再影響 agent 的工具(實際:{tools})")
 
