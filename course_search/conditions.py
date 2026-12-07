@@ -26,7 +26,7 @@ def course_categories(meta: dict) -> set[str]:
         cats.discard("必修")
     return cats
 
-DIMENSIONS = ("course_lang", "weekday", "hour_range", "point", "kind", "lmt_kind", "unit")
+DIMENSIONS = ("course_lang", "weekday", "hour_range", "slot", "point", "kind", "lmt_kind", "unit")
 
 CROSS_DOMAIN = "跨領域通識"
 
@@ -62,6 +62,17 @@ def _overlaps(sessions: list[dict], lo: int, hi: int) -> bool:
     return any(s["start"] < hi and s["end"] > lo for s in sessions)
 
 
+def _in_slot(s: dict, slot: dict) -> bool:
+    """One session on one of the slot's days and in its hours: inside them (within, a free window:
+    週五下午3點以後沒課) or touching them (overlap: 星期一晚上的課, and every exclusion)."""
+    lo, hi = slot["hour_range"]
+    if s["weekday"] not in slot["weekday"]:
+        return False
+    if slot.get("fit") == "within":
+        return lo <= s["start"] and s["end"] <= hi
+    return s["start"] < hi and s["end"] > lo
+
+
 def _dim_match(meta: dict, dim: str, value) -> bool | None:
     """True if the course has `value` on `dim`; None if the condition is empty."""
     if value is None or (isinstance(value, list) and not value):
@@ -74,6 +85,8 @@ def _dim_match(meta: dict, dim: str, value) -> bool | None:
     if dim == "hour_range":
         lo, hi = value[0], value[1]
         return _overlaps(meta.get("sessions", []), lo, hi)
+    if dim == "slot":   # slots in one list are alternatives (二 34 跟四 34 都空著)
+        return any(_in_slot(s, slot) for s in meta.get("sessions", []) for slot in value)
     if dim == "point":
         return float(meta.get("point") or 0) == float(value)
     if dim == "kind":
