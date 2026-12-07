@@ -129,5 +129,18 @@ def test_prompts_read_courses_with_course_info_only():
     assert "course_info_tool" in a["tools"] and "course_detail_tool" not in a["tools"]
 
 
+
+def test_prompts_compare_workload_with_all_three_fields():
+    """Acceptance c1 (hopelab, PR-A): asked which course is lighter, the model requested aspects only;
+    one course had no workload score and the model called it lighter. Comparing workload or difficulty
+    asks for aspects, grading and weekly together, and a missing score is said, not inferred."""
+    a = _agent("v4")
+    for name in ("v4", "legacy"):
+        c = a[name][a[name].index("## C."):a[name].index("## D2.")]
+        rule = next(line for line in c.splitlines() if "負擔" in line and "難度" in line)
+        for field in ("aspects", "grading", "weekly"):
+            assert field in rule, (name, field)
+        assert "沒有資料" in c and "不要推論" in c, name
+
 if __name__ == "__main__":
     run(globals())
