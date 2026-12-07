@@ -64,7 +64,7 @@ def cmd_plan(a) -> None:
 
 
 def cmd_run(a) -> None:
-    from tools.retrieve import format_v4, get_engine
+    from tools.retrieve import format_results, get_engine
 
     eng = get_engine()
     plans = pickle.loads(Path(a.plans).read_bytes())
@@ -76,7 +76,7 @@ def cmd_run(a) -> None:
                 "qid": qid, "codes": getattr(r, "codes", []), "ids": [h.course_id for h in r.hits],
                 "violated": [getattr(h, "violated", []) for h in r.hits],
                 "steps": [list(s) for s in diag.steps] if diag else [],
-                "text": format_v4(r, eng, 10)}, ensure_ascii=False) + "\n")
+                "text": format_results(r, eng, 10)}, ensure_ascii=False) + "\n")
 
 
 def _ok(q: dict, codes: list[str]) -> bool:

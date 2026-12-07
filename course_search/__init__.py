@@ -1,4 +1,4 @@
-"""Course search, v5 setting (SEARCH_BACKEND=v4): planner + rules, e5 dense, Qwen3 reranker on GPU.
+"""Course search: planner + rules, e5 dense, Qwen3 reranker on GPU.
 
 Ported from scheduling_test v5.0（2dd2834）: the query side of src/v4 and src/v5 (slots,
 planner_open). The data side was moved to CourseDataPrep prep.v4 from the same tag; the two

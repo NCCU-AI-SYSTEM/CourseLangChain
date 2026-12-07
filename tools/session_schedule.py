@@ -11,18 +11,9 @@
 """
 from __future__ import annotations
 
-import sqlite3
 import threading
-from warnings import deprecated
 
-from paths import (
-    COURSE_SEMESTER,
-    COURSE_YEAR,
-    DATA_DB,
-    DATABASE_URL,
-    SQLITE_DEPRECATION_MSG,
-    USE_SQLITE,
-)
+from paths import COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL
 from tools import course_code
 from tools.scheduler import CourseSlot, has_conflict, make_course
 
@@ -35,24 +26,11 @@ _LOCK = threading.Lock()
 MAX_COURSES = 30
 
 
-def _fetch_course(course_id: str, db_path: str = DATA_DB) -> CourseSlot | None:
+def _fetch_course(course_id: str) -> CourseSlot | None:
     """依 13 碼 id 取單門課;鎖當前學年學期,避免撈到歷年同名課。"""
     cid = str(course_id).strip()
-    row = _fetch_course_sqlite(cid, db_path) if USE_SQLITE else _fetch_course_pg(cid)
+    row = _fetch_course_pg(cid)
     return make_course(row[0], row[1], row[2], row[3], row[4]) if row else None
-
-
-@deprecated(SQLITE_DEPRECATION_MSG)
-def _fetch_course_sqlite(course_id: str, db_path: str):
-    conn = sqlite3.connect(db_path)
-    try:
-        return conn.execute(
-            "SELECT id, name, point, time, teacher FROM COURSE "
-            "WHERE id = ? AND y = ? AND s = ?",
-            (course_id, COURSE_YEAR, COURSE_SEMESTER),
-        ).fetchone()
-    finally:
-        conn.close()
 
 
 def _fetch_course_pg(course_id: str):
@@ -74,27 +52,15 @@ def _fetch_course_pg(course_id: str):
         conn.close()
 
 
-def available_terms(db_path: str = DATA_DB) -> list[dict]:
-    """回 data.db 裡**實際有課程資料**的學期(新到舊),供課表面板的學期選單使用。
+def available_terms() -> list[dict]:
+    """回資料庫裡**實際有課程資料**的學期(新到舊),供課表面板的學期選單使用。
 
     刻意不寫死年份範圍:寫死的話使用者會選到沒有資料的學期,拿到「找不到課程代碼」
-    而誤以為是 bug。目前 data.db 只有 114-2,所以選單只會有一個選項——這是誠實的,
+    而誤以為是 bug。目前資料包只有一個學期,所以選單只會有一個選項——這是誠實的,
     日後灌入其他學期的資料,選單自動變多、前端不必改。
     """
-    rows = _terms_sqlite(db_path) if USE_SQLITE else _terms_pg()
+    rows = _terms_pg()
     return [{"value": f"{y}{s}", "year": y, "semester": s, "count": n} for y, s, n in rows]
-
-
-@deprecated(SQLITE_DEPRECATION_MSG)
-def _terms_sqlite(db_path: str):
-    conn = sqlite3.connect(db_path)
-    try:
-        return conn.execute(
-            "SELECT y, s, COUNT(DISTINCT id) FROM COURSE "
-            "GROUP BY y, s ORDER BY y DESC, s DESC"
-        ).fetchall()
-    finally:
-        conn.close()
 
 
 def _terms_pg():
@@ -131,11 +97,11 @@ def normalize_course_id(raw: str | None, term: str | None = None) -> str:
     return cid
 
 
-def _fetch_many(ids: list[str], db_path: str = DATA_DB) -> list[CourseSlot]:
+def _fetch_many(ids: list[str]) -> list[CourseSlot]:
     """依 id 清單取課,回傳順序與 ids 一致(查不到的略過)。"""
     if not ids:
         return []
-    rows = _fetch_many_sqlite(ids, db_path) if USE_SQLITE else _fetch_many_pg(ids)
+    rows = _fetch_many_pg(ids)
     found = {str(r[0]): r for r in rows}
     return [make_course(*found[i]) for i in ids if i in found]
 
@@ -144,8 +110,7 @@ def _fetch_many(ids: list[str], db_path: str = DATA_DB) -> list[CourseSlot]:
 LOOKUP_TIMEOUT_SEC = 2.0
 
 
-def existing_course_ids(ids: list[str], db_path: str = DATA_DB,
-                        timeout_sec: float | None = LOOKUP_TIMEOUT_SEC) -> set[str]:
+def existing_course_ids(ids: list[str], timeout_sec: float | None = LOOKUP_TIMEOUT_SEC) -> set[str]:
     """回傳 `ids` 中確實存在於當期(鎖 y/s)的課號。資料庫錯誤照常 raise,由呼叫端決定怎麼處理。
 
     PostgreSQL 連線與查詢各有 `timeout_sec` 上限(None 表示不設)。libpq 的連線上限最少 2 秒,
@@ -154,22 +119,8 @@ def existing_course_ids(ids: list[str], db_path: str = DATA_DB,
     ids = list(dict.fromkeys(ids))
     if not ids:
         return set()
-    rows = _fetch_many_sqlite(ids, db_path) if USE_SQLITE else _fetch_many_pg(ids, timeout_sec)
+    rows = _fetch_many_pg(ids, timeout_sec)
     return {str(r[0]) for r in rows}
-
-
-@deprecated(SQLITE_DEPRECATION_MSG)
-def _fetch_many_sqlite(ids: list[str], db_path: str):
-    placeholders = ",".join("?" for _ in ids)
-    conn = sqlite3.connect(db_path)
-    try:
-        return conn.execute(
-            f"SELECT id, name, point, time, teacher FROM COURSE "
-            f"WHERE id IN ({placeholders}) AND y = ? AND s = ?",
-            [*ids, COURSE_YEAR, COURSE_SEMESTER],
-        ).fetchall()
-    finally:
-        conn.close()
 
 
 def _fetch_many_pg(ids: list[str], timeout_sec: float | None = None):
@@ -197,18 +148,18 @@ def _fetch_many_pg(ids: list[str], timeout_sec: float | None = None):
         conn.close()
 
 
-def get_schedule(session_id: str, db_path: str = DATA_DB) -> list[CourseSlot]:
+def get_schedule(session_id: str) -> list[CourseSlot]:
     """取這個 session 目前已排定的課(依加入順序)。"""
     with _LOCK:
         ids = list(_STORE.get(session_id, []))
-    return _fetch_many(ids, db_path)
+    return _fetch_many(ids)
 
 
 def total_credits(courses: list[CourseSlot]) -> float:
     return round(sum(c.credits for c in courses), 1)
 
 
-def add_course(session_id: str, course_id: str, db_path: str = DATA_DB) -> dict:
+def add_course(session_id: str, course_id: str) -> dict:
     """加一門課進課表;**衝堂、或是同一門課的另一個班,都會覆蓋掉舊的那幾門**。
 
     Returns:
@@ -223,7 +174,7 @@ def add_course(session_id: str, course_id: str, db_path: str = DATA_DB) -> dict:
             "error": "缺少課程代碼", "already": False,
         }
 
-    course = _fetch_course(course_id, db_path)
+    course = _fetch_course(course_id)
     if course is None:
         return {
             "ok": False, "added": None, "removed": [], "removed_reasons": {}, "already": False,
@@ -243,7 +194,7 @@ def add_course(session_id: str, course_id: str, db_path: str = DATA_DB) -> dict:
                 "error": f"課表已達上限 {MAX_COURSES} 門,請先移除部分課程",
             }
 
-        existing = _fetch_many(current_ids, db_path)
+        existing = _fetch_many(current_ids)
         # 舊課讓位的兩種情形:
         # 1. same_name —— 同一門課的另一個班。一張課表只能有一門,與 scheduler.py
         #    `validate_schedule` 的「重複修課」規則同調;沒有這條的話,排課排不出來的

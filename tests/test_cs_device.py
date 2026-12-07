@@ -30,7 +30,7 @@ def test_auto_without_cuda_or_unknown_memory():
 
 def test_forced_device_and_rerank():
     assert choose("cuda", "auto", False, None).as_dict() == {
-        "device": "cuda", "dtype": "float16", "rerank": True, "reason": "V4_DEVICE=cuda; rerank on (auto)"}
+        "device": "cuda", "dtype": "float16", "rerank": True, "reason": "SEARCH_DEVICE=cuda; rerank on (auto)"}
     assert choose("CPU", "auto", True, 20 * GB).device == "cpu"
     assert choose("cpu", "on", False, None).rerank is True          # on forces it, even on CPU
     assert choose("auto", "off", True, 20 * GB).rerank is False
@@ -39,9 +39,9 @@ def test_forced_device_and_rerank():
 
 def test_unknown_settings_are_refused():
     for d in ("mps", "gpu", "cuda:0"):
-        with raises(ValueError, match="V4_DEVICE"):
+        with raises(ValueError, match="SEARCH_DEVICE"):
             choose(d, "auto", True, 20 * GB)
-    with raises(ValueError, match="V4_RERANK"):
+    with raises(ValueError, match="SEARCH_RERANK"):
         choose("auto", "yes", True, 20 * GB)
 
 

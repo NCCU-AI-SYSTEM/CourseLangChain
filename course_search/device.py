@@ -1,11 +1,11 @@
 """GPU first, CPU when there is no usable GPU (user, 2026/11/30).
 
-V4_DEVICE=auto (default) takes cuda only when torch sees CUDA *and* torch.cuda.mem_get_info()
+SEARCH_DEVICE=auto (default) takes cuda only when torch sees CUDA *and* torch.cuda.mem_get_info()
 reports at least MIN_FREE_VRAM_GB free: e5 plus the reranker need about 3.2 GB (measured on
 maty), and a GPU that another job has filled (clip6) is visible but would OOM. Otherwise cpu.
-V4_DEVICE=cuda or cpu forces the choice.
+SEARCH_DEVICE=cuda or cpu forces the choice.
 
-V4_RERANK=auto (default) reranks on cuda and not on cpu, where the top 20 take about 8 s;
+SEARCH_RERANK=auto (default) reranks on cuda and not on cpu, where the top 20 take about 8 s;
 on / off force it. e5 loads in float16 on cuda and float32 on cpu.
 
 choose() is a pure function of the settings and the probe, so the rule is tested without a GPU.
@@ -36,9 +36,9 @@ class Runtime:
 def _device(setting: str, cuda_available: bool, free_vram_bytes: int | None,
             min_free_gb: float) -> tuple[str, str]:
     if setting == "cpu":
-        return "cpu", "V4_DEVICE=cpu"
+        return "cpu", "SEARCH_DEVICE=cpu"
     if setting == "cuda":
-        return "cuda", "V4_DEVICE=cuda"
+        return "cuda", "SEARCH_DEVICE=cuda"
     if not cuda_available:
         return "cpu", "auto: no CUDA device"
     if free_vram_bytes is None:
@@ -53,12 +53,12 @@ def choose(device: str, rerank: str, cuda_available: bool, free_vram_bytes: int 
            min_free_gb: float = MIN_FREE_VRAM_GB) -> Runtime:
     d_set, r_set = (device or "auto").strip().lower(), (rerank or "auto").strip().lower()
     if d_set not in DEVICES:
-        raise ValueError(f"V4_DEVICE={device!r}: expected one of {', '.join(DEVICES)}")
+        raise ValueError(f"SEARCH_DEVICE={device!r}: expected one of {', '.join(DEVICES)}")
     if r_set not in RERANKS:
-        raise ValueError(f"V4_RERANK={rerank!r}: expected one of {', '.join(RERANKS)}")
+        raise ValueError(f"SEARCH_RERANK={rerank!r}: expected one of {', '.join(RERANKS)}")
     dev, reason = _device(d_set, cuda_available, free_vram_bytes, min_free_gb)
     on = dev == "cuda" if r_set == "auto" else r_set == "on"
-    reason += f"; rerank {'on' if on else 'off'} ({'V4_RERANK=' + r_set if r_set != 'auto' else 'auto'})"
+    reason += f"; rerank {'on' if on else 'off'} ({'SEARCH_RERANK=' + r_set if r_set != 'auto' else 'auto'})"
     return Runtime(dev, "float16" if dev == "cuda" else "float32", on, reason)
 
 

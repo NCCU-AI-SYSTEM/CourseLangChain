@@ -12,14 +12,13 @@ Import from here rather than calling os.getenv again elsewhere; two readers of o
 setting can drift apart in their defaults.
 
 Paths are anchored to this file, not the cwd: relative paths break when the server
-or IDE starts from another directory (SQLite quietly creates an empty db).
+or IDE starts from another directory.
 """
 from __future__ import annotations
 
 import json
 import math
 import os
-from warnings import deprecated
 
 import yaml
 from dotenv import load_dotenv
@@ -40,15 +39,13 @@ with open(CONTRACT_PATH, encoding="utf-8") as _f:
     CONTRACT: dict = yaml.safe_load(_f)
 
 SCHEMA_VERSION: int = CONTRACT["schema_version"]
-EMBED_MODEL: str = CONTRACT["embed_model"]
-EMBED_DIM: int = int(CONTRACT["embed_dim"])
-SQLITE_EMBED_MODEL: str = CONTRACT["sqlite_embed_model"]
 
 COURSE_YEAR: str = str(CONTRACT["course_year"])
 COURSE_SEMESTER: str = str(CONTRACT["course_semester"])
 
-# The v4 schema (SEARCH_BACKEND=v4). Queries are encoded with this model; a mismatch ranks
-# nonsense without erroring, so check_contract compares these too.
+# The v4 schema course_search reads. Queries are encoded with this model; a mismatch ranks
+# nonsense without erroring, so check_contract compares these too. contract.yaml's embed_model /
+# embed_dim describe public.course_chunk, which nothing here reads any more.
 V4_EMBED_MODEL: str = CONTRACT["v4_embed_model"]
 V4_EMBED_DIM: int = int(CONTRACT["v4_embed_dim"])
 V4_BM25_TOKENS: str = CONTRACT["v4_bm25_tokens"]
@@ -80,32 +77,18 @@ MOODLE_TOOL_ALLOWLIST = os.getenv("MOODLE_TOOL_ALLOWLIST", "")
 
 # ── Data files ───────────────────────────────────────────────────────────────
 
-DATA_DB = os.path.join(PROJECT_ROOT, "data.db")
-
-FAISS_INDEX_DIR = os.path.join(PROJECT_ROOT, "faiss_index")
-COURSES_JSONL = os.path.join(PROJECT_ROOT, "courses.jsonl")
-FAISS_META_JSON = os.path.join(FAISS_INDEX_DIR, "meta.json")
-
 USER_RECORD_JSON = os.getenv(
     "USER_RECORD_JSON", os.path.join(PROJECT_ROOT, "user_record.json")
 )
 
-# ── Backend selection ────────────────────────────────────────────────────────
-
-USE_SQLITE = os.getenv("USE_SQLITE", "false").lower() == "true"
-
-SQLITE_DEPRECATION_MSG = (
-    "SQLite + FAISS 路徑已棄用,將於後續版本移除。"
-    "PostgreSQL 路徑已具備同等的 BM25 + 向量 RRF 混合檢索,且只需要一份 dump。"
-    "請改用 USE_SQLITE=false(docker compose up -d postgres)。"
-)
+# ── Database ─────────────────────────────────────────────────────────────────
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
     "postgresql://postgres:postgres@localhost:5432/academic",
 )
 
-# ── Search backend (env) ─────────────────────────────────────────────────────
+# ── Course search (env) ──────────────────────────────────────────────────────
 
 
 def _positive(name: str, default: str, cast, allow_zero: bool = False):
@@ -120,47 +103,34 @@ def _positive(name: str, default: str, cast, allow_zero: bool = False):
     return value
 
 
-# legacy = BM25 + bge 切段向量 RRF,條件由 text_to_sql_tool 產生(tools/retrieve.py 舊路徑)。
-# v4     = v5 設定(course_search/):規劃器 + 規則、e5 向量、GPU 上重排。
-# 預設 legacy,驗收過才切 v4;改回 legacy 並重啟就回退。
-SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "legacy").strip().lower()
-if SEARCH_BACKEND not in ("legacy", "v4"):
-    raise ValueError(f"SEARCH_BACKEND={SEARCH_BACKEND!r}: expected legacy or v4")
-
 # 規劃器:小模型,只填主題、指名、系所、偏好、意圖(course_search/planner_open.py)。
 # 端點預設跟 Brain Agent 同一個(OpenAI 相容);LiteLLM 要多加一條這個模型的路由。
-V4_PLANNER_MODEL = os.getenv("V4_PLANNER_MODEL", "gemma4:e4b")
-V4_PLANNER_BASE_URL = os.getenv("V4_PLANNER_BASE_URL", OPENAI_BASE_URL)
-V4_PLANNER_API_KEY = os.getenv("V4_PLANNER_API_KEY", OPENAI_API_KEY or "")
+PLANNER_MODEL = os.getenv("PLANNER_MODEL", "gemma4:e4b")
+PLANNER_BASE_URL = os.getenv("PLANNER_BASE_URL", OPENAI_BASE_URL)
+PLANNER_API_KEY = os.getenv("PLANNER_API_KEY", OPENAI_API_KEY or "")
 # 併進請求本體的欄位。預設關掉 thinking(PORTING.md §5 量過 Ollama /v1 的 reasoning_effort: none)。
-V4_PLANNER_EXTRA: dict = json.loads(os.getenv("V4_PLANNER_EXTRA") or '{"reasoning_effort": "none"}')
+PLANNER_EXTRA: dict = json.loads(os.getenv("PLANNER_EXTRA") or '{"reasoning_effort": "none"}')
 # 規劃器一次請求最多等幾秒(含 429 重試),逾時就只用原句與規則搜尋。只管規劃器;
 # Brain Agent 走 utils/llm.py,不受影響。端點卡住(例如 docker pause)時,這就是使用者多等的時間。
-V4_PLANNER_TIMEOUT: float = _positive("V4_PLANNER_TIMEOUT", "20", float)
+PLANNER_TIMEOUT: float = _positive("PLANNER_TIMEOUT", "20", float)
 
 # GPU 優先、沒有可用 VRAM 才退回 CPU(course_search/device.py)。
-#   V4_DEVICE  auto(預設):有 CUDA 且可用 VRAM >= 4 GB 才用 cuda;cuda / cpu 強制
-#   V4_RERANK  auto(預設):cuda 才重排;on / off 強制
-V4_DEVICE = os.getenv("V4_DEVICE", "auto")
-V4_RERANK = os.getenv("V4_RERANK", "auto")
+#   SEARCH_DEVICE  auto(預設):有 CUDA 且可用 VRAM >= 4 GB 才用 cuda;cuda / cpu 強制
+#   SEARCH_RERANK  auto(預設):cuda 才重排;on / off 強制
+SEARCH_DEVICE = os.getenv("SEARCH_DEVICE", "auto")
+SEARCH_RERANK = os.getenv("SEARCH_RERANK", "auto")
 
-# GPU 上的 v5 檢索出 GPU 類錯誤(CUDA OOM、CUDA error)時,改用 CPU 上的 v5(同一份成品、fp32、
+# GPU 上的檢索出 GPU 類錯誤(CUDA OOM、CUDA error)時,改用 CPU 上的同一套檢索(同一份成品、fp32、
 # 不重排)回答同一個請求(tools/retrieve.py)。CPU 也失敗就回通用錯誤訊息,細節只進 log。
-#   V4_CPU_FALLBACK  preload(預設):啟動時就載入 CPU 引擎;lazy:第一次 GPU 失敗才載入;off:不用 CPU 引擎。
+#   SEARCH_CPU_FALLBACK  preload(預設):啟動時就載入 CPU 引擎;lazy:第一次 GPU 失敗才載入;off:不用 CPU 引擎。
 #                    主引擎本來就在 CPU 時沒有第二層。
-#   V4_FALLBACK_AFTER / V4_FALLBACK_COOLDOWN:同一層連續失敗幾次後冷卻幾秒(GPU 冷卻中改用 CPU,
+#   SEARCH_FALLBACK_AFTER / SEARCH_FALLBACK_COOLDOWN:同一層連續失敗幾次後冷卻幾秒(GPU 冷卻中改用 CPU,
 #                    CPU 冷卻中回通用錯誤);冷卻結束只放一個請求去試。COOLDOWN=0 關掉冷卻。
-V4_CPU_FALLBACK = os.getenv("V4_CPU_FALLBACK", "preload").strip().lower()
-if V4_CPU_FALLBACK not in ("preload", "lazy", "off"):
-    raise ValueError(f"V4_CPU_FALLBACK={V4_CPU_FALLBACK!r}: expected preload, lazy or off")
-V4_FALLBACK_AFTER: int = _positive("V4_FALLBACK_AFTER", "3", int)
-V4_FALLBACK_COOLDOWN: float = _positive("V4_FALLBACK_COOLDOWN", "300", float, allow_zero=True)
-
-# ── Retrieval tuning ─────────────────────────────────────────────────────────
-
-RRF_K = int(os.getenv("RRF_K", "60"))
-RRF_CANDIDATES = int(os.getenv("RRF_CANDIDATES", "50"))
-
+SEARCH_CPU_FALLBACK = os.getenv("SEARCH_CPU_FALLBACK", "preload").strip().lower()
+if SEARCH_CPU_FALLBACK not in ("preload", "lazy", "off"):
+    raise ValueError(f"SEARCH_CPU_FALLBACK={SEARCH_CPU_FALLBACK!r}: expected preload, lazy or off")
+SEARCH_FALLBACK_AFTER: int = _positive("SEARCH_FALLBACK_AFTER", "3", int)
+SEARCH_FALLBACK_COOLDOWN: float = _positive("SEARCH_FALLBACK_COOLDOWN", "300", float, allow_zero=True)
 
 # ── Deployment (ops.deploy) ─────────────────────────────────────────────────
 
@@ -205,24 +175,17 @@ def _compare(actual: dict, expected: dict, source: str) -> None:
         )
 
 
-@deprecated(SQLITE_DEPRECATION_MSG)
-def _check_sqlite_contract() -> None:
-    if not os.path.exists(FAISS_META_JSON):
-        raise ContractMismatch(
-            f"找不到 {FAISS_META_JSON}(USE_SQLITE=true 需要 faiss_index/)。\n{_PREP_HINT}"
-        )
-    with open(FAISS_META_JSON, encoding="utf-8") as f:
-        meta = json.load(f)
-    _compare(
-        meta,
-        {
-            "schema_version": SCHEMA_VERSION,
-            "sqlite_embed_model": SQLITE_EMBED_MODEL,
-            "course_year": COURSE_YEAR,
-            "course_semester": COURSE_SEMESTER,
-        },
-        source=FAISS_META_JSON,
-    )
+def expected_schema_meta() -> dict:
+    """The schema_meta values this code needs. contract.yaml's embed_model / embed_dim describe
+    public.course_chunk, which nothing here reads, so they are not compared."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "course_year": COURSE_YEAR,
+        "course_semester": COURSE_SEMESTER,
+        "v4_embed_model": V4_EMBED_MODEL,
+        "v4_embed_dim": V4_EMBED_DIM,
+        "v4_bm25_tokens": V4_BM25_TOKENS,
+    }
 
 
 def _check_pg_contract() -> None:
@@ -232,8 +195,7 @@ def _check_pg_contract() -> None:
         conn = psycopg2.connect(DATABASE_URL)
     except psycopg2.Error as e:
         raise ContractMismatch(
-            f"連不上 PostgreSQL({e})。請先 `docker compose up -d postgres`,"
-            f"或改用 USE_SQLITE=true。"
+            f"連不上 PostgreSQL({e})。請先 `docker compose up -d postgres`。"
         ) from e
 
     try:
@@ -253,20 +215,7 @@ def _check_pg_contract() -> None:
     finally:
         conn.close()
 
-    _compare(
-        meta,
-        {
-            "schema_version": SCHEMA_VERSION,
-            "embed_model": EMBED_MODEL,
-            "embed_dim": EMBED_DIM,
-            "course_year": COURSE_YEAR,
-            "course_semester": COURSE_SEMESTER,
-            "v4_embed_model": V4_EMBED_MODEL,
-            "v4_embed_dim": V4_EMBED_DIM,
-            "v4_bm25_tokens": V4_BM25_TOKENS,
-        },
-        source="PostgreSQL schema_meta",
-    )
+    _compare(meta, expected_schema_meta(), source="PostgreSQL schema_meta")
 
 
 _checked = False
@@ -284,8 +233,5 @@ def check_contract(force: bool = False) -> None:
     global _checked
     if _checked and not force:
         return
-    if USE_SQLITE:
-        _check_sqlite_contract()
-    else:
-        _check_pg_contract()
+    _check_pg_contract()
     _checked = True

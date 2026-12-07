@@ -29,9 +29,3 @@ jobs:
       - run: uv python install 3.13
       - run: uv sync --frozen
       - run: uv run python -m tests
-      # 正式環境是 SEARCH_BACKEND=v4(prompt、工具組不同)。harness 相關的測試在 v4 下再跑一次;
-      # 其他檔有些是照 legacy 的工具參數寫的(例如 test_schedule_tool 用 keyword),不在這一步。
-      - name: harness tests with SEARCH_BACKEND=v4
-        env:
-          SEARCH_BACKEND: v4
-        run: uv run python -m tests harness memory mcp output untrusted input_sanitizer brain_prompt

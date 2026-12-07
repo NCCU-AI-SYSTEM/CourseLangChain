@@ -29,6 +29,3 @@ db/releases/
 contract.yaml.prev
 contract.yaml.tmp
 contract.yaml.rollback
-# 【已棄用】USE_SQLITE=true 時的檢索索引
-faiss_index/
-courses.jsonl

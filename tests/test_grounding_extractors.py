@@ -22,20 +22,7 @@ def test_course_id_shape_matches_course_code() -> None:
         assert is_course_id(s.upper()) == bool(COURSE_ID_IN_TEXT.fullmatch(s)), s
 
 
-def test_retrieve_legacy_rows() -> None:
-    from tools.retrieve import _format_rows, retrieve_tool
-
-    text = _format_rows(
-        [{"name": "機器學習", "id": "1151703001001", "time": "三234", "teacher": "王小明", "point": 3},
-         {"name": "統計學", "id": "1151044M01001", "time": "", "time_raw": "一34", "teacher": "陳一", "point": 2}],
-        top_k=10,
-    )
-    facts = _facts(retrieve_tool.name, text)
-    assert CourseFact("機器學習", "1151703001001", "王小明", "三234", "3") in facts
-    assert CourseFact("統計學", "1151044M01001", "陳一", "一34", "2") in facts
-
-
-def test_retrieve_v4_text() -> None:
+def test_retrieve_text() -> None:
     from tools.retrieve import _TIME_LEGEND, retrieve_tool
 
     text = "\n".join([

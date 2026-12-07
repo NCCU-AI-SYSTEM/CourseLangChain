@@ -16,7 +16,7 @@
 | 項目 | 現況 |
 |---|---|
 | 課程資料 | `contract.yaml` 的學期（115-1），資料包由 CourseDataPrep 產生 |
-| 課程檢索 | 正式環境 `SEARCH_BACKEND=v4`：規則加小模型規劃器、e5 向量、GPU 上重排，見[課程檢索](RETRIEVAL.md) |
+| 課程檢索 | 規則加小模型規劃器、e5 向量、GPU 上重排，見[課程檢索](RETRIEVAL.md) |
 | 功能 | 查課、看課綱、排課表、管理課表、查志願序、讀成績單、查 Moodle 作業與成績 |
 | 語言模型 | Brain Agent 與 v4 規劃器都走 OpenAI 相容端點（LiteLLM、Gemini、Ollama 等，寫法見 `.env.example`） |
 | 安全 | 輸入清理、步數與錯誤防護、輸出驗證三層（`harness/`） |
@@ -43,7 +43,6 @@ flowchart LR
 | 功能 | 工具（模型可呼叫） | 程式 |
 |---|---|---|
 | 查課（列出多門候選） | `retrieve_tool` | [`tools/retrieve.py`](../tools/retrieve.py)、[`course_search/`](../course_search/)，詳見 [RETRIEVAL.md](RETRIEVAL.md) |
-| 時段、語言、學分條件（只有 `SEARCH_BACKEND=legacy`） | `text_to_sql_tool` | [`tools/text_to_sql.py`](../tools/text_to_sql.py)、[`tools/constraints.py`](../tools/constraints.py) |
 | 用課號看課程細節、比較幾門課（只收課號，課名先經 `retrieve_tool`） | `course_info_tool` | [`tools/course_info_tool.py`](../tools/course_info_tool.py)、[`tools/course_info_core.py`](../tools/course_info_core.py) |
 | 排課表（不衝堂、學分達標） | `schedule_tool` | [`tools/schedule_tool.py`](../tools/schedule_tool.py)、[`tools/scheduler.py`](../tools/scheduler.py) |
 | 讀寫右側課表面板 | `my_schedule_tool` | [`tools/my_schedule.py`](../tools/my_schedule.py)、[`tools/session_schedule.py`](../tools/session_schedule.py) |
@@ -52,8 +51,7 @@ flowchart LR
 | Moodle 作業、成績、公告 | 由 MCP server 提供 | [`tools/mcp_tools.py`](../tools/mcp_tools.py)、[`tools/session_moodle.py`](../tools/session_moodle.py) |
 | 課程卡片（前端點開的詳細資料） | 不經模型，REST API | [`tools/course_info.py`](../tools/course_info.py) |
 
-對話 agent 是 LangGraph 的 `create_react_agent`，系統提示與工具接線在 [`agents/brain_agent.py`](../agents/brain_agent.py)；
-`SEARCH_BACKEND=v4` 時換成不含 `text_to_sql_tool` 的系統提示。
+對話 agent 是 LangGraph 的 `create_react_agent`，系統提示與工具接線在 [`agents/brain_agent.py`](../agents/brain_agent.py)。
 串流與側通道（進度提示、候選課程、排課方案）在 [`main.py`](../main.py) 的 `astream`。
 
 ---
@@ -64,9 +62,9 @@ flowchart LR
 
 - 安裝、放資料、換資料版本（`ops.deploy`）：[SETUP.md](SETUP.md)
 - 本機從零啟動：[START.md](START.md)
-- 快速開始與 `SEARCH_BACKEND=v4` 的 GPU、CPU 行為：根目錄 [README](../README.md)
+- 快速開始與檢索的 GPU、CPU 行為：根目錄 [README](../README.md)
 
-`SEARCH_BACKEND=v4` 啟動時要載入 e5、重排模型與 CPU 備援引擎，`docker ps` 顯示 Up 不代表就緒。確認方式：
+後端啟動時要載入 e5、重排模型與 CPU 備援引擎，`docker ps` 顯示 Up 不代表就緒。確認方式：
 
 ```sh
 until curl -sf http://localhost:8000/api/health >/dev/null; do sleep 2; done; echo 後端就緒
@@ -77,9 +75,9 @@ until curl -sf http://localhost:8000/api/health >/dev/null; do sleep 2; done; ec
 ### 設定
 
 `.env` 只透過 `docker-compose.yml` 的 `environment:` 列出的變數進容器，沒列的不會生效；連到主機上服務的位址用
-`DOCKER_` 開頭的變數（例如 `DOCKER_OPENAI_BASE_URL`、`DOCKER_V4_PLANNER_BASE_URL`）。
+`DOCKER_` 開頭的變數（例如 `DOCKER_OPENAI_BASE_URL`、`DOCKER_PLANNER_BASE_URL`）。
 Brain Agent 的模型只讀三個變數：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`（[`utils/llm.py`](../utils/llm.py)）；
-v4 規劃器另有 `V4_PLANNER_*`，見 [RETRIEVAL.md](RETRIEVAL.md#參數)。
+規劃器另有 `PLANNER_*`，見 [RETRIEVAL.md](RETRIEVAL.md#參數)。
 改了 `.env` 要 `docker compose --profile app up -d --force-recreate app`；改了程式要加 `--build`。
 
 ### 目錄
@@ -87,7 +85,7 @@ v4 規劃器另有 `V4_PLANNER_*`，見 [RETRIEVAL.md](RETRIEVAL.md#參數)。
 ```
 agents/        對話 agent 與系統提示
 tools/         模型可呼叫的工具，以及課表、Moodle、成績單的 session 狀態
-course_search/ SEARCH_BACKEND=v4 的課程檢索（來自 scheduling_test v5.0）
+course_search/ 課程檢索（來自 scheduling_test v5.0）
 harness/       三層防護：L1 輸入清理、L2 步數與錯誤防護、L3 輸出驗證
 utils/         LLM 建立、時間代碼解析、分詞
 ops/           線上換資料包（ops.deploy）
@@ -145,7 +143,7 @@ uv run python -m tests mcp harness     # 檔名含 mcp 或 harness 的
 uv run python -m tests --require-db    # 連不上資料庫就算失敗，動到檢索、課表、課號驗證時在有資料庫的機器上跑
 ```
 
-GitHub Actions（`.github/workflows/tests.yml`）在 push 與 PR 時跑全部測試，再用 `SEARCH_BACKEND=v4` 跑一次 harness 相關的測試。
+GitHub Actions（`.github/workflows/tests.yml`）在 push 與 PR 時跑全部測試。
 CI 沒有資料庫，也不下載 embedding 模型。
 
 ### 三層防護（`harness/`）
@@ -166,8 +164,6 @@ CI 沒有資料庫，也不下載 embedding 模型。
 - 排課方案的上課日以 Unicode 排序，會顯示成一三二四（`tools/scheduler.py` 的 `format_schedules_markdown` 與
   `plans_to_dicts`，兩處要一起改）。
 - 前端呼叫的 `/api/preference/*` 在 `main` 沒有路由，見上方 API 一節。
-- legacy 檢索的已知問題（`sql_filter` 字串插入 SQL、沒有相關度門檻等）見
-  [RETRIEVAL.md 的 legacy 已知問題](RETRIEVAL.md#已知問題)。
 
 ### 外部 MCP 工具白名單
 
@@ -189,7 +185,7 @@ MCP annotations 是另一道擋：工具標了 `destructiveHint=true` 或 `readO
 
 | 文件 | 內容 |
 |---|---|
-| [RETRIEVAL.md](RETRIEVAL.md) | 課程檢索：v4 與 legacy 兩條路 |
+| [RETRIEVAL.md](RETRIEVAL.md) | 課程檢索 |
 | [SETUP.md](SETUP.md) | 安裝、放資料、換資料版本 |
 | [START.md](START.md) | 本機啟動 |
 | [ARCHITECTURE_BLUEPRINT.md](ARCHITECTURE_BLUEPRINT.md) | 早期架構藍圖（檢索段落已過時，以 RETRIEVAL.md 為準） |

@@ -8,23 +8,14 @@
 1. utils/time.getSessionArray —— 未知字元不再 crash、無幻影節次
 2. (已移除)course_detail_tool 只給課名時鎖當前學期。course_detail_tool 已由 course_info_tool 取代:
    只收課號、只查本學期,見 tests/test_course_info_tool.py 的 test_other_term_ids_get_no_data。
-3. query_courses_tool(sql_filter 路徑)—— 鎖學期 + jieba 斷詞讓關鍵字真正生效
+3. (已移除)query_courses_tool 的 sql_filter 路徑。舊檢索與 text_to_sql_tool 已刪除,course_search 的條件解析見 tests/test_cs_*.py。
 4. L3 _validate_schedule_output —— 時間欄含逗號/空白不再 crash 而誤拒
 """
 from __future__ import annotations
 
-import re
-
-from paths import COURSE_SEMESTER, COURSE_YEAR
-from tests._helpers import DB_SKIP_REASON, db_available
-
 _PASS = 0
 _FAIL = 0
 _SKIP = 0
-
-# 當前學期的 course_id 前綴(年3碼 + 學期1碼),例如 114 + 2 -> "1142"
-SEM_PREFIX = f"{COURSE_YEAR}{COURSE_SEMESTER}"
-
 
 def check(cond: bool, msg: str) -> None:
     global _PASS, _FAIL
@@ -84,51 +75,6 @@ def test_time_parse_robust() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Bug 3:query_courses sql_filter 路徑 —— 鎖學期 + jieba 讓關鍵字生效
-# ---------------------------------------------------------------------------
-def test_query_courses_sql_filter() -> None:
-    print("[Bug3 query_courses:鎖學期 + 中文斷詞]")
-    if not db_available():
-        skip(DB_SKIP_REASON)
-        return
-    from tools.retrieve import retrieve_tool
-    from tools.text_to_sql import text_to_sql_tool
-
-    # 用 text_to_sql 實際會產出的東西(JSON 條件 → 篩選代號;JSON 輸入不經過 LLM)。
-    # 以前寫死 SQLite 的 `time GLOB '*三*'`,換到 PostgreSQL 後每次都是語法錯誤,
-    # 而 ERROR 被當成「查無結果」略過 —— 這條回歸測試從換資料庫起就沒有真正跑過。
-    flt = text_to_sql_tool.invoke(
-        {"user_input": '{"include_times": [{"weekday": 3, "start_hour": 0, "end_hour": 24}]}'}
-    )
-
-    def ids_for(kw: str) -> list[str] | None:
-        out = retrieve_tool.invoke({"keyword": kw, "sql_filter": flt, "top_k": 5})
-        if out.startswith("ERROR"):
-            check(False, f"sql_filter 路徑回 ERROR(關鍵字「{kw}」):{out[:120]}")
-            return None
-        return re.findall(r"course_id: (\d{13})", out)
-
-    mgmt = ids_for("管理")
-    quantum = ids_for("量子")
-    if mgmt is None or quantum is None:
-        return
-    if not mgmt or not quantum:
-        skip("sql_filter 路徑查無結果(當期資料可能沒有這類課),略過")
-        return
-
-    # 鎖學期:全部屬當前學期
-    check(
-        all(i.startswith(SEM_PREFIX) for i in mgmt + quantum),
-        f"sql_filter 結果全屬當前學期({SEM_PREFIX}…)",
-    )
-    # jieba 生效:不同關鍵字必須給出不同結果(修正前三個關鍵字回傳完全相同)
-    check(
-        set(mgmt) != set(quantum),
-        "不同關鍵字回傳不同課程(關鍵字真的有作用,非被 BM25 忽略)",
-    )
-
-
-# ---------------------------------------------------------------------------
 # Bug 4:L3 驗證器吃到帶逗號/空白的時間欄不再 crash 而誤拒
 # ---------------------------------------------------------------------------
 def test_l3_messy_time_cell() -> None:
@@ -163,7 +109,6 @@ def test_l3_messy_time_cell() -> None:
 
 if __name__ == "__main__":
     test_time_parse_robust()
-    test_query_courses_sql_filter()
     test_l3_messy_time_cell()
     print(f"\n結果:{_PASS} passed, {_FAIL} failed, {_SKIP} skipped")
     raise SystemExit(1 if _FAIL else 0)

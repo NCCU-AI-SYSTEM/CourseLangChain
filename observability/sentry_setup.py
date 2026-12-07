@@ -26,8 +26,8 @@ _DROP_HEADERS = {"authorization", "cookie", "x-api-key"}
 # Fields the SDK or this module fills in, never user text: GlitchTip groups, filters and alerts
 # on them, so a question that happens to read "error" or "python" must not replace them.
 # tags and contexts are kept whole, so they must never carry user text: set_tag() and
-# set_context() take only values this code produces (request_id, session_hash, route,
-# search_backend); a question, a session id or Moodle data put there would not be redacted.
+# set_context() take only values this code produces (request_id, session_hash, route);
+# a question, a session id or Moodle data put there would not be redacted.
 _EVENT_FIXED = {"event_id", "timestamp", "start_timestamp", "level", "logger", "platform", "environment",
                 "release", "dist", "server_name", "sdk", "tags", "contexts", "modules", "fingerprint",
                 "transaction", "transaction_info", "type"}
@@ -72,7 +72,6 @@ def scrub(event: dict, hint: dict | None = None) -> dict:
     tags = event.setdefault("tags", {})
     if isinstance(tags, dict):
         tags.update(context.current())
-        tags.setdefault("search_backend", os.getenv("SEARCH_BACKEND", ""))
     # exception values, messages and breadcrumbs can carry the question or a DSN password.
     # Walk the plain values: a serialised event has escaped quotes, newlines and (with the
     # default ensure_ascii) every non-ASCII character, so a Chinese question would not match.

@@ -1,4 +1,4 @@
-"""手動端到端驗證(需連 Ollama + 載入 faiss_index/ + 送 Langfuse)。
+"""手動端到端驗證(需連 LLM 端點 + 已載入成品的 PostgreSQL + 送 Langfuse)。
 
 跑:`.venv/bin/python -m tests._e2e_manual`
 非自動化測試,故以底線開頭;驗的是「真模型是否照 system prompt 走對工具流程」。
@@ -7,13 +7,13 @@ import time
 
 import main
 from langfuse import get_client
-from tools.retrieve import _get_retriever
+from tools.retrieve import get_engine
 
 g = main.CourseLangGraph()
 
 t = time.time()
-_get_retriever()  # 暖快取,避免第一個查詢被 120s timeout 切掉
-print(f"[warm retriever] {time.time() - t:.1f}s", flush=True)
+get_engine()  # 先載入檢索引擎(e5、重排),避免第一個查詢被逾時切掉
+print(f"[warm engine] {time.time() - t:.1f}s", flush=True)
 
 QUERIES = [
     ("A 閒聊", "你好,你可以幫我做什麼?"),
