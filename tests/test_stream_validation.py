@@ -180,11 +180,11 @@ def test_stream_grounding_crash_fails_closed() -> None:
 
 
 def test_stream_id_not_in_current_term_replaced() -> None:
-    # course_detail 的「找不到」訊息讓課號進了證據;當期資料庫查不到 → 仍要擋(取代 V2)
+    # course_info 的「找不到」訊息讓課號進了證據;當期資料庫查不到 → 仍要擋(取代 V2)
     original = main._existing_course_ids
     main._existing_course_ids = lambda ids: set()
     try:
-        events = _tool_events("course_detail_tool", "找不到 course_id=1151999999999 的課程。")
+        events = _tool_events("course_info_tool", "找不到這些課號(本學期資料中沒有): 1151999999999")
         items = _collect(_graph(_FakeBrain(events + [_final("推薦 1151999999999")])))
     finally:
         main._existing_course_ids = original

@@ -103,7 +103,7 @@
     <div class="pipe" style="justify-content:center">
       <div class="node"><b>text_to_sql</b><small>時間→SQL WHERE</small></div>
       <div class="node" style="border-color:var(--new)"><b>query_courses</b><span class="badge b-new">合併</span><small>檢索候選<br>回 course_id</small></div>
-      <div class="node"><b>course_detail</b><small>單課詳情</small></div>
+      <div class="node"><b>course_info</b><small>課程細節</small></div>
       <div class="node" style="border-color:var(--new)"><b>schedule</b><span class="badge b-new">新</span><small>排課</small></div>
     </div>
     <div class="arrow down">↓</div>
@@ -121,7 +121,7 @@
     <tr><th>意圖</th><th>例子</th><th>走的工具</th></tr>
     <tr><td><b>A 一般問答</b></td><td>「你好」「選課系統何時開」</td><td>不呼叫工具,直接簡答</td></tr>
     <tr><td><b>B 查課表</b></td><td>「給我關於 AI 的課」「不要週三的機器學習」</td><td><code>query_courses</code>(有時間限制先 <code>text_to_sql</code> → 帶 sql_filter)</td></tr>
-    <tr><td><b>C 課程詳情</b></td><td>「機器學習的評分方式」「第二門課的課綱」</td><td><code>course_detail</code>(帶 course_id 避免同名歧義)</td></tr>
+    <tr><td><b>C 課程詳情</b></td><td>「機器學習的評分方式」「第二門課的課綱」</td><td><code>retrieve</code> → <code>course_info</code>(只收 course_id)</td></tr>
     <tr><td><b>D 排課</b></td><td>「幫我排 6~9 學分、避開週五的管理課」</td><td><code>query_courses</code> → <code>schedule</code>(兩步,course_id 是橋樑)</td></tr>
   </table>
 
@@ -175,7 +175,7 @@
 │   ├── <span class="t-new">schedule_tool.py</span>       <span class="cmt"># 新:排課 tool(+ L3 衝堂 validator)</span>
 │   ├── <span class="t-new">scheduler.py</span>           <span class="cmt"># 新:純函數 solver/validator/ranker/format</span>
 │   ├── <span class="t-del">retrieval.py</span>           <span class="cmt"># 退役:能力併入 query_courses 後刪除</span>
-│   ├── course_detail.py      <span class="cmt"># 改:路徑用 paths.py、docstring 更新</span>
+│   ├── course_info_tool.py   <span class="cmt"># 用課號查課程細節(取代 course_detail.py)</span>
 │   ├── text_to_sql.py
 │   └── registry.py           <span class="cmt"># 改:註冊兩個排課 tool</span>
 ├── harness/
