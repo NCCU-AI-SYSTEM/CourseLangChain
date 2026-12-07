@@ -186,6 +186,7 @@ MCP annotations 是另一道擋：工具標了 `destructiveHint=true` 或 `readO
 | 文件 | 內容 |
 |---|---|
 | [RETRIEVAL.md](RETRIEVAL.md) | 課程檢索 |
+| [decisions/README.md](decisions/README.md) | 決策紀錄（ADR） |
 | [SETUP.md](SETUP.md) | 安裝、放資料、換資料版本 |
 | [START.md](START.md) | 本機啟動 |
 | [ARCHITECTURE_BLUEPRINT.md](ARCHITECTURE_BLUEPRINT.md) | 早期架構藍圖（檢索段落已過時，以 RETRIEVAL.md 為準） |
