@@ -14,7 +14,7 @@ def test_auto_uses_cuda_and_reranks_with_enough_free_vram():
 
 
 def test_auto_falls_back_to_cpu_without_rerank_when_the_gpu_is_full():
-    r = choose("auto", "auto", True, int(1.2 * GB))        # clip6: visible, taken by another service
+    r = choose("auto", "auto", True, int(1.2 * GB))        # <舊部署主機>: visible, taken by another service
     assert (r.device, r.dtype, r.rerank) == ("cpu", "float32", False)
     assert "1.2 GB" in r.reason and "rerank off" in r.reason
     assert choose("auto", "auto", True, int(MIN_FREE_VRAM_GB * GB)).device == "cuda"
@@ -30,7 +30,7 @@ def test_auto_without_cuda_or_unknown_memory():
 
 def test_forced_device_and_rerank():
     assert choose("cuda", "auto", False, None).as_dict() == {
-        "device": "cuda", "dtype": "float16", "rerank": True, "reason": "V4_DEVICE=cuda; rerank on (auto)"}
+        "device": "cuda", "dtype": "float16", "rerank": True, "reason": "SEARCH_DEVICE=cuda; rerank on (auto)"}
     assert choose("CPU", "auto", True, 20 * GB).device == "cpu"
     assert choose("cpu", "on", False, None).rerank is True          # on forces it, even on CPU
     assert choose("auto", "off", True, 20 * GB).rerank is False
@@ -39,9 +39,9 @@ def test_forced_device_and_rerank():
 
 def test_unknown_settings_are_refused():
     for d in ("mps", "gpu", "cuda:0"):
-        with raises(ValueError, match="V4_DEVICE"):
+        with raises(ValueError, match="SEARCH_DEVICE"):
             choose(d, "auto", True, 20 * GB)
-    with raises(ValueError, match="V4_RERANK"):
+    with raises(ValueError, match="SEARCH_RERANK"):
         choose("auto", "yes", True, 20 * GB)
 
 

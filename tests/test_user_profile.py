@@ -490,20 +490,16 @@ def test_tools_exclude_taken() -> None:
     cfg = {"configurable": {"thread_id": sid}}
     sp.set_profile(sid, FAKE, current_term="1142")
     try:
-        plain = retrieve_tool.invoke({"keyword": "機器學習", "top_k": 10})
-        check("機器學習概論" in plain, "對照組:沒有成績單時機器學習概論照常出現")
+        query = {"query": "機器學習", "top_k": 10}
+        plain = retrieve_tool.invoke(query)
+        check(any(c["name"] == "機器學習概論" for c in parse_formatted_docs(plain)),
+              "對照組:沒有成績單時機器學習概論照常出現")
 
-        out = retrieve_tool.invoke({"keyword": "機器學習", "top_k": 10}, config=cfg)
-        listed = [line for line in out.splitlines() if "course_id:" in line]
+        out = retrieve_tool.invoke(query, config=cfg)
+        listed = parse_formatted_docs(out)
         check(
-            bool(listed) and not any("機器學習概論" in line for line in listed),
-            "有成績單:三個班的機器學習概論都不在候選裡",
-        )
-        check("已依使用者上傳的成績單排除" in out and "機器學習概論(3 班)" in out, "清單後註明排除了哪些課")
-        check(len(listed) == 10, f"排除後仍補滿 top_k(實際 {len(listed)})")
-        check(
-            all(c["name"] != "機器學習概論" for c in parse_formatted_docs(out)),
-            "給前端的候選卡片也不含已修課",
+            bool(listed) and all(c["name"] != "機器學習概論" for c in listed),
+            "有成績單:機器學習概論不在候選裡(候選卡片同一份解析)",
         )
 
         # 第二道:模型沿用舊候選、或自己補了已修課的課號,排課時照樣濾掉

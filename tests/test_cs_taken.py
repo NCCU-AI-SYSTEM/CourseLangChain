@@ -2,8 +2,8 @@
 
     uv run python -m tests.test_cs_taken
 
-One rule (course_search/taken.py) serves v4 retrieve (course_search/eligibility), legacy retrieve
-(tools/session_profile.TakenCourses) and schedule_tool (also TakenCourses, both backends).
+One rule (course_search/taken.py) serves retrieve_tool (course_search/eligibility) and schedule_tool
+(tools/session_profile.TakenCourses).
 
 Decisions this file pins (user via p8, 2026/12/07, review p16 MEDIUM-1/2):
 - 適應體育 (subject code 002009001) is never excluded, passed or enrolled: it keeps the same code every
@@ -64,7 +64,7 @@ def test_constant_defined_once():
     assert hits == ["course_search/taken.py"], hits
 
 
-# ── legacy retrieve + schedule_tool: TakenCourses ──────────────────────────────
+# ── schedule_tool: TakenCourses ─────────────────────────────────────────────────
 
 def test_taken_courses_uses_shared_rule():
     from tools.session_profile import taken_courses

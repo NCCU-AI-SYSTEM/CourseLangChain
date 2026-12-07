@@ -9,14 +9,12 @@ solver / validator / ranker / formatter 都在 tools/scheduler.py(純函數,零 
 """
 from __future__ import annotations
 
-import sqlite3
 from collections import OrderedDict
-from warnings import deprecated
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
-from paths import DATA_DB, DATABASE_URL, SQLITE_DEPRECATION_MSG, USE_SQLITE
+from paths import DATABASE_URL
 from tools.session_profile import taken_courses_for
 from tools.scheduler import (
     CourseSlot,
@@ -30,8 +28,6 @@ from tools.scheduler import (
 )
 
 from .registry import register_tool
-
-DB_PATH = DATA_DB
 
 # ---------------------------------------------------------------------------
 # 結構化方案的暫存區 —— key 是「這次呼叫實際回傳的那串文字」
@@ -79,33 +75,11 @@ def _split_ids(course_ids: str) -> list[str]:
     return out
 
 
-def _fetch_courses(ids: list[str], db_path: str = DB_PATH) -> tuple[list[CourseSlot], list[str]]:
-    """依 id 從 COURSE 撈課,回 (CourseSlot 清單, 找不到的 id 清單)。"""
+def _fetch_courses(ids: list[str]) -> tuple[list[CourseSlot], list[str]]:
+    """依 id 從 public.course 撈課,回 (CourseSlot 清單, 找不到的 id 清單)。"""
     if not ids:
         return [], []
-    if USE_SQLITE:
-        return _fetch_courses_sqlite(ids, db_path)
     return _fetch_courses_pg(ids)
-
-
-@deprecated(SQLITE_DEPRECATION_MSG)
-def _fetch_courses_sqlite(ids: list[str], db_path: str) -> tuple[list[CourseSlot], list[str]]:
-    placeholders = ",".join("?" for _ in ids)
-    conn = sqlite3.connect(db_path)
-    try:
-        rows = conn.execute(
-            f"SELECT id, name, point, time, teacher FROM COURSE WHERE id IN ({placeholders})",
-            ids,
-        ).fetchall()
-    finally:
-        conn.close()
-
-    found = {str(r[0]): r for r in rows}
-    courses = [
-        make_course(r[0], r[1], r[2], r[3], r[4]) for r in (found[i] for i in ids if i in found)
-    ]
-    missing = [i for i in ids if i not in found]
-    return courses, missing
 
 
 def _fetch_courses_pg(ids: list[str]) -> tuple[list[CourseSlot], list[str]]:

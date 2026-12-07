@@ -2,7 +2,7 @@
 
 The Brain Agent talks through LangChain (utils/llm.py); the planner needs one plain request
 with response_format and no tool calling, so it has this small urllib client instead. Settings
-come from paths.py (V4_PLANNER_*), defaulting to the agent's endpoint.
+come from paths.py (PLANNER_*), defaulting to the agent's endpoint.
 
 From scheduling_test v5.0（2dd2834） src/llm/openai_http.py, with ChatResult and
 parse_json_object from src/llm/ollama_http.py.
@@ -50,24 +50,24 @@ def chat(model: str, messages: list[dict], *, fmt: dict | str | None = None, tem
          timeout: float | None = None, retries: int = 2, options: dict | None = None, **_ignored) -> ChatResult:
     """options (Ollama runtime options) have no equivalent on these endpoints and are dropped.
 
-    timeout (default V4_PLANNER_TIMEOUT) bounds the whole call, 429 retries included: each attempt
+    timeout (default PLANNER_TIMEOUT) bounds the whole call, 429 retries included: each attempt
     gets what is left of it, and a retry is made only if at least _MIN_ATTEMPT_SEC is left after
     its back-off (a retry with less would almost surely time out).
     """
-    from paths import V4_PLANNER_API_KEY, V4_PLANNER_BASE_URL, V4_PLANNER_EXTRA, V4_PLANNER_TIMEOUT
+    from paths import PLANNER_API_KEY, PLANNER_BASE_URL, PLANNER_EXTRA, PLANNER_TIMEOUT
 
-    deadline = time.monotonic() + (V4_PLANNER_TIMEOUT if timeout is None else timeout)
+    deadline = time.monotonic() + (PLANNER_TIMEOUT if timeout is None else timeout)
 
-    base = V4_PLANNER_BASE_URL.rstrip("/")
+    base = PLANNER_BASE_URL.rstrip("/")
     body: dict = {"model": model, "messages": messages, "stream": False, "temperature": temperature}
     if isinstance(fmt, dict):
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": fmt}}
     elif fmt == "json":
         body["response_format"] = {"type": "json_object"}
-    body |= V4_PLANNER_EXTRA
+    body |= PLANNER_EXTRA
     headers = {"Content-Type": "application/json"}
-    if V4_PLANNER_API_KEY:
-        headers["Authorization"] = f"Bearer {V4_PLANNER_API_KEY}"
+    if PLANNER_API_KEY:
+        headers["Authorization"] = f"Bearer {PLANNER_API_KEY}"
     data = json.dumps(body).encode()
     for attempt in range(retries + 1):
         t0 = time.time()

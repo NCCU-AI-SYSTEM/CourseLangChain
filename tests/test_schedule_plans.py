@@ -12,9 +12,6 @@
 """
 from __future__ import annotations
 
-import os
-import sqlite3
-
 import paths
 from tools import schedule_tool as st_mod
 from tools.schedule_tool import pop_plans, schedule_tool
@@ -41,34 +38,23 @@ def check(cond: bool, msg: str) -> None:
 
 def _real_ids(n: int = 8) -> list[str]:
     """取幾個真實課程 id(與 tests/test_schedule_tool.py 同一套取法)。"""
-    if not paths.USE_SQLITE:
-        try:
-            import psycopg2
+    try:
+        import psycopg2
 
-            conn = psycopg2.connect(paths.DATABASE_URL)
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT id FROM public.course "
-                "WHERE y = %s AND s = %s AND time_raw NOT IN ('','未定或彈性') "
-                "AND point > 0 LIMIT %s",
-                (paths.COURSE_YEAR, paths.COURSE_SEMESTER, n),
-            )
-            rows = cur.fetchall()
-            cur.close()
-            conn.close()
-            return [r[0] for r in rows]
-        except Exception:
-            return []
-
-    if not os.path.exists("data.db"):
+        conn = psycopg2.connect(paths.DATABASE_URL)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id FROM public.course "
+            "WHERE y = %s AND s = %s AND time_raw NOT IN ('','未定或彈性') "
+            "AND point > 0 LIMIT %s",
+            (paths.COURSE_YEAR, paths.COURSE_SEMESTER, n),
+        )
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+        return [r[0] for r in rows]
+    except Exception:
         return []
-    conn = sqlite3.connect("data.db")
-    rows = conn.execute(
-        "SELECT id FROM COURSE WHERE time NOT IN ('','未定或彈性') AND point > 0 LIMIT ?",
-        (n,),
-    ).fetchall()
-    conn.close()
-    return [r[0] for r in rows]
 
 
 def _fake_schedules() -> list[list]:

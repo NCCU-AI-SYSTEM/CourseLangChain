@@ -84,7 +84,6 @@ else:
 # 工具名不外流,前端只拿到可以直接顯示的句子,也就不必跟著後端的工具清單一起改。
 # 對照不到的工具就不送——寧可不顯示進度,也不要把內部名稱漏出去。
 _TOOL_STATUS = {
-    "text_to_sql_tool": "正在解析時間條件…",
     retrieve_tool.name: "正在查詢課程…",   # 不寫死:工具改名時 import 會先炸,不會靜默失效
     "course_info_tool": "正在讀課程資料…",
     schedule_tool.name: "正在排課…",   # 同上:側通道也靠這個名字,不能靜默失效
@@ -424,17 +423,17 @@ class CourseLangGraph:
                     running_tools.discard(event.get("run_id"))
                     turn_outputs.append((event.get("name") or "", _tool_output_text(event)))
                 if kind == "on_chat_model_end" and running_tools.intersection(event.get("parent_ids") or ()):
-                    # 工具內部自己呼叫的 LLM(例如 text_to_sql 把時間限制轉成 JSON)也會觸發
-                    # on_chat_model_end,而且沒有 tool_calls —— 不攔的話那串 JSON 會被當成答案送出
+                    # 工具內部若自己透過 LangChain 呼叫 LLM,也會觸發
+                    # on_chat_model_end,而且沒有 tool_calls —— 不攔的話那段輸出會被當成答案送出
                     continue
                 if kind == "on_chat_model_end":
                     # 只送「最終答案」那一則。ReAct 迴圈裡每一次 LLM 呼叫都會產生文字,
                     # 但帶 tool_calls 的那些是過程,不該進畫面 —— 小模型常把工具呼叫
                     # 寫成 ```json {"name": ...} 這種文字,先前會原樣顯示給使用者。
                     #
-                    # 也只認 agent 節點的呼叫:工具內部呼叫的 LLM(text_to_sql 產 JSON 條件)
+                    # 也只認 agent 節點的呼叫:工具內部呼叫的 LLM
                     # 一樣會發出 on_chat_model_end,而且沒有 tool_calls,不過濾的話
-                    # 那段 JSON 會被當成回答的一部分送到畫面上。
+                    # 那段輸出會被當成回答的一部分送到畫面上。
                     #
                     # 代價:最終答案不再逐字串流,而是一次到位。在本機(CPU-only,單次
                     # 呼叫以分鐘計)這個取捨划算 —— 等待期間的「還活著」訊號由

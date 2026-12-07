@@ -17,7 +17,7 @@ from course_search.slots import extract, written_teacher
 from course_search.status import NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, NO_CANDIDATES, VAGUE
 from tests._runner import run
 from tests.test_cs_p0_followups import _engine
-from tools.retrieve import format_v4
+from tools.retrieve import format_results
 
 
 def test_name_is_not_a_weekday():
@@ -54,7 +54,7 @@ def test_unknown_teacher_alone_sends_no_cards():
     r = eng.query(q, planned=(Plan(named_teacher="騰", cond=extract(q)), ""))
     assert r.hits == [] and r.codes[0] == NAMED_TEACHER_UNCLEAR and NO_CANDIDATES in r.codes, r.codes
     assert VAGUE not in r.codes
-    text = format_v4(r, eng, 10)
+    text = format_results(r, eng, 10)
     assert "前提檢查：本學期沒有找到「周一騰」老師開的課" in text
     assert "老師名只有" not in text and "識別" not in text
 
@@ -72,10 +72,10 @@ def test_premise_wording_speaks_to_the_student():
     eng = _engine(ROWS)
     r = eng.query("周老師的課", planned=(Plan(named_teacher="周老師"), ""))
     assert r.codes[0] == NAMED_TEACHER_GUESSED
-    text = format_v4(r, eng, 10)
+    text = format_results(r, eng, 10)
     assert "前提檢查：以下是周大明老師的課（本學期姓「周」的老師只有這一位）" in text
     r = eng.query("王老師的課", planned=(Plan(named_teacher="王老師"), ""))
-    text = format_v4(r, eng, 10)
+    text = format_results(r, eng, 10)
     assert "前提檢查：本學期姓「王」的老師有 王大華、王小明（共 2 位），請學生說是哪一位" in text
     assert "老師名只有" not in text
 

@@ -235,6 +235,4 @@ changelog.md
 db/
 data.db
 vectorstore.pkl
-faiss_index/
-courses.jsonl
 

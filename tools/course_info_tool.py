@@ -21,7 +21,7 @@ import logging
 
 from langchain_core.tools import tool
 
-from paths import COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL, USE_SQLITE
+from paths import COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL
 
 from .course_info_core import (
     MAX_IDS,
@@ -174,8 +174,6 @@ def course_info_tool(course_ids: str, fields: str = "") -> str:
     找不到的課號與非本學期的課號在最後另外列出。
     """
     try:
-        if USE_SQLITE:
-            return "ERROR: course_info_tool 只支援 PostgreSQL(USE_SQLITE 已棄用)。"
         ids, bad, overflow = parse_course_ids(course_ids)
         wanted, unknown = parse_fields(fields)
         if not ids:
