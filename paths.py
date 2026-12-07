@@ -170,7 +170,10 @@ def _json_dict(name: str, default: str) -> dict:
 # 空字串等於沒設(compose 對 .env 沒寫的變數傳 ${X:-});端點與金鑰預設跟 Brain Agent 同一個。
 PLANNER_MODEL = os.getenv("PLANNER_MODEL") or "gemma4:e4b"
 PLANNER_BASE_URL = os.getenv("PLANNER_BASE_URL") or OPENAI_BASE_URL
-PLANNER_API_KEY = os.getenv("PLANNER_API_KEY") or OPENAI_API_KEY or ""
+# 金鑰空白時,只有規劃器跟 Brain Agent 同一個端點才沿用 OPENAI_API_KEY;端點不同就不送 Authorization,
+# 免得 Brain Agent 的金鑰(可能是雲端 API 的)被當 Bearer 送到另一台主機(例如 <cslab>)。
+PLANNER_API_KEY = os.getenv("PLANNER_API_KEY") or (
+    OPENAI_API_KEY or "" if PLANNER_BASE_URL.rstrip("/") == OPENAI_BASE_URL.rstrip("/") else "")
 # 併進請求本體的欄位。預設關掉 Ollama 的 thinking(PORTING.md §5 量過 /v1 的 reasoning_effort: none);
 # llama.cpp(qwen)不認 reasoning_effort,要用 {"chat_template_kwargs": {"enable_thinking": false}}。
 PLANNER_EXTRA: dict = _json_dict("PLANNER_EXTRA", '{"reasoning_effort": "none"}')

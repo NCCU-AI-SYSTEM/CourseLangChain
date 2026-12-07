@@ -305,6 +305,21 @@ def test_empty_planner_settings_mean_the_default():
                                       15.0, 2, 15.0]
 
 
+def test_the_agent_key_only_goes_to_the_agent_endpoint():
+    """An empty PLANNER_API_KEY borrows OPENAI_API_KEY only when the planner uses the agent's endpoint.
+    On another host (qwen on <cslab>) it stays empty: the Brain Agent's key, maybe a cloud API key,
+    must not be sent as a Bearer token to a different machine (p1C, 2026/12/07)."""
+    code = "import paths as P; print(repr(P.PLANNER_API_KEY))"
+    same = _read(code, OPENAI_BASE_URL="http://agent.local/v1", OPENAI_API_KEY="sk-agent")
+    other = _read(code, OPENAI_BASE_URL="http://agent.local/v1", OPENAI_API_KEY="sk-agent",
+                  PLANNER_BASE_URL="http://lab:18080/v1", PLANNER_API_KEY="")
+    own = _read(code, OPENAI_API_KEY="sk-agent", PLANNER_BASE_URL="http://lab:18080/v1", PLANNER_API_KEY="sk-lab")
+    explicit_same = _read(code, OPENAI_BASE_URL="http://agent.local/v1", OPENAI_API_KEY="sk-agent",
+                          PLANNER_BASE_URL="http://agent.local/v1/")
+    assert [r.stdout.strip() for r in (same, other, own, explicit_same)] == \
+        ["'sk-agent'", "''", "'sk-lab'", "'sk-agent'"], [r.stdout + r.stderr[-200:] for r in (same, other, own)]
+
+
 def test_bad_planner_settings_refuse_to_start():
     for name, bad in (("PLANNER_MAX_CONCURRENT", "0"), ("PLANNER_MAX_CONCURRENT", "1.5"),
                       ("PLANNER_QUEUE_WAIT", "-1"), ("PLANNER_TIMEOUT", "0"),

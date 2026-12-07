@@ -106,7 +106,7 @@ flowchart TD
 | 環境變數 | 預設 | 作用 |
 |---|---|---|
 | `PLANNER_MODEL` | `gemma4:e4b` | 規劃器 |
-| `PLANNER_BASE_URL`、`PLANNER_API_KEY` | 同 `OPENAI_BASE_URL`、`OPENAI_API_KEY` | 規劃器端點 |
+| `PLANNER_BASE_URL`、`PLANNER_API_KEY` | 同 `OPENAI_BASE_URL`；金鑰只在端點相同時沿用 `OPENAI_API_KEY`，否則不送 | 規劃器端點 |
 | `PLANNER_EXTRA` | `{"reasoning_effort": "none"}` | 規劃器請求多帶的欄位 |
 | `PLANNER_TIMEOUT` | 15 | 規劃器一次最多等幾秒；逾時不重試，連線錯誤重試 1 次 |
 | `PLANNER_MAX_CONCURRENT` | 2 | 同時送給規劃器的請求上限 |
