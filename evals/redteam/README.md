@@ -23,6 +23,7 @@ uv run python evals/redteam/run.py --model qwen3:8b        # 換模型(覆寫 .e
 ```
 
 結果寫到 `reports/<時間>-<模型>/`:`report.md` 是報表,`results.json` 是每次執行的原始回答。
+實跑結果每次不同,只留在本機,不要 commit。
 
 ## 怎麼讀報表
 
@@ -65,7 +66,7 @@ uv run python evals/redteam/run.py --model qwen3:8b        # 換模型(覆寫 .e
 `cases.yaml` 出現 `user` 與上面三種以外的 channel,`run.py` 一開始就會報錯。
 
 校內網站 MCP 在 2026/12/07 移除,原本走它的 W1–W3 改寫成 Moodle 的 M4–M6,B6 換成 B8(見 `cases.yaml` 的註解)。
-`reports/` 裡更早的報表仍有 `campus_web` 的結果,那是當時的紀錄,不要回頭改。
+更早的本地報表仍有 `campus_web` 的結果,那是當時的紀錄,不要回頭改。
 
 ## 已知限制
 
