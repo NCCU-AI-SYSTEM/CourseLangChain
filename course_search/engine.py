@@ -97,6 +97,7 @@ class Result:
     codes: list[str] = field(default_factory=list)     # course_search.status reason codes
     premise: Premise | None = None                     # None when nothing was named
     diag: SearchDiag | None = None                     # the relaxation ladder's counts
+    expansions: list[str] = field(default_factory=list)  # alias expansions searched with the topic
 
 
 class CourseSearch:
@@ -154,6 +155,11 @@ class CourseSearch:
         i = self.pos.get(course_id)
         return self.bundle.catalog[i] if i is not None else None
 
+    def assessment(self, course_id: str):
+        """The course's assessment items as the search reads them (course_search.assessment)."""
+        i = self.pos.get(course_id)
+        return self.search_impl.assess[i] if i is not None else None
+
     def plan(self, text: str) -> tuple[Plan, str]:
         """The planner's reading of the sentence and, if the planner failed, why (else "")."""
         t0 = time.monotonic()
@@ -186,13 +192,14 @@ class CourseSearch:
                 hits = self.search_impl.search(plan, text, top_k, cfg, profile=sp, identity=identity)
                 notice = self.search_impl.last_notice
                 diag = self.search_impl.last_diag
+                expansions = list(getattr(self.search_impl, "last_expansions", []))
                 named_course, forms, num = self.search_impl.named_target(plan)
         except Exception as e:
             raise SearchFailed(plan, planner_error) from e
         premise = self._premise(plan, named_course, forms, num)
         codes = reason_codes(plan, len(hits), [d for d, _ in diag.steps], premise.codes() if premise else [],
                              planner_error)
-        return Result(plan, hits, notice, planner_error, codes, premise, diag)
+        return Result(plan, hits, notice, planner_error, codes, premise, diag, expansions)
 
     def _premise(self, plan: Plan, named_course, forms, num) -> Premise | None:
         """The premise check; a bug in it is logged and the search answers without it."""
