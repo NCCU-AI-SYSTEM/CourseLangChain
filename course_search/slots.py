@@ -348,8 +348,62 @@ def _clause_before(q: str, pos: int) -> str:
     return q[(starts[-1] if starts else 0):pos]
 
 
-def extract(query: str) -> ConditionResult:
+# ── a teacher's name is not a weekday or a time (pF on dbe3562, 2026/12/07) ─────
+# 周一騰老師 was read as Monday plus 騰老師: the courses event sent 10 Monday courses for a teacher
+# who does not exist. The name before 老師 / 教授 is blanked before the time rules read the sentence.
+# Its length: up to three characters from a common surname (four with a compound surname); 周一 / 週一
+# followed by a common surname is a weekday and that teacher (週一王老師), followed by anything else a
+# name (周一騰老師, 週一騰老師: students write 周 for 週).
+SURNAMES = frozenset("陳林黃張李王吳劉蔡楊許鄭謝郭洪曾邱廖賴徐周葉蘇莊江呂何羅高蕭潘簡朱鍾彭游詹胡施沈余趙盧梁顏柯"
+                     "孫魏翁戴范宋方鄧杜傅侯曹溫薛丁馬蔣唐卓藍馮姚石董紀歐程連古汪湯姜田康鄒白涂尤巫韓龔嚴袁鐘黎金阮"
+                     "陸倪夏童邵柳錢")
+COMPOUND_SURNAMES = frozenset({"歐陽", "司馬", "諸葛", "上官", "司徒", "東方", "端木", "夏侯", "皇甫", "公孫",
+                               "慕容", "鍾離", "長孫", "宇文", "令狐", "張簡", "范姜", "張廖"})
+_TEACHER_TITLE = re.compile(r"副教授|助理教授|教授|老師|老师|講師")
+_WEEKDAY_HEAD = re.compile(r"[周週][一二三四五六日天]")
+
+
+def _name_start(q: str, end: int) -> int:
+    """Where the name ending at `end` (just before a title) starts; `end` when there is none."""
+    run = end
+    while run > 0 and end - run < 4 and "\u4e00" <= q[run - 1] <= "\u9fff":
+        run -= 1
+    s = q[run:end]
+    for n in (4, 3, 2):
+        if len(s) < n:
+            continue
+        span = s[-n:]
+        if n == 4:
+            if span[:2] in COMPOUND_SURNAMES:
+                return end - 4
+            continue
+        if _WEEKDAY_HEAD.match(span):
+            if n == 3 and span[2] not in SURNAMES:
+                return end - 3          # 周一騰老師
+            continue                    # 週一王老師, 周一老師: the weekday stays
+        if span[0] in SURNAMES:
+            return end - n
+    return end - 1 if s and s[-1] in SURNAMES else end
+
+
+def _teacher_spans(q: str) -> list[tuple[int, int]]:
+    return [(a, m.start()) for m in _TEACHER_TITLE.finditer(q) if (a := _name_start(q, m.start())) < m.start()]
+
+
+def written_teacher(query: str, fragment: str) -> str:
+    """The teacher's name as the student wrote it, the one holding `fragment` (周一騰 for e4b's 騰)."""
     q = query or ""
+    return next((q[a:b] for a, b in _teacher_spans(q) if fragment and fragment in q[a:b]), "")
+
+
+def _blank_teachers(q: str) -> str:
+    for a, b in _teacher_spans(q):
+        q = q[:a] + "Ｘ" * (b - a) + q[b:]
+    return q
+
+
+def extract(query: str) -> ConditionResult:
+    q = _blank_teachers(query or "")
     must: dict = {}
     must_not: dict = {}
     for clause in _CLAUSE.split(q):
