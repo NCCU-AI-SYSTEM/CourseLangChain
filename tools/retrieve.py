@@ -503,7 +503,8 @@ def _want(dim: str, value) -> str:
     if dim == "hour_range":
         return f"{value[0]}–{value[1]} 點"
     if dim == "slot":   # within: a free window the whole session has to fit in
-        return "或".join(f"{_days(x['weekday'])} {x['hour_range'][0]}–{x['hour_range'][1]} 點"
+        return "或".join(_days(x["weekday"]) if x["hour_range"] == [0, 24]   # a whole day
+                        else f"{_days(x['weekday'])} {x['hour_range'][0]}–{x['hour_range'][1]} 點"
                         + ("內" if x.get("fit") == "within" else "") for x in value)
     if dim == "point":
         return f"{float(value):g} 學分"

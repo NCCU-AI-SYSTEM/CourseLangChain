@@ -24,12 +24,16 @@ CLOSED_DIMS: tuple[str, ...] = ("weekday", "hour_range", "slot", "course_lang", 
 OPEN_KINDS = frozenset({"必修", "群修"})   # kind values rules do not produce (ROADMAP B1)
 
 DAYS = "一二三四五六日"
-TIME_WORDS = [("早八", (8, 9)), ("早上", (8, 12)), ("中午", (12, 13)), ("下午", (13, 18)), ("晚上", (18, 24))]
+TIME_WORDS = [("早八", (8, 9)), ("早上", (8, 12)), ("上午", (8, 12)), ("中午", (12, 13)), ("下午", (13, 18)),
+              ("晚上", (18, 24))]
+ALL_DAY = (0, 24)
 LMT = ("人文", "社會", "自然", "中文", "外文", "資訊", "書院")
 NEGATIVE = re.compile(r"不要|不想|避開|除了|以外|不在|不是|沒課|放假|滿了")
 _CLAUSE = re.compile(r"[，,。；;、？?！!]")
 _CODE = r"[1-8A-HCD]{1,5}"
-_DAY_WORD = re.compile(rf"(?:週|周|星期|禮拜)([{DAYS}天])(?:(?:到|至|~|-)(?:週|周|星期|禮拜)?([{DAYS}天]))?")
+# 週一三五 is three days (p16 LOW-2); in 週三四點 the 四 is the hour
+_DAY_WORD = re.compile(rf"(?:週|周|星期|禮拜)([{DAYS}天](?:[{DAYS}](?!\s*[點時:：]))*)"
+                       rf"(?:(?:到|至|~|-)(?:週|周|星期|禮拜)?([{DAYS}天]))?")
 _NOT_CREDIT = r"(?!\d)(?!\s*學分)"   # 週五 2 學分 is a credit count, not period 2
 _NOT_CLOCK = r"(?!\s*[點時:：])"     # 星期一8點, 早上8點 are clock hours, not period 8 (2026/12/07)
 _DAY_CODE = re.compile(rf"(?<![大第])([{DAYS}])\s?({_CODE}){_NOT_CREDIT}{_NOT_CLOCK}")
@@ -37,7 +41,11 @@ _WORD_CODE = re.compile(rf"(?:早上|中午|下午|晚上)\s?({_CODE}){_NOT_CRED
 # Clock hours: 早上8點, 下午3點半, 晚上七點, 8:30, 8點到10點, 下午3到5點, 3點以後. A number before 節
 # stays a period (第8節). 第1點 / 差1點 / 2點學分 / 3時數 / 8點檔 / 點名 are not times (p16, 2026/12/07).
 _PART = r"早上|上午|中午|下午|傍晚|晚上"
-_NUM = r"(?<![\d.])\d{1,2}|[一二兩三四五六七八九十]{1,3}"
+# A Chinese hour is 一-九, 兩, 十, 十一, 十二, not inside a longer numeral (二十點, 三四點), except right
+# after a weekday: in 週三四點 the hour is 四.
+_ZH_START = r"(?:(?<![一二兩三四五六七八九十])|(?<=[週周期拜][一二三四五六日天]))"
+_NUM = (rf"(?<![\d.])\d{{1,2}}|{_ZH_START}十[一二]?(?![一二兩三四五六七八九十])"
+        rf"|{_ZH_START}[一二兩三四五六七八九](?![一二兩三四五六七八九十])")
 _LINK = r"\s?(?:到|至|~|～|-|－)\s?"
 _AFTER = ("以後", "之後", "後")
 _BEFORE = ("以前", "之前", "前")
@@ -68,7 +76,8 @@ _CREDIT_GAP = re.compile(r"差|缺|剩|補|湊")
 # describes the course, so 找政治學基礎的課 星期四沒課 still excludes Thursday (2026/11/30) and so does
 # 哪門星期二沒課. 的 after it describes the course too (星期四沒課的課), unless 的 is the student
 # (週五沒課的同學 / 的人 / 的學生).
-_FREE = re.compile(r"\s*(?:都|整天|也|是)?\s*(?:沒有課|沒課|有空|空堂|空著|沒事|有時間)")
+# 週五下午我也沒課, 週五下午剛好沒課 are free time too (p16 HIGH-1)
+_FREE = re.compile(r"\s*(?:我們?)?\s*(?:都|整天|也|是|剛好|整個)?\s*(?:沒有課|沒課|有空|空堂|空著|沒事|有時間)")
 _FREE_OPEN = re.compile(r"\s*(?:我們?)?\s*(?:只有|只剩|剩下?)?\s*")
 _FREE_PERSON = ("的同學", "的人", "的學生")
 # mentions joined by these form one run: 週二或週四下午, 二 34 跟四 34, 週一 D56
@@ -164,7 +173,10 @@ def _code_range(code: str) -> tuple[int, int] | None:
 # A negation word belongs to the time mention right after it (不要早八, 不排在週五), else to the one
 # right before it (週五不要有課, 早八 不要). Clause-wide negation turned 週二下午…不要早八 into "not
 # Tuesday afternoon" on T1 (2026/11/02 04:50); the gap allowed is two characters (請別排早八, 週五想放假).
-_CUE = re.compile(r"不要有課|不要上課|別上課|不上課|不排在|沒有課|不要|不想|不是|避開|除了|以外|除外|不在|沒課|放假|"
+# 要打工 / 要上班 / 沒空 / 有事 mark a time the student cannot attend: 我週五沒課但下午要打工 excludes
+# the afternoon (p16 MEDIUM-1)
+_CUE = re.compile(r"要打工|要上班|要實習|沒空|有事|"
+                  r"不要有課|不要上課|別上課|不上課|不排在|沒有課|不要|不想|不是|避開|除了|以外|除外|不在|沒課|放假|"
                   r"滿了|請別|(?<![性特類分區級個告差辨識])別|免|不")   # 性別議題 is not 別
 _GAP = 2
 
@@ -173,9 +185,11 @@ def _mentions(text: str) -> list[tuple[int, int, dict]]:
     """(start, end, slots) for every weekday or time expression in a clause."""
     out: list[tuple[int, int, dict]] = []
     for m in _DAY_WORD.finditer(text):
-        a = _day(m.group(1))
-        b = _day(m.group(2)) if m.group(2) else a
-        out.append((m.start(), m.end(), {"weekday": list(range(min(a, b), max(a, b) + 1))}))
+        days = {_day(ch) for ch in m.group(1)}
+        if m.group(2):   # 週一到週三
+            a, b = _day(m.group(1)[-1]), _day(m.group(2))
+            days |= set(range(min(a, b), max(a, b) + 1))
+        out.append((m.start(), m.end(), {"weekday": sorted(days)}))
     coded: list[tuple[int, int]] = []
     # clock times first, ranges before single times: 早上8點 must not reach the period-code patterns.
     # A clock expression outside class hours (晚上11點, 晚上10點以後) adds no condition and hides its
@@ -307,6 +321,18 @@ def _union(dst: dict, src: dict) -> None:
             dst[dim] = v
 
 
+def _whole_days(must: dict) -> None:
+    """A wanted day said without a time next to a slot (週二下午跟週四都可以, 週三下午或週五的課) gets a
+    whole-day slot: slots are alternatives, and without it a Thursday-only course would fail them all
+    (p16 MEDIUM-2)."""
+    if "slot" not in must:
+        return
+    covered = {d for x in must["slot"] for d in x["weekday"]}
+    rest = [d for d in must.get("weekday", []) if d not in covered]
+    if rest:
+        must["slot"] = must["slot"] + [{"weekday": rest, "hour_range": list(ALL_DAY), "fit": "overlap"}]
+
+
 def _clause_before(q: str, pos: int) -> str:
     """The part of the clause holding position pos that comes before it."""
     starts = [m.end() for m in _CLAUSE.finditer(q, 0, pos)]
@@ -321,6 +347,7 @@ def extract(query: str) -> ConditionResult:
         pos, neg = _clause_slots(clause)
         _union(must, pos)
         _union(must_not, neg)
+    _whole_days(must)
     if _ZH.search(q):   # 不想修英文授課，有中文班的… asks for Chinese, not for "no English"
         must["course_lang"] = ["中文"]
         must_not.pop("course_lang", None)
