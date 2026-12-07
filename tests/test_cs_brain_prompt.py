@@ -35,6 +35,13 @@ def test_prompt_has_no_text_to_sql_or_sql_filter():
         "user_profile_tool"]
 
 
+def test_prompt_forbids_retelling_the_parse():
+    """pF 2026/12/07: the reply said 只識別到騰字. The tool's reading of the sentence stays internal."""
+    p = _agent()["prompt"]
+    assert "不要轉述檢索工具怎麼解讀句子" in p
+    assert "老師名只有" not in p
+
+
 def test_tool_list():
     tools = _agent()["tools"]
     assert "text_to_sql_tool" not in tools and "retrieve_tool" in tools

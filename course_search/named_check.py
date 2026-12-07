@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 
 from course_search.catalog import _TITLE, _teacher_list, clean_teachers
 from course_search.planner import Plan
+from course_search.slots import written_teacher
 
 # kind and general-education words the rules read as conditions (course_search.slots)
 CATEGORY = frozenset({"通識", "選修", "必修", "群修", "體育"} |
@@ -83,6 +84,7 @@ class TeacherGuess:
     fragment: str
     candidates: list[str] = field(default_factory=list)
     chosen: str | None = None
+    written: str = ""      # the name as the student wrote it (周一騰), for the premise line
 
 
 def resolve_teacher(plan: Plan, teachers: set[str], query: str = "") -> tuple[Plan, TeacherGuess | None]:
@@ -101,6 +103,7 @@ def resolve_teacher(plan: Plan, teachers: set[str], query: str = "") -> tuple[Pl
     if in_query:
         return replace(plan, named_teacher=in_query[-1]), None
     candidates = sorted(t for t in teachers if surname(t) == frag)
+    written = written_teacher(query, frag)
     if len(candidates) == 1:
-        return replace(plan, named_teacher=candidates[0]), TeacherGuess(frag, candidates, candidates[0])
-    return replace(plan, named_teacher=None), TeacherGuess(frag, candidates)
+        return replace(plan, named_teacher=candidates[0]), TeacherGuess(frag, candidates, candidates[0], written)
+    return replace(plan, named_teacher=None), TeacherGuess(frag, candidates, None, written)
