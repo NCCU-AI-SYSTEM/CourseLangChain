@@ -24,6 +24,7 @@ class StudentProfile:
     taken: set[str] = field(default_factory=set)        # passed subNum (9 digits)
     taken_names: set[str] = field(default_factory=set)
     current: set[str] = field(default_factory=set)      # subNum enrolled this semester
+    current_names: set[str] = field(default_factory=set)
     current_semester: str = ""
     other_majors: tuple[str, ...] = ()                   # double major / minor names (may carry a code)
     statuses: frozenset = frozenset()                    # 僑生 / 外籍生 / 陸生 / 交換生 from 身分別
@@ -74,4 +75,5 @@ def from_session_profile(p: dict) -> StudentProfile:
         major=p.get("department", ""), dept_abbr=abbr, degree=degree, year=year,
         taken={c["code"] for c in p.get("completed_courses") or [] if c.get("code")},
         taken_names={c["name"] for c in p.get("completed_courses") or [] if c.get("name")},
-        current={c["code"] for c in p.get("in_progress_courses") or [] if c.get("code")})
+        current={c["code"] for c in p.get("in_progress_courses") or [] if c.get("code")},
+        current_names={c["name"] for c in p.get("in_progress_courses") or [] if c.get("name")})

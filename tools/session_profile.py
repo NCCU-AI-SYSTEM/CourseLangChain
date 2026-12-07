@@ -13,12 +13,11 @@
 """
 from __future__ import annotations
 
-import re
 import threading
-import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+from course_search.taken import is_taken, norm_name
 from tools.transcript_parser import parse_transcript
 
 # session_id -> 去識別化 profile(**不含**原始 JSON)
@@ -54,14 +53,6 @@ def clear_profile(session_id: str) -> bool:
         return _STORE.pop(session_id, None) is not None
 
 
-_SPACE = re.compile(r"\s+")
-
-
-def _norm_name(name: str) -> str:
-    """課名比對用:全形半形統一(NFKC,「（一）」=「(一)」)、去掉所有空白。"""
-    return _SPACE.sub("", unicodedata.normalize("NFKC", name or ""))
-
-
 @dataclass(frozen=True)
 class TakenCourses:
     """使用者修過(及格)或本學期已選的課,給查課 / 排課工具做確定性排除。
@@ -76,6 +67,7 @@ class TakenCourses:
       用「完全相同」而不是「包含」:修過「機器學習」不代表修過「機器學習概論」。
     代價:通用課名(如「專題研究」)會連別系的同名課一起排除;工具會列出排除了哪些,
     模型可以照實告訴使用者。
+    比對規則與放行清單(適應體育)在 course_search/taken.py,v4 的 eligibility 用同一份。
     """
 
     codes: frozenset[str]
@@ -83,10 +75,7 @@ class TakenCourses:
 
     def matches(self, course_id: str, name: str) -> bool:
         cid = str(course_id or "").strip()
-        if len(cid) >= 9 and cid[-9:] in self.codes:
-            return True
-        n = _norm_name(name)
-        return bool(n) and n in self.names
+        return is_taken(cid[-9:] if len(cid) >= 9 else "", name, self.codes, self.names)
 
 
 def taken_courses(profile: dict | None) -> TakenCourses | None:
@@ -95,7 +84,7 @@ def taken_courses(profile: dict | None) -> TakenCourses | None:
         return None
     courses = (profile.get("completed_courses") or []) + (profile.get("in_progress_courses") or [])
     codes = frozenset(c["code"].strip() for c in courses if (c.get("code") or "").strip())
-    names = frozenset(n for n in (_norm_name(c.get("name") or "") for c in courses) if n)
+    names = frozenset(n for n in (norm_name(c.get("name") or "") for c in courses) if n)
     if not (codes or names):
         return None
     return TakenCourses(codes=codes, names=names)

@@ -1,7 +1,7 @@
 """Rule-based eligibility flags for (course, student profile).
 
 Each flag has a level:
-  block  the student cannot or should not take it (already passed, time clash with
+  block  the student cannot or should not take it (already passed or enrolled this semester, time clash with
          a course already enrolled, explicit grade minimum not met)
   warn   probably restricted, needs a human check (department-only text that does not
          mention the student's department, prerequisite not found in the transcript)
@@ -14,11 +14,11 @@ so regex covers the frequent patterns and anything else is passed through as tex
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass
 
 from course_search.catalog import CatalogCourse
 from course_search.profile import StudentProfile
+from course_search.taken import is_taken, norm_name
 
 _GRADE_MIN = re.compile(r"限(?:大)?([一二三四])(?:年級)?以上|限大([一二三四])")
 _CN = {"一": 1, "二": 2, "三": 3, "四": 4}
@@ -35,7 +35,7 @@ class Flag:
 
 def _n(name: str) -> str:
     """NFKC + no spaces, so 初級會計學（二） and 初級會計學(二) compare equal."""
-    return re.sub(r"\s", "", unicodedata.normalize("NFKC", name or ""))
+    return norm_name(name)
 
 
 def _sessions_overlap(a: list[dict], b: list[dict]) -> bool:
@@ -48,7 +48,9 @@ def check(c: CatalogCourse, p: StudentProfile, current: list[CatalogCourse] | No
     note = c.course.note or ""
     sub = c.course.sub_num or ""
     taken = {_n(t) for t in p.taken_names}
-    if sub in p.taken or _n(c.course.name) in taken:
+    # Passed or enrolled this semester, same rule and allow list (適應體育) as schedule_tool:
+    # course_search/taken.py. The prerequisite check below still counts passed courses only.
+    if is_taken(sub, c.course.name, p.taken | p.current, taken | {_n(t) for t in p.current_names}):
         flags.append(Flag("block", "already_taken", c.course.name))
     for cur in current or []:
         if cur.course_id != c.course_id and _sessions_overlap(c.meta["sessions"], cur.meta["sessions"]):
