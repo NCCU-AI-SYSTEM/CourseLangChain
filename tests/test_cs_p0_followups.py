@@ -199,7 +199,7 @@ def test_guessed_teacher_is_said_first():
     r = eng.query("周老師開的課推薦嗎", planned=(Plan(named_teacher="周老師"), ""))
     assert r.codes[0] == NAMED_TEACHER_GUESSED and [h.course_id for h in r.hits] == ["1151000000001"]
     text = format_v4(r, eng, 10)
-    assert "前提檢查：老師名只有「周」，以下是周一騰老師的課" in text
+    assert "前提檢查：以下是周一騰老師的課（本學期姓「周」的老師只有這一位）" in text
     r = eng.query("王老師的課", planned=(Plan(named_teacher="王老師"), ""))
     assert r.codes[0] == NAMED_TEACHER_UNCLEAR and len(r.hits) == 4     # no teacher filter
     assert "本學期姓「王」的老師有 王大華、王小明（共 2 位）" in format_v4(r, eng, 10)
