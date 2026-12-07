@@ -38,9 +38,26 @@ GOLD = [
 ]
 
 
+def flat(d: dict) -> dict:
+    """A bound slot projected back onto weekday + hour_range. The gold and the clock-time tests below
+    predate binding a day to a time; the binding itself is pinned in tests/test_cs_bound_slot.py."""
+    out = {k: v for k, v in d.items() if k != "slot"}
+    for x in d.get("slot", []):
+        out["weekday"] = sorted(set(out.get("weekday", [])) | set(x["weekday"]))
+        lo, hi = x["hour_range"]
+        out["hour_range"] = [min(out["hour_range"][0], lo), max(out["hour_range"][1], hi)] \
+            if "hour_range" in out else [lo, hi]
+    return out
+
+
+def fx(q: str) -> tuple[dict, dict]:
+    c = extract(q)
+    return flat(c.must), flat(c.must_not)
+
+
 def canon(d: dict) -> dict:
     """Gold sometimes adds kind 通識 next to a 通識 category; both filter the same courses."""
-    out = {k: (float(v) if k == "point" else v) for k, v in d.items()}
+    out = {k: (float(v) if k == "point" else v) for k, v in flat(d).items()}
     if "lmt_kind" in out and out.get("kind") == ["通識"]:
         out.pop("kind")
     return out
@@ -60,7 +77,7 @@ def test_no_false_conditions():
 
 
 def test_day_range_expands():
-    assert extract("週一到週三晚上").must == {"weekday": [1, 2, 3], "hour_range": [18, 24]}
+    assert fx("週一到週三晚上")[0] == {"weekday": [1, 2, 3], "hour_range": [18, 24]}
 
 
 # T1 sentences (gpt-oss phrasing) that broke the clause-wide negation of the first version
@@ -76,8 +93,7 @@ def test_negation_binds_to_the_adjacent_mention():
     ("想找星期二不上課的通識 有推薦嗎", {"kind": ["通識"]}, {"weekday": [2]}),
     ("想找日文課週三別上課", {}, {"weekday": [3]}),
 ]:
-        got = extract(query)
-        assert got.must == must and got.must_not == must_not
+        assert fx(query) == (must, must_not), (query, fx(query))
 
 
 def test_credit_after_weekday_is_not_a_period():
@@ -89,6 +105,11 @@ def test_merge_policies():
     rules = ConditionResult(must={"weekday": [3]})
     assert merge_conditions(llm, rules, "rules").must == {"unit": ["資科"], "weekday": [3]}
     assert merge_conditions(llm, rules, "fill").must == {"unit": ["資科"], "course_lang": ["英文"], "weekday": [3]}
+    # a bound slot from the rules replaces the planner's loose time of day under fill too
+    slot = [{"weekday": [5], "hour_range": [13, 18], "fit": "overlap"}]
+    merged = merge_conditions(ConditionResult(must={"hour_range": [8, 12]}),
+                              ConditionResult(must={"weekday": [5], "slot": slot}), "fill")
+    assert merged.must == {"weekday": [5], "slot": slot}
 
 
 UNITS = {"法律碩一法律博一", "會計三", "中文一", "資科三四", "數學二"}
@@ -159,18 +180,16 @@ def test_clock_hours():
 def test_periods_keep_their_meaning():
     for q, want in [("第8節", [17, 18]), ("8節", [17, 18]), ("早上 12 節的課", [8, 10]), ("中午 56", [14, 16]),
                     ("下午 56 的課", [14, 16]), ("一 D56", [13, 16]), ("早八", [8, 9])]:
-        assert extract(q).must.get("hour_range") == want, (q, extract(q).must)
+        assert fx(q)[0].get("hour_range") == want, (q, fx(q))
 
 
 def test_weekday_then_clock_is_not_a_period():
-    c = extract("星期一8點的課")
-    assert c.must == {"weekday": [1], "hour_range": [8, 9]}
+    assert fx("星期一8點的課")[0] == {"weekday": [1], "hour_range": [8, 9]}
 
 
 def test_the_over_constrained_question():
     """Production, 2026/12/07: the reply listed Monday periods 7-8."""
-    c = extract("星期一早上8點、2學分、不要期中考的統計課")
-    assert c.must == {"weekday": [1], "hour_range": [8, 9], "point": 2.0} and c.must_not == {}
+    assert fx("星期一早上8點、2學分、不要期中考的統計課") == ({"weekday": [1], "hour_range": [8, 9], "point": 2.0}, {})
 
 
 def test_negated_clock_time():
@@ -200,7 +219,7 @@ def test_range_with_the_unit_only_at_the_end():
     for q, want in [("下午3到5點", [15, 17]), ("3-5點", [15, 17]), ("3~5點", [15, 17]),
                     ("8到10點", [8, 10]), ("晚上7到9點", [19, 21])]:
         assert extract(q).must.get("hour_range") == want, (q, extract(q).must)
-    assert extract("週二下午2到4點").must == {"weekday": [2], "hour_range": [14, 16]}
+    assert fx("週二下午2到4點")[0] == {"weekday": [2], "hour_range": [14, 16]}
 
 
 def test_before_and_after():
@@ -210,10 +229,12 @@ def test_before_and_after():
         assert extract(q).must.get("hour_range") == want, (q, extract(q).must)
 
 
-def test_weekday_with_a_negated_time_after():
-    """Same convention as 週五下午沒課 (must weekday 5, must_not the afternoon)."""
+def test_weekday_with_a_time_and_no_class_is_free_time():
+    """週五下午3點以後沒課: free then, find Friday courses inside 15-22 (user, 2026/12/07). Was must
+    Friday, must_not 15-22 on every day until fix/weekday-bound-slot."""
     c = extract("週五下午3點以後沒課")
-    assert c.must == {"weekday": [5]} and c.must_not == {"hour_range": [15, 22]}
+    assert c.must == {"weekday": [5], "slot": [{"weekday": [5], "hour_range": [15, 22], "fit": "within"}]}
+    assert c.must_not == {}
 
 
 def test_points_and_counts_are_not_clock_times():
@@ -226,7 +247,7 @@ def test_colon_times():
     """p16 LOW-2."""
     for q, want in [("週一 8:00", [8, 9]), ("早上8:10", [8, 9]), ("8:30", [8, 9]), ("下午1:30到3:20", [13, 16]),
                     ("14:00", [14, 15])]:
-        assert extract(q).must.get("hour_range") == want, (q, extract(q).must)
+        assert fx(q)[0].get("hour_range") == want, (q, fx(q))
     assert extract("週一 8:00").must.get("weekday") == [1]
 
 
@@ -296,7 +317,7 @@ CLOCK_QUESTIONS = [
     ("星期四早上10點到12點有空", {"weekday": [4], "hour_range": [10, 12]}, {}),
     ("週五下午2到4點有沒有選修", {"weekday": [5], "hour_range": [14, 16], "kind": ["選修"]}, {}),
     ("下午3點以後的體育課", {"hour_range": [15, 22], "kind": ["體育"]}, {}),
-    ("週五下午3點以後沒課", {"weekday": [5]}, {"hour_range": [15, 22]}),
+    ("週五下午3點以後沒課", {"weekday": [5], "hour_range": [15, 22]}, {}),   # free time, inside 15-22
     ("不要早上8點的課", {}, {"hour_range": [8, 9]}),
     ("早上10點前不要有課", {}, {"hour_range": [6, 10]}),
     ("週一 8:00 的課", {"weekday": [1], "hour_range": [8, 9]}, {}),
@@ -313,8 +334,7 @@ CLOCK_QUESTIONS = [
 
 def test_clock_question_regression_set():
     for q, must, must_not in CLOCK_QUESTIONS:
-        c = extract(q)
-        assert (c.must, c.must_not) == (must, must_not), (q, c.must, c.must_not)
+        assert fx(q) == (must, must_not), (q, fx(q))
 
 
 if __name__ == "__main__":
