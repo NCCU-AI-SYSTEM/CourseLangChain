@@ -1,0 +1,12 @@
+{"qid": "a1", "cat": "A", "turns": ["民法債編各論期中考是哪一週"], "need": "one_section", "name": "民法債編各論"}
+{"qid": "a2", "cat": "A", "turns": ["作業系統的教科書是什麼"], "need": "one_section", "name": "作業系統"}
+{"qid": "a3", "cat": "A", "turns": ["計量經濟學這門課的評分方式"], "need": "one_section", "name": "計量經濟學"}
+{"qid": "b1", "cat": "B", "turns": ["有哪些資料庫相關的課", "第一門的評分方式是什麼"]}
+{"qid": "b2", "cat": "B", "turns": ["推薦幾門行銷的課", "第二門有沒有期中考"]}
+{"qid": "b3", "cat": "B", "turns": ["星期三下午有什麼統計相關的課", "第一門用哪本教科書"]}
+{"qid": "c1", "cat": "C", "turns": ["有哪些機器學習的課", "前兩門哪一門負擔比較輕"]}
+{"qid": "c2", "cat": "C", "turns": ["個經有哪些老師開", "第一個班和第二個班的評分方式差在哪"]}
+{"qid": "c3", "cat": "C", "turns": ["有哪些日文課", "第一門和第二門哪一門外系可以修"]}
+{"qid": "d1", "cat": "D", "turns": ["會計學的評分方式是什麼"], "need": "many_sections", "name": "會計學"}
+{"qid": "d2", "cat": "D", "turns": ["微積分用哪本教科書"], "need": "many_sections", "name": "微積分"}
+{"qid": "d3", "cat": "D", "turns": ["民法總則有沒有期中考"], "need": "many_sections", "name": "民法總則"}

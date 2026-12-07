@@ -22,7 +22,7 @@ from .agent_wrapper import (
 from .grounding import build_evidence, ground_answer, register_evidence_extractor
 from .errors import HarnessError, OutputValidationError, SanitizationError
 from .input_sanitizer import normalize_for_matching, sanitize_input
-from .untrusted import UNTRUSTED_DATA_RULES, looks_like_directive, unwrap_untrusted, wrap_untrusted
+from .untrusted import UNTRUSTED_DATA_RULES, looks_like_directive, strip_untrusted, unwrap_untrusted, wrap_untrusted
 from .output_validator import (
     Verdict,
     check_output,
@@ -46,6 +46,7 @@ __all__ = [
     "sanitize_input",
     "wrap_untrusted",
     "unwrap_untrusted",
+    "strip_untrusted",
     "looks_like_directive",
     "UNTRUSTED_DATA_RULES",
     "register_validator",
