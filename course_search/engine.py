@@ -35,7 +35,8 @@ from course_search.planner import Plan
 from course_search.planner_open import plan_open
 from course_search.premise import Premise
 from course_search.profile import from_session_profile
-from course_search.status import NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, is_vague, reason_codes
+from course_search.status import (NAMED_TEACHER_GUESSED, NAMED_TEACHER_MISSING, NAMED_TEACHER_UNCLEAR,
+                                  nothing_but_the_teacher, reason_codes)
 from course_search.store import StructBundle, load_struct_pg
 
 logger = logging.getLogger(__name__)
@@ -112,6 +113,14 @@ class Result:
     expansions: list[str] = field(default_factory=list)  # alias expansions searched with the topic
     teacher_guess: TeacherGuess | None = None          # 王老師 / 騰: the one-character teacher name
     topic: TopicCheck | None = None                    # topic_unmatched: the catalogue's on-topic courses
+
+
+def _unknown_teacher(guess: TeacherGuess | None, premise: Premise | None) -> str | None:
+    """The reason code when the teacher the student named does not exist this term, else None. guess:
+    only a surname was left of the name; premise: the check of a full name."""
+    if guess is not None:
+        return NAMED_TEACHER_UNCLEAR if guess.chosen is None and not guess.candidates else None
+    return NAMED_TEACHER_MISSING if premise is not None and premise.all_teachers_missing else None
 
 
 @dataclass(frozen=True)
@@ -239,11 +248,17 @@ class CourseSearch:
         # 統計課 is a topic: no named lookup, no premise check (production 2026/12/07)
         plan = vet_named(plan, text, self.named_keys)
         plan, guess = resolve_teacher(plan, self.teacher_set, text)
-        if guess is not None and guess.chosen is None and not guess.candidates and is_vague(plan):
-            # 周一騰老師的課: no such teacher this term and nothing else to search by. Searching would
-            # send cards of arbitrary courses (pF 2026/12/07: 10 Monday courses), so nothing is listed.
-            codes = reason_codes(plan, 0, [], [NAMED_TEACHER_UNCLEAR], query=text)
-            return Result(plan, [], "", codes, None, SearchDiag(), [], guess, None)
+        premise = None
+        if nothing_but_the_teacher(plan):
+            # 周一騰老師的課: with no such teacher this term there is nothing to search by. Searching would
+            # send cards of arbitrary courses (pF 2026/12/07), so nothing is listed. The planner may give
+            # one character (騰) or the full name (周一騰, qwen on 84abc65).
+            if guess is None:
+                premise = self._premise(plan, None, [], None)
+            unknown = _unknown_teacher(guess, premise)
+            if unknown:
+                codes = reason_codes(plan, 0, [], [unknown], query=text)
+                return Result(plan, [], "", codes, premise, SearchDiag(), [], guess, None)
         try:
             sp = from_session_profile(profile) if profile else None
             identity = None
@@ -261,7 +276,7 @@ class CourseSearch:
                 named_course, forms, num = self.search_impl.named_target(plan)
         except Exception as e:
             raise SearchFailed(plan) from e
-        premise = self._premise(plan, named_course, forms, num)
+        premise = premise or self._premise(plan, named_course, forms, num)   # checked above: same answer
         teacher = [] if guess is None else [NAMED_TEACHER_GUESSED if guess.chosen else NAMED_TEACHER_UNCLEAR]
         topic = self._topic_check(plan, hits, expansions)
         codes = reason_codes(plan, len(hits), [d for d, _ in diag.steps],

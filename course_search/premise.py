@@ -96,6 +96,11 @@ class Premise:
     similar: list[str] = field(default_factory=list)   # course names close to a missing course
     source: str = "sql"
 
+    @property
+    def all_teachers_missing(self) -> bool:
+        """Every named teacher has no course this term."""
+        return bool(self.teachers) and len(self.teacher_missing) == len(self.teachers)
+
     def codes(self) -> list[str]:
         out = []
         if self.teacher_missing:

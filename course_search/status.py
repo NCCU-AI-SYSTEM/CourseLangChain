@@ -12,6 +12,7 @@ courses event) skips it.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from course_search.planner import Plan
 
@@ -46,6 +47,13 @@ def is_vague(plan: Plan) -> bool:
     assessment item (推薦一門課, 有什麼好課). A broad sentence with any of these is not vague."""
     return not (plan.need or plan.named_course or plan.named_teacher or plan.cond.has_any_condition()
                 or plan.prefs or plan.assess_must or plan.assess_not)
+
+
+def nothing_but_the_teacher(plan: Plan) -> bool:
+    """The sentence has nothing to search by apart from a teacher. When that teacher does not exist
+    (named_teacher_unclear with no one of that surname, or named_teacher_missing) nothing is searched:
+    the list would be of arbitrary courses."""
+    return is_vague(replace(plan, named_teacher=None))
 
 
 # A question about a rule or a procedure keeps out_of_scope whatever it mentions: 早八的課可以停修嗎
