@@ -3,7 +3,7 @@ needs a loaded release, the e5 encoder and the reranker; the leading underscore 
 test runs. The pure parts (labels, threshold choice, bootstrap) are tested in test_eval_relevance.
 
     # B1 (114-2 release, CONTRACT_PATH pointing at that release's contract.yaml): both paths at once,
-    # the reranking engine (V4_DEVICE=cpu V4_RERANK=on, fp32) and its CPU twin (no reranking)
+    # the reranking engine (SEARCH_DEVICE=cpu SEARCH_RERANK=on, fp32) and its CPU twin (no reranking)
     python -m tests._eval_relevance run --plans plans.pkl --qids-from r_qrels.jsonl --prefix 1142 --out runs_1142.jsonl
     # B2: list the unjudged (need, course) pairs; scheduling_test's src.eval.judge grades them
     # (same prompt, same cache key), run from a scheduling_test checkout
@@ -64,12 +64,12 @@ def check_prefix(course_ids: list[str], prefix: str) -> None:
 def cmd_run(a) -> None:
     import pickle
 
-    from tools.retrieve import format_v4, get_engine
+    from tools.retrieve import format_results, get_engine
 
     eng = get_engine()
     engines = {"rerank": eng, "dense": eng.cpu_twin()}
     if not eng.runtime.rerank:
-        raise SystemExit("the main engine does not rerank: set V4_RERANK=on")
+        raise SystemExit("the main engine does not rerank: set SEARCH_RERANK=on")
     wanted = {r["qid"] for r in _jsonl(a.qids_from)}
     plans = pickle.loads(Path(a.plans).read_bytes())
     part = Path(a.out + ".part")
@@ -85,7 +85,7 @@ def cmd_run(a) -> None:
                     "qid": qid, "path": path, "has_need": bool(r.plan.need), "codes": r.codes,
                     "steps": [s for s, _ in r.diag.steps] if r.diag else [],
                     "hits": [_hit_row(i, h) for i, h in enumerate(r.hits[:10])],
-                    "text": format_v4(r, e, 10)}, ensure_ascii=False) + "\n")
+                    "text": format_results(r, e, 10)}, ensure_ascii=False) + "\n")
             print(qid, flush=True)
     part.rename(a.out)          # only a run that passed the semester lock throughout
 

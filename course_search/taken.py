@@ -1,6 +1,6 @@
 """Which courses the student has already taken: one rule for every place that removes them.
 
-Used by v4 retrieve (course_search.eligibility, already_taken), legacy retrieve and schedule_tool
+Used by retrieve_tool (course_search.eligibility, already_taken) and schedule_tool
 (tools/session_profile.TakenCourses). Kept free of other imports so tools/ can load it cheaply.
 
 A course counts as taken when its 9-digit subject code (the last 9 of the 13-digit course_id, equal

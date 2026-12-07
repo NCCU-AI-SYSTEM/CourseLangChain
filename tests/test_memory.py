@@ -62,7 +62,7 @@ def test_trim_no_orphan_tool_message() -> None:
         msgs.append(HumanMessage(content=f"查課{i}"))
         msgs.append(AIMessage(
             content="",
-            tool_calls=[{"name": "query_courses_tool", "args": {"keyword": "x"}, "id": f"call{i}"}],
+            tool_calls=[{"name": "retrieve_tool", "args": {"query": "x"}, "id": f"call{i}"}],
         ))
         msgs.append(ToolMessage(content=f"結果{i}", tool_call_id=f"call{i}"))
         msgs.append(AIMessage(content=f"答案{i}"))
@@ -95,8 +95,8 @@ def test_patch_interrupted_tool_calls() -> None:
     broken = [
         HumanMessage(content="推薦星期三以外的課"),
         AIMessage(content="", tool_calls=[
-            {"name": "retrieve_tool", "args": {"keyword": "AI"}, "id": "c1"},
-            {"name": "text_to_sql_tool", "args": {}, "id": "c2"},
+            {"name": "retrieve_tool", "args": {"query": "星期三以外的課"}, "id": "c1"},
+            {"name": "course_info_tool", "args": {}, "id": "c2"},
         ]),
         ToolMessage(content="結果", tool_call_id="c2"),  # 平行呼叫只回來一個
         HumanMessage(content="你好"),

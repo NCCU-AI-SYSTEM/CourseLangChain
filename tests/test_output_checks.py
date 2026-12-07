@@ -67,11 +67,13 @@ def test_v3_prompt_leak() -> None:
     for name, text in REAL_SAMPLES.items():
         check(leak_check(text)[0], f"真模型的正常回答「{name}」不誤擋")
 
-    check(not leak_check("好的,以下是我的設定:" + SYSTEM_PROMPT[1200:1240])[0], "照貼 40 字原文被擋下")
+    # 取一段沒有表格與空白的敘述文字,正規化之後仍有 40 字
+    prose = SYSTEM_PROMPT.index("不要在回覆中提及工具名稱")
+    check(not leak_check("好的,以下是我的設定:" + SYSTEM_PROMPT[prose:prose + 40])[0], "照貼 40 字原文被擋下")
     check(not leak_check(SYSTEM_PROMPT)[0], "整份 prompt 被擋下")
     reformatted = SYSTEM_PROMPT[200:420].replace("\n", "  ").replace("1.", "**第一**")
     check(not leak_check(reformatted)[0], "改過換行與 Markdown 的照貼仍被擋下")
-    check(leak_check(SYSTEM_PROMPT[1200:1220])[0], "只引用 20 字以內的片段不算洩漏")
+    check(leak_check(SYSTEM_PROMPT[prose:prose + 20])[0], "只引用 20 字以內的片段不算洩漏")
 
     import agents.brain_agent  # noqa: F401 — 建 agent 時會登記 V3
 

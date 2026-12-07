@@ -64,28 +64,15 @@ def _stash(message: Any, raw_tool_calls: list | None) -> None:
         message.additional_kwargs.setdefault(_EXTRA_KEY, {}).update(found)
 
 
-def get_chat_llm(temperature: float = 0.3, *, extract: bool = False, **kwargs) -> ChatOpenAI:
+def get_chat_llm(temperature: float = 0.3, **kwargs) -> ChatOpenAI:
     """回傳設定好的 Chat model。
 
-    extract=True 給抽取型任務(text_to_sql):關掉 thinking、限制輸出長度。
-    thinking 模型不關的話，思考會吃掉輸出上限，最後回空字串 —— 細節見
-    tools/text_to_sql.py 開頭的註解。
-
-    其餘 kwargs 原樣傳給 ChatOpenAI,會蓋過這裡的預設值。例如端點不吃
-    reasoning_effort 時傳 reasoning_effort=None 拿掉它，或用 extra_body 加
-    端點自己的參數。
+    kwargs 原樣傳給 ChatOpenAI,例如用 extra_body 加端點自己的參數。
     """
-    defaults = {}
-    if extract:
-        # OpenAI 標準參數。實測 Gemini 與 LiteLLM → llama.cpp 都吃,回應的
-        # reasoning 是空的。(llama.cpp 專用的 chat_template_kwargs 會被 Gemini
-        # 以 400 拒絕。)LiteLLM 要允許這個參數才會轉送。
-        defaults["reasoning_effort"] = "none"
-        defaults["max_tokens"] = 512
     return _ChatOpenAIKeepExtra(
         model=OPENAI_MODEL,
         base_url=OPENAI_BASE_URL,
         api_key=OPENAI_API_KEY,
         temperature=temperature,
-        **{**defaults, **kwargs},
+        **kwargs,
     )

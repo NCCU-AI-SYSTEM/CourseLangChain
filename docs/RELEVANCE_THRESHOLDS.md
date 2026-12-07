@@ -8,7 +8,7 @@
 - 程式：`tests/_eval_relevance.py`（`run`、`todo`、`score`、`fail`），在 <部署主機> 的隔離專案 clc-p15 以 CPU 執行，
   CourseLangChain feat/retrieve-cards c3e0df6。
 - 兩條路徑在同一個程序裡跑：
-  - 重排路徑：`V4_DEVICE=cpu V4_RERANK=on`，Qwen3-Reranker-0.6B 以 fp32 在 CPU 上算。正式環境是 GPU fp16，
+  - 重排路徑：`SEARCH_DEVICE=cpu SEARCH_RERANK=on`，Qwen3-Reranker-0.6B 以 fp32 在 CPU 上算。正式環境是 GPU fp16，
     兩者的差異沒有實測。
   - CPU 路徑：同一個引擎的 `cpu_twin()`，不重排，只有 e5 cosine。
 - 規劃：沿用 P0 H3 的 gemma4:e4b 規劃結果（`plans.pkl`，sha256 開頭 2aac95ec），這次沒有呼叫規劃器。

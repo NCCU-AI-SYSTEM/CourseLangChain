@@ -66,7 +66,6 @@ def all_tools() -> list[Any]:
 # ---- 在這裡列出所有 tool 模組,讓它們的 register_tool 副作用觸發 ----
 _TOOL_MODULES: tuple[str, ...] = (
     "tools.echo_tool",               # ← dummy,協作者第一個真實 tool 上線後可移除
-    "tools.text_to_sql",             # 段 2:自然語言時間限制 → SQL WHERE
     "tools.retrieve",                # 段 2:檢索候選課程(回 course_id)
     "tools.course_info_tool",        # 段 2:用課號查一到多門課(評分、限制、大綱原文)
     "tools.schedule_tool",           # 段 2:接候選 id 排課

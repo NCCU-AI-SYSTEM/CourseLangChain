@@ -49,7 +49,7 @@ OLLAMA_CONTEXT_LENGTH=16384 ollama serve
 cp .env.example .env
 ```
 
-至少要填 `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`。`USE_SQLITE` 保持 `false`。
+至少要填 `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`。
 設定都寫在 `.env` 裡。
 
 (embedding 模型、維度、學期這些「資料的屬性」不在 `.env`,在 `contract.yaml` ——
@@ -126,12 +126,10 @@ PATH=/usr/local/bin:/usr/bin:/bin:/home/<user>/.local/bin
 ```sh
 docker compose exec postgres psql -U postgres -d academic -c \
   "SELECT (SELECT COUNT(DISTINCT id) FROM course) courses,
-          (SELECT COUNT(*) FROM course_chunk) chunks;"
-#  courses | chunks
-#     2925 |  28634     ← chunks 為 0 的話檢索會退化成純 BM25
+          (SELECT COUNT(*) FROM v4.doc) docs;"
 ```
 
-向量存在 `course_chunk`(一門課約 10 塊),不是 `course` 的欄位。
+檢索讀的是 `v4` schema,`v4.doc` 是每門課一列的文件與 e5 向量。`v4.doc` 是空的資料包,`ops.deploy` 會拒絕切換。
 
 ## 2-4. 跑 app —— 兩種方式擇一
 
@@ -151,23 +149,18 @@ docker compose --profile app up -d
 ```
 
 > [!NOTE]
-> **第一次查詢會慢好幾分鐘。** query encoder(`BAAI/bge-base-zh-v1.5`,約 400MB)
-> 沒有打進 image,是第一次查詢時才下載的。下載期間那個請求就一直掛著,看起來像當掉。
-> 快取放在 `hfcache` volume,所以只有第一次要等 —— 重建容器、`--build` 都不會重抓,
-> 只有 `down -v` 會。想先暖起來:
-> ```sh
-> docker compose exec app python -c \
->   "from tools.retrieve import _get_encoder; _get_encoder()"
-> ```
-> host 上已經有這個模型的話(跑過 course-data-prep 就會有),直接複製更快。
+> **第一次啟動會慢好幾分鐘。** e5(`intfloat/multilingual-e5-large-instruct`)與重排模型沒有打進
+> image,app 啟動時載入,第一次要下載。下載期間 app 還沒就緒,`/api/health` 不會回應。
+> 快取放在主機的 HF 快取(見 `docker-compose.yml` 的 volumes),所以只有第一次要等。
+> host 上已經有這個模型的話,直接複製更快。
 > **`mkdir` 那行不能省** —— `docker cp` 在目標目錄不存在時會把來源*當成*該目錄,
-> 結果是模型內容被攤平進 `hub/`,快取看起來有 781MB 卻完全找不到模型:
+> 結果是模型內容被攤平進 `hub/`,快取看起來有東西卻完全找不到模型:
 > ```sh
 > docker compose exec -u root app mkdir -p /home/user/.cache/huggingface/hub
-> docker cp ~/.cache/huggingface/hub/models--BAAI--bge-base-zh-v1.5 \
+> docker cp ~/.cache/huggingface/hub/models--intfloat--multilingual-e5-large-instruct \
 >   courselangchain-app-1:/home/user/.cache/huggingface/hub/
 > docker compose exec -u root app chown -R user:user /home/user/.cache/huggingface
-> # 確認:應該印出 models--BAAI--bge-base-zh-v1.5
+> # 確認:應該印出 models--intfloat--multilingual-e5-large-instruct
 > docker compose exec app ls /home/user/.cache/huggingface/hub
 > ```
 
@@ -193,12 +186,9 @@ curl -s --get --data-urlencode "question=我想學怎麼寫程式，推薦一門
      --data "stream=false" http://localhost:8000/api/ask
 ```
 
-應該會看到「程式設計概論」。這句話刻意挑過:斷詞後是 我想學/怎麼/寫/程式,一個字都對不上
-課名,BM25 單獨跑是找不到的 —— 回得出來就代表向量那路真的有在作用。
+應該會看到程式設計相關的課。這句話刻意挑過:一個字都對不上課名,回得出來就代表向量檢索有在作用。
 
-(別拿課名去驗。「資料庫」這種中文短複合詞會被 jieba 切開,BM25 反而不準,見
-[README](../README.md#檢索怎麼做的);而且課名是逐學期變的,拿某一門課當驗證基準,
-換個學期就對不上了。)
+(別拿某一門課名去驗:課名是逐學期變的,拿某一門課當驗證基準,換個學期就對不上了。)
 
 跑測試(不依賴 pytest;**要用 `-m`**,直接跑檔案路徑會 `ModuleNotFoundError`):
 
@@ -276,8 +266,7 @@ disagree with the data.
 ### 查詢回「處理時間過長」
 
 harness 預設 600 秒,這個值已經照本機模型抓過:9B 的 thinking 模型跑「檢索 20 門再排課」
-約 165 秒,帶時間條件的問句要多跑一次 `text_to_sql_tool`(多一輪完整 LLM 來回),
-實測 5 步 397 秒。還是不夠就改 `.env`:
+約 165 秒,實測最多 5 步 397 秒(2026 年上半年量的)。還是不夠就改 `.env`:
 
 ```sh
 AGENT_TIMEOUT_SEC=900
@@ -299,5 +288,5 @@ Ollama 一次只跑一個請求。前一個查詢被 client 端砍掉時,伺服�
 
 ### 檢索結果很不準
 
-先確認向量有灌進去(見 2-3 的檢查)。`course_chunk` 是空的話會退化成純 BM25,
-對話式問句(「我想學怎麼寫程式」)會明顯變差。
+先看 `GET /api/health` 的 `runtime`:在 CPU 上跑時不重排,排序會比 GPU 差。每次檢索的原因碼、放寬了哪些條件、
+各課的分數記在 logger `retrieve_scores`(見根目錄 README 的 Log 一節)。

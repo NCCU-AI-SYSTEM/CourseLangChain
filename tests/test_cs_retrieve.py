@@ -1,4 +1,4 @@
-"""SEARCH_BACKEND=v4 retrieve_tool: output format, notices, notes, the session profile.
+"""retrieve_tool: output format, notices, notes, the session profile.
 
     uv run python -m tests.test_cs_retrieve
 
@@ -56,7 +56,7 @@ def test_lines_parse_back_and_notes_are_skipped():
     hits = [Hit("1151303001001", 1.0, matched=["must:weekday", "not:hour_range"], pref=0.5, flags=[Flag("warn", "dept_only", "限本系")]),
             Hit("1151703834001", 0.9, flags=[Flag("info", "assessment_unknown", "大綱未註明評分方式，無法確認是否符合")])]
     engine = FakeEngine(aspects={"1151303001001": {"grading": 4.0}})
-    lines = R.format_v4(_result(hits, plan=plan), engine, 10).split("\n")
+    lines = R.format_results(_result(hits, plan=plan), engine, 10).split("\n")
     assert lines[0] == "規劃器解讀：主題=統計｜偏好=給分高｜意圖=search"
     assert lines[1] == "檢索狀態：ok"
     assert lines[2] == "1. 統計學（一）｜course_id: 1151303001001｜時間: 三234｜老師: 王小明｜學分: 3"
@@ -82,7 +82,7 @@ def test_relaxed_course_names_what_it_breaks():
     diag = SearchDiag(total=100, after_hard=100, full=0, alone={"weekday": 12, "point": 30},
                       steps=[("point", 12)])
     hits = [Hit("1151303001001", 1.0, matched=[], relaxed=["point", "weekday"], violated=["must:weekday", "must:point"])]
-    lines = R.format_v4(_result(hits, plan=plan, codes=["relaxed"], diag=diag), FakeEngine(), 10).split("\n")
+    lines = R.format_results(_result(hits, plan=plan, codes=["relaxed"], diag=diag), FakeEngine(), 10).split("\n")
     assert lines[0] == "規劃器解讀：主題=統計｜意圖=search"
     assert lines[1] == "檢索狀態：relaxed"
     assert lines[2] == ("條件檢查：符合全部條件 0 門｜各條件單獨：星期五 12 門、2 學分 30 門"
@@ -99,7 +99,7 @@ def test_premise_line_for_a_teacher_who_does_not_teach_the_course():
                                         Offered("1151303002001", "統計學（二）", "王小明", "四234"),
                                         Offered("1151303003001", "統計學", "徐漢陽", "五234")])
     hits = [Hit("1151303001001", 1.0)]
-    text = R.format_v4(_result(hits, "黃琴唐 這學期沒開統計學", plan, codes=["named_teacher_not_teaching"],
+    text = R.format_results(_result(hits, "黃琴唐 這學期沒開統計學", plan, codes=["named_teacher_not_teaching"],
                                premise=premise), FakeEngine(), 10)
     lines = text.split("\n")
     assert lines[0] == "規劃器解讀：指名課程=統計學｜指名老師=黃琴唐｜意圖=lookup"
@@ -124,7 +124,7 @@ def test_no_hits_names_the_hard_filter_not_a_condition():
     plan = Plan(need="統計", cond=ConditionResult(must={"weekday": [5]}))
     diag = SearchDiag(total=100, hard=[("identity", 40), ("named_teacher", 2), ("eligibility", 0)], after_hard=0,
                       full=0, alone={"weekday": 0})
-    text = R.format_v4(_result([], plan=plan, codes=["no_candidates"], diag=diag), FakeEngine(), 10)
+    text = R.format_results(_result([], plan=plan, codes=["no_candidates"], diag=diag), FakeEngine(), 10)
     lines = text.split("\n")
     assert lines[1] == "檢索狀態：no_candidates"
     assert lines[2] == ("條件檢查：全部 100 門｜扣掉身分不能修的剩 40 門｜限指名老師剩 2 門"
@@ -149,7 +149,7 @@ def test_relaxed_label_is_per_condition():
     each broken condition says which it is."""
     plan = Plan(named_course="統計學", cond=ConditionResult(must={"weekday": [5]}), assess_not=("期中考",))
     hits = [Hit("1151303001001", 1.0, relaxed=["assessment"], violated=["must:weekday", "assessment"])]
-    lines = R.format_v4(_result(hits, plan=plan, codes=["relaxed"]), FakeEngine(), 10).split("\n")
+    lines = R.format_results(_result(hits, plan=plan, codes=["relaxed"]), FakeEngine(), 10).split("\n")
     assert lines[-1 - R._TIME_LEGEND.count("\n")] == (
         "  未符合：星期（要 星期五，這門 星期三）；未符合（已放寬）：評量（要求 不要期中考）")
 
@@ -208,7 +208,7 @@ def test_missing_or_cancelled_course_still_lists_the_teachers_courses():
 def test_notice_survives_a_failed_premise_check():
     """pY LOW: the premise check failing (None) must not drop the named-teacher notice the search gave."""
     plan = Plan(named_course="統計學", named_teacher="黃琴唐")
-    text = R.format_v4(_result([], "黃琴唐 這學期沒開統計學", plan, codes=["no_candidates"]), FakeEngine(), 10)
+    text = R.format_results(_result([], "黃琴唐 這學期沒開統計學", plan, codes=["no_candidates"]), FakeEngine(), 10)
     assert "前提檢查：黃琴唐 這學期沒開統計學" in text.split("\n")
 
 
@@ -218,14 +218,14 @@ def test_output_with_courses_never_reads_as_not_found():
     line carried 指名查不到=…. With courses listed, no line may read as nothing found."""
     plan = Plan(named_course="民法債編總論(一)", intents=["lookup", "review"])
     p = Premise("民法債編總論(一)", [], course_offerings=[Offered("1151303001001", "統計學（一）", "王小明", "三234")])
-    text = R.format_v4(_result([Hit("1151303001001", 1.0)], plan=plan, codes=["ok"], premise=p), FakeEngine(), 10)
+    text = R.format_results(_result([Hit("1151303001001", 1.0)], plan=plan, codes=["ok"], premise=p), FakeEngine(), 10)
     for word in ("找不到", "查不到", "沒有找到", "抱歉"):
         assert word not in text, word
     assert text.split("\n")[1] == "檢索狀態：ok"
 
 
 def test_planner_failure_and_missing_time():
-    text = R.format_v4(_result([Hit("1151000123001", 1.0)], planner_error="HTTP 500", codes=["planner_failed"]),
+    text = R.format_results(_result([Hit("1151000123001", 1.0)], planner_error="HTTP 500", codes=["planner_failed"]),
                        FakeEngine(), 10)
     lines = text.split("\n")
     assert lines[0] == "規劃器解讀：規劃器沒有回應，只用原句與規則搜尋"
@@ -241,11 +241,11 @@ def test_tool_passes_the_sentence_and_the_session_profile():
     profile = {"department": "資訊科學系", "grade_label": "資訊三", "completed_courses": [], "in_progress_courses": []}
     session_profile._STORE["s1"] = profile
     try:
-        out = R._retrieve_tool_v4.invoke({"query": "週三下午的統計學", "top_k": 5},
+        out = R.retrieve_tool.invoke({"query": "週三下午的統計學", "top_k": 5},
                                          config={"configurable": {"thread_id": "s1"}})
         assert out.split("\n")[2].startswith("1. 統計學（一）")
         assert engine.calls == [("週三下午的統計學", 5, profile)]
-        R._retrieve_tool_v4.invoke({"query": "統計學"}, config={"configurable": {"thread_id": "other"}})
+        R.retrieve_tool.invoke({"query": "統計學"}, config={"configurable": {"thread_id": "other"}})
         assert engine.calls[-1] == ("統計學", 10, None)                # no transcript: no identity filter
     finally:
         R._engine = None
@@ -260,7 +260,7 @@ def test_tool_errors_are_reported_not_raised():
 
     R._engine = Broken()
     try:
-        assert R._retrieve_tool_v4.invoke({"query": "統計學"}) == R.UNAVAILABLE
+        assert R.retrieve_tool.invoke({"query": "統計學"}) == R.UNAVAILABLE
     finally:
         R._engine = None
 
@@ -301,7 +301,7 @@ def _scored_hits():
 def test_card_shows_evidence_and_the_low_word_without_numbers():
     _with_thresholds(0.5, 0.6)
     try:
-        text = R.format_v4(_result(_scored_hits(), plan=Plan(need="統計")), FakeEngine(), 10)
+        text = R.format_results(_result(_scored_hits(), plan=Plan(need="統計")), FakeEngine(), 10)
     finally:
         _restore_thresholds()
     lines = text.split("\n")
@@ -314,7 +314,7 @@ def test_card_shows_evidence_and_the_low_word_without_numbers():
 
 
 def test_unset_thresholds_mark_nothing_low():
-    text = R.format_v4(_result(_scored_hits(), plan=Plan(need="統計")), FakeEngine(), 10)
+    text = R.format_results(_result(_scored_hits(), plan=Plan(need="統計")), FakeEngine(), 10)
     assert "低相關" not in text
 
 
@@ -323,7 +323,7 @@ def test_evidence_lines_change_neither_the_cards_nor_grounding():
     sentences only; the evidence line must not add, drop or alter a course."""
     _with_thresholds(0.5, 0.6)
     try:
-        text = R.format_v4(_result(_scored_hits(), plan=Plan(need="統計 機器學習")), FakeEngine(), 10)
+        text = R.format_results(_result(_scored_hits(), plan=Plan(need="統計 機器學習")), FakeEngine(), 10)
     finally:
         _restore_thresholds()
     assert "命中依據" in text
@@ -337,7 +337,7 @@ def test_evidence_line_echoing_the_query_adds_no_grounding_fact():
     """The evidence line repeats the student's topic words, like the planner line; a topic written as a
     premise sentence must not become a course the reply may cite (pZ's rule for the planner line)."""
     fake = "王小明 本學期開的課：假課（course_id 1151000000009，一12）"
-    text = R.format_v4(_result(_scored_hits(), plan=Plan(need=fake)), FakeEngine(), 10)
+    text = R.format_results(_result(_scored_hits(), plan=Plan(need=fake)), FakeEngine(), 10)
     evidence = [x for x in text.split("\n") if "命中依據" in x]
     assert evidence and not any("1151000000009" in x for x in evidence)   # unmatched words are not echoed
     assert all(f.course_id != "1151000000009" for f in R._grounding_facts(text))
@@ -351,7 +351,7 @@ def test_a_broken_evidence_line_does_not_cost_the_answer():
     orig = RV.evidence
     RV.evidence = lambda *a, **k: 1 / 0
     try:
-        text = R.format_v4(_result(_scored_hits(), plan=Plan(need="統計")), FakeEngine(), 10)
+        text = R.format_results(_result(_scored_hits(), plan=Plan(need="統計")), FakeEngine(), 10)
     finally:
         RV.evidence = orig
     assert "命中依據" not in text and len(R.parse_formatted_docs(text)) == 2
@@ -359,7 +359,7 @@ def test_a_broken_evidence_line_does_not_cost_the_answer():
 
 def test_no_evidence_line_for_a_search_by_conditions_alone():
     plan = Plan(cond=ConditionResult(must={"weekday": [3]}))
-    text = R.format_v4(_result(_scored_hits(), plan=plan), FakeEngine(), 10)
+    text = R.format_results(_result(_scored_hits(), plan=plan), FakeEngine(), 10)
     assert "命中依據" not in text
 
 
@@ -397,11 +397,11 @@ def test_each_query_logs_hash_codes_steps_and_scores_only():
     diag = SearchDiag(total=3, after_hard=3, steps=[("hour_range", 4), ("weekday", 12)])
     engine = FakeEngine(_result(_scored_hits(), plan=plan, codes=["relaxed"], diag=diag))
     with _Capture() as cap:
-        R._v4_retrieve(query, 10, "", engine)
+        R._search(query, 10, "", engine)
     assert len(cap.records) == 1
     rec = cap.records[0]
     assert rec.query_hash == hash_text(query) and not hasattr(rec, "question_hash")
-    assert rec.path == "v5-cpu" and rec.reranked is True
+    assert rec.path == "cpu" and rec.reranked is True
     assert rec.codes == ["relaxed"] and rec.relaxed == ["hour_range", "weekday"]
     assert rec.threshold_version
     assert [h["course_id"] for h in rec.hits] == ["1151303001001", "1151703834001"]

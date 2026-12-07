@@ -35,31 +35,26 @@ services:
       - "8000:8000"
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/academic
-      USE_SQLITE: "false"
       LANGFUSE_BASE_URL: ${DOCKER_LANGFUSE_BASE_URL:-http://host.docker.internal:3000}
       OPENAI_BASE_URL: ${DOCKER_OPENAI_BASE_URL:-http://host.docker.internal:4000/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
-      EMBED_DEVICE: ${EMBED_DEVICE:-cpu}
-      RRF_K: ${RRF_K:-60}
-      RRF_CANDIDATES: ${RRF_CANDIDATES:-50}
-      # 檢索後端(paths.py)。v4 = course_search 的 v5 設定;規劃器預設走上面同一個端點。
-      SEARCH_BACKEND: ${SEARCH_BACKEND:-legacy}
-      V4_PLANNER_MODEL: ${V4_PLANNER_MODEL:-gemma4:e4b}
-      V4_PLANNER_BASE_URL: ${DOCKER_V4_PLANNER_BASE_URL:-${DOCKER_OPENAI_BASE_URL:-http://host.docker.internal:4000/v1}}
-      V4_PLANNER_API_KEY: ${V4_PLANNER_API_KEY:-${OPENAI_API_KEY:-}}
-      V4_PLANNER_EXTRA: ${V4_PLANNER_EXTRA:-}
-      V4_PLANNER_TIMEOUT: ${V4_PLANNER_TIMEOUT:-20}
+      # 課程檢索(paths.py、course_search/)。規劃器預設走上面同一個端點。
+      PLANNER_MODEL: ${PLANNER_MODEL:-gemma4:e4b}
+      PLANNER_BASE_URL: ${DOCKER_PLANNER_BASE_URL:-${DOCKER_OPENAI_BASE_URL:-http://host.docker.internal:4000/v1}}
+      PLANNER_API_KEY: ${PLANNER_API_KEY:-${OPENAI_API_KEY:-}}
+      PLANNER_EXTRA: ${PLANNER_EXTRA:-}
+      PLANNER_TIMEOUT: ${PLANNER_TIMEOUT:-20}
       # GPU 優先、沒有可用 VRAM 才退回 CPU。這個映像的 torch 是 CPU 版,容器裡 auto 一律選 cpu;
       # GPU 版映像還沒做(見 docs/SETUP.md)。
-      V4_DEVICE: ${V4_DEVICE:-auto}
-      V4_RERANK: ${V4_RERANK:-auto}
-      # GPU 類錯誤改用 CPU 上的 v5(preload / lazy / off);同一層連續失敗幾次後冷卻幾秒(0 = 不冷卻)。
-      V4_CPU_FALLBACK: ${V4_CPU_FALLBACK:-preload}
-      V4_FALLBACK_AFTER: ${V4_FALLBACK_AFTER:-3}
-      V4_FALLBACK_COOLDOWN: ${V4_FALLBACK_COOLDOWN:-300}
+      SEARCH_DEVICE: ${SEARCH_DEVICE:-auto}
+      SEARCH_RERANK: ${SEARCH_RERANK:-auto}
+      # GPU 類錯誤改用 CPU 上的同一套檢索(preload / lazy / off);同一層連續失敗幾次後冷卻幾秒(0 = 不冷卻)。
+      SEARCH_CPU_FALLBACK: ${SEARCH_CPU_FALLBACK:-preload}
+      SEARCH_FALLBACK_AFTER: ${SEARCH_FALLBACK_AFTER:-3}
+      SEARCH_FALLBACK_COOLDOWN: ${SEARCH_FALLBACK_COOLDOWN:-300}
       AGENT_TIMEOUT_SEC: ${AGENT_TIMEOUT_SEC:-600}
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-8}
       # 外部 MCP 工具(Moodle)。容器裡的 localhost 是容器自己,所以吃 DOCKER_ 開頭那個;
@@ -67,9 +62,9 @@ services:
       MOODLE_MCP_URL: ${DOCKER_MOODLE_MCP_URL:-}
     volumes:
       - ./contract.yaml:/course-langchain/contract.yaml:ro
-      # The query encoder (~400MB) is downloaded on the first query, not baked
+      # The query encoder (e5) and the reranker are downloaded at startup, not baked
       # into the image. Without this the download restarts from zero on every
-      # container recreate — and a stalled fetch leaves the first query hanging.
+      # container recreate — and a stalled fetch holds up startup.
       # Linux/WSL 專用修正:具名 volume 的掛載點由 Docker 以 root 建立,而容器以
       # uid 1000(user) 執行 → 寫不進去,模型下載會 PermissionError,retrieve_tool
       # 直接回 ERROR。改掛主機的 HF 快取(屬 uid 1000),順便沿用已下載的模型。

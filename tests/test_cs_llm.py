@@ -27,14 +27,14 @@ def test_request_carries_schema_extra_and_key():
         return _Resp(json.dumps({"choices": [{"message": {"content": '```json\n{"need": "統計"}\n```'}}],
                                  "usage": {"prompt_tokens": 10, "completion_tokens": 3}}).encode())
 
-    orig = (urllib.request.urlopen, paths.V4_PLANNER_BASE_URL, paths.V4_PLANNER_API_KEY, paths.V4_PLANNER_EXTRA)
+    orig = (urllib.request.urlopen, paths.PLANNER_BASE_URL, paths.PLANNER_API_KEY, paths.PLANNER_EXTRA)
     urllib.request.urlopen = fake
-    paths.V4_PLANNER_BASE_URL, paths.V4_PLANNER_API_KEY = "http://llm.local/v1/", "k"
-    paths.V4_PLANNER_EXTRA = {"reasoning_effort": "none"}
+    paths.PLANNER_BASE_URL, paths.PLANNER_API_KEY = "http://llm.local/v1/", "k"
+    paths.PLANNER_EXTRA = {"reasoning_effort": "none"}
     try:
         res = L.chat("gemma4:e4b", [{"role": "user", "content": "q"}], fmt={"type": "object"}, options={"num_gpu": 0})
     finally:
-        urllib.request.urlopen, paths.V4_PLANNER_BASE_URL, paths.V4_PLANNER_API_KEY, paths.V4_PLANNER_EXTRA = orig
+        urllib.request.urlopen, paths.PLANNER_BASE_URL, paths.PLANNER_API_KEY, paths.PLANNER_EXTRA = orig
     assert sent["url"] == "http://llm.local/v1/chat/completions"
     assert sent["body"]["response_format"]["type"] == "json_schema"
     assert sent["body"]["reasoning_effort"] == "none" and "options" not in sent["body"]
@@ -55,19 +55,19 @@ def test_failure_is_a_result_not_an_exception():
     assert res.content == "" and "connection refused" in res.error
 
 
-def test_request_timeout_comes_from_V4_PLANNER_TIMEOUT():
+def test_request_timeout_comes_from_PLANNER_TIMEOUT():
     seen = {}
 
     def fake(req, timeout):
         seen["timeout"] = timeout
         return _Resp(json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode())
 
-    orig = (urllib.request.urlopen, getattr(paths, "V4_PLANNER_TIMEOUT", None))
-    urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = fake, 7.0
+    orig = (urllib.request.urlopen, getattr(paths, "PLANNER_TIMEOUT", None))
+    urllib.request.urlopen, paths.PLANNER_TIMEOUT = fake, 7.0
     try:
         L.chat("m", [{"role": "user", "content": "q"}])
     finally:
-        urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = orig
+        urllib.request.urlopen, paths.PLANNER_TIMEOUT = orig
     assert 0 < seen["timeout"] <= 7.0, seen
 
 
@@ -79,14 +79,14 @@ def test_stalled_endpoint_gives_up_after_the_planner_timeout():
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(1)
-    orig = (paths.V4_PLANNER_BASE_URL, getattr(paths, "V4_PLANNER_TIMEOUT", None))
-    paths.V4_PLANNER_BASE_URL = f"http://127.0.0.1:{srv.getsockname()[1]}/v1"
-    paths.V4_PLANNER_TIMEOUT = 1.0
+    orig = (paths.PLANNER_BASE_URL, getattr(paths, "PLANNER_TIMEOUT", None))
+    paths.PLANNER_BASE_URL = f"http://127.0.0.1:{srv.getsockname()[1]}/v1"
+    paths.PLANNER_TIMEOUT = 1.0
     t0 = time.monotonic()
     try:
         res = L.chat("m", [{"role": "user", "content": "q"}])
     finally:
-        paths.V4_PLANNER_BASE_URL, paths.V4_PLANNER_TIMEOUT = orig
+        paths.PLANNER_BASE_URL, paths.PLANNER_TIMEOUT = orig
         srv.close()
     took = time.monotonic() - t0
     assert took < 3, f"took {took:.1f}s"
@@ -103,13 +103,13 @@ def test_429_retries_stay_within_the_planner_timeout():
         calls.append(timeout)
         raise urllib.error.HTTPError(req.full_url, 429, "busy", {}, None)
 
-    orig = (urllib.request.urlopen, getattr(paths, "V4_PLANNER_TIMEOUT", None))
-    urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = busy, 1.0
+    orig = (urllib.request.urlopen, getattr(paths, "PLANNER_TIMEOUT", None))
+    urllib.request.urlopen, paths.PLANNER_TIMEOUT = busy, 1.0
     t0 = time.monotonic()
     try:
         res = L.chat("m", [{"role": "user", "content": "q"}])
     finally:
-        urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = orig
+        urllib.request.urlopen, paths.PLANNER_TIMEOUT = orig
     assert time.monotonic() - t0 < 1.5 and res.error == "HTTP 429", (res.error, calls)
 
 
@@ -126,13 +126,13 @@ def test_429_retries_only_with_at_least_a_second_left():
             calls.append(timeout)
             raise urllib.error.HTTPError(req.full_url, 429, "busy", {}, None)
 
-        orig = (urllib.request.urlopen, getattr(paths, "V4_PLANNER_TIMEOUT", None))
-        urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = busy, budget
+        orig = (urllib.request.urlopen, getattr(paths, "PLANNER_TIMEOUT", None))
+        urllib.request.urlopen, paths.PLANNER_TIMEOUT = busy, budget
         t0 = time.monotonic()
         try:
             res = L.chat("m", [{"role": "user", "content": "q"}])
         finally:
-            urllib.request.urlopen, paths.V4_PLANNER_TIMEOUT = orig
+            urllib.request.urlopen, paths.PLANNER_TIMEOUT = orig
         return len(calls), time.monotonic() - t0, res
 
     n, took, res = run_with(5.0)
@@ -141,23 +141,23 @@ def test_429_retries_only_with_at_least_a_second_left():
     assert n == 1 and took < 0.5 and res.error == "HTTP 429", (n, took)
 
 
-def test_V4_PLANNER_TIMEOUT_env_default_and_validation():
+def test_PLANNER_TIMEOUT_env_default_and_validation():
     import os
     import subprocess
     import sys
 
     def read(value):
-        env = {k: v for k, v in os.environ.items() if k != "V4_PLANNER_TIMEOUT"}
+        env = {k: v for k, v in os.environ.items() if k != "PLANNER_TIMEOUT"}
         if value is not None:
-            env["V4_PLANNER_TIMEOUT"] = value
-        return subprocess.run([sys.executable, "-c", "import paths; print(paths.V4_PLANNER_TIMEOUT)"],
+            env["PLANNER_TIMEOUT"] = value
+        return subprocess.run([sys.executable, "-c", "import paths; print(paths.PLANNER_TIMEOUT)"],
                               env=env, capture_output=True, text=True)
 
     assert read(None).stdout.strip() == "20.0"
     assert read("45").stdout.strip() == "45.0"
     for bad in ("0", "-3", "abc", "nan", "inf"):
         r = read(bad)
-        assert r.returncode != 0 and "V4_PLANNER_TIMEOUT" in r.stderr, (bad, r.stderr[-200:])
+        assert r.returncode != 0 and "PLANNER_TIMEOUT" in r.stderr, (bad, r.stderr[-200:])
 
 
 if __name__ == "__main__":
