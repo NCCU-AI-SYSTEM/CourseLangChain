@@ -110,6 +110,21 @@ def test_course_info_teacher_matches_retrieve() -> None:
     assert r.status == "ok", r.issues
 
 
+def test_course_info_teacher_evidence_from_json_array() -> None:
+    # p8 (3):v4.course.teachers 是 JSON 陣列文字;證據裡的老師要是人名,不能帶 [ " 這些字元
+    from tools.course_info_tool import course_info_tool
+
+    det = _info({"course_id": "1151703001001", "name": "會計學", "teachers": '["林基煌", "屠美亞"]', "time_raw": "三234"})
+    (fact,) = _facts(course_info_tool.name, det)
+    assert fact.teacher == "林基煌、屠美亞"
+    # 回覆寫錯老師時照樣抓得到,更正後的值是人名,不是 JSON
+    outs = [(course_info_tool.name, det)]
+    r = ground_answer("| 課程名稱 | 上課時間 | 授課老師 |\n|---|---|---|\n| 會計學 | 三234 | 王小明 |",
+                      build_evidence(outs, outs))
+    assert any(i.code == "teacher_mismatch" for i in r.issues), r.issues
+    assert "王小明" not in r.output and '["' not in r.output, r.output
+
+
 def test_course_info_not_found_has_no_facts() -> None:
     from tools.course_info_core import format_info
     from tools.course_info_tool import course_info_tool
