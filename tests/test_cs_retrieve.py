@@ -113,7 +113,7 @@ def test_premise_line_for_missing_and_cancelled():
     p = Premise("統計學習", [], course_missing=True, similar=["統計學", "應用統計"])
     assert R._premise_line(p) == "前提檢查：統計學習 本學期沒有開。名稱相近的課：統計學、應用統計"
     p = Premise("賽局理論", ["張三"], teacher_missing=["張三"], course_cancelled=True)
-    assert R._premise_line(p) == "前提檢查：張三 本學期沒有開課。賽局理論 本學期停開"
+    assert R._premise_line(p) == "前提檢查：本學期沒有找到「張三」老師開的課。賽局理論 本學期停開。請學生確認老師的名字"
     p = Premise("量子力學", [], course_missing=True)
     assert R._premise_line(p) == "前提檢查：量子力學 本學期沒有開。沒有名稱相近的課"
     assert R._premise_line(Premise("統計學", ["王小明"])) == ""

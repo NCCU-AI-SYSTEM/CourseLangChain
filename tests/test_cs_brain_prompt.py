@@ -42,6 +42,19 @@ def test_prompt_forbids_retelling_the_parse():
     assert "老師名只有" not in p
 
 
+def test_prompt_lists_nothing_when_there_are_no_courses():
+    """Production 84abc65: the reply said the teacher was not found, then 以下是為您找到的相關課程."""
+    rules = (p := _agent()["prompt"])[p.index("# 通用規則"):]
+    rule = rules[rules.index("沒有可列出的課程"):]
+    for word in ("以下是為您找到的相關課程", "不要列表格", "確認老師的名字"):
+        assert word in rule, word
+    assert "沒有依老師過濾" in rules or "不要說成是那位老師的課" in rules
+    from tools.retrieve import format_results                  # the words the rule points at
+    import inspect
+
+    assert "沒有可列出的課程" in inspect.getsource(format_results)
+
+
 def test_tool_list():
     tools = _agent()["tools"]
     assert "text_to_sql_tool" not in tools and "retrieve_tool" in tools

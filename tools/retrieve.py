@@ -266,12 +266,16 @@ def _offered(o) -> str:
     return f"{o.name}（course_id {o.course_id}，{o.time_raw or '時間未定'}）"
 
 
-def _premise_line(p) -> str:
+def _teacher_not_found(name: str) -> str:
+    return f"本學期沒有找到「{name}」老師開的課"
+
+
+def _premise_line(p, listed: bool = False) -> str:
     """Facts the reply opens with when the named teacher or course is wrong (P0-2). Course ids are
     written without the 「｜course_id:」 field, so parse_formatted_docs does not take them."""
     if p is None or not p.codes():
         return ""
-    out = [f"{t} 本學期沒有開課" for t in p.teacher_missing]
+    out = [_teacher_not_found(t) for t in p.teacher_missing]
     for t in p.teacher_not_teaching:
         own = p.teacher_courses.get(t, [])
         more = f" 等 {len(own)} 門" if len(own) > _PREMISE_LIST else ""
@@ -291,6 +295,8 @@ def _premise_line(p) -> str:
             if own and t not in p.teacher_not_teaching:
                 more = f" 等 {len(own)} 門" if len(own) > _PREMISE_LIST else ""
                 out.append(f"{t} 本學期開的課：" + "、".join(_offered(o) for o in own[:_PREMISE_LIST]) + more)
+    if p.all_teachers_missing:   # no teacher filter was possible: say whose courses the list is not
+        out.append("以下列出的課沒有依老師過濾，是符合其他條件的課" if listed else "請學生確認老師的名字")
     return "前提檢查：" + "。".join(out)
 
 
@@ -306,7 +312,7 @@ def _teacher_guess_sentence(g) -> str:
         return f"以下是{g.chosen}老師的課（本學期姓「{g.fragment}」的老師只有這一位）"
     if not g.candidates:
         if len(g.written) > len(g.fragment):
-            return f"本學期沒有找到「{g.written}」老師開的課，請學生確認老師的名字"
+            return f"{_teacher_not_found(g.written)}，請學生確認老師的名字"
         return f"本學期沒有姓「{g.fragment}」的老師開課，請學生確認老師的名字"
     more = "等" if len(g.candidates) > _GUESS_LIST else ""
     return (f"本學期姓「{g.fragment}」的老師有 {'、'.join(g.candidates[:_GUESS_LIST])}{more}"
@@ -364,7 +370,7 @@ def format_results(result, engine, top_k: int) -> str:
     from course_search.status import status_line
 
     head = [_plan_line(result), status_line(result.codes or ["ok"])]
-    premise = _premise_line(result.premise)
+    premise = _premise_line(result.premise, listed=bool(result.hits))
     if result.premise is None and result.notice:   # the check failed; keep what the search noticed
         premise = f"前提檢查：{result.notice}"
     guess = _teacher_guess_sentence(getattr(result, "teacher_guess", None))
@@ -686,7 +692,7 @@ def retrieve_tool(query: str, top_k: int = 10, config: RunnableConfig = None) ->
 
     回傳:編號候選清單,每門含 **course_id(13 位)**、課名、時間、老師、學分。
     第一行是規劃器的解讀(主題、指名、偏好、意圖)。第二行是檢索狀態,逗號分隔的原因碼:
-    ok、relaxed(條件放寬過)、no_candidates(沒有可列出的課)、named_teacher_missing(指名老師本學期沒課)、
+    ok、relaxed(條件放寬過)、no_candidates(沒有可列出的課)、named_teacher_missing(指名老師本學期沒課;句子只問這位老師時不列課)、
     named_teacher_not_teaching(老師沒開指名的課)、named_course_missing、named_course_cancelled、
     named_teacher_guessed(學生只寫了姓,本學期姓這個的只有一位,當成這位)、named_teacher_unclear(老師找不到或同姓有好幾位,
     列出候選)、topic_unmatched(列出的課都沒對上主題)、out_of_scope、vague(句子太空泛)。
