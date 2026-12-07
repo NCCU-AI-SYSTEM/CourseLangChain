@@ -180,6 +180,11 @@ _CUE = re.compile(r"要打工|要上班|要實習|沒空|有事|"
                   r"不要有課|不要上課|別上課|不上課|不排在|沒有課|不要|不想|不是|避開|除了|以外|除外|不在|沒課|放假|"
                   r"滿了|請別|(?<![性特類分區級個告差辨識])別|免|不")   # 性別議題 is not 別
 _GAP = 2
+# 8:30 開始的課我不要, 晚上的課不想要: a refusal that closes the clause reaches back over course words to
+# the time (c008, lead p8 2026/12/08). Other words between (期中考我不要) or after it (我不要太硬的) are
+# about something else, so the whole tail of the clause must match.
+_TRAILING_REFUSAL = re.compile(r"\s*(?:開始)?(?:上課)?\s*的?\s*(?:課程|課|時段|時間|那種課?|那些課?)?\s*(?:的話)?\s*"
+                               r"(?:我們?)?\s*(?:就|都)?\s*(?:不要|不想要)\s*(?:上|修|選)?\s*(?:了|喔|哦|啦|耶|欸)?\s*")
 _BUSY = re.compile(r"要打工|要上班|要實習|沒空|有事")
 
 
@@ -291,6 +296,10 @@ def _clause_slots(text: str) -> tuple[dict, dict]:
         negated.update(hit)
         if _BUSY.fullmatch(c.group()):
             busy.update(hit)
+    if ments:
+        last = max(range(len(ments)), key=lambda i: ments[i][1])
+        if _TRAILING_REFUSAL.fullmatch(text, ments[last][1]):
+            negated.add(last)
     pos: dict = {}
     neg: dict = {}
     free_days: list[int] = []

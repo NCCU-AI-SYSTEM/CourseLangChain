@@ -340,5 +340,34 @@ def test_clock_question_regression_set():
         assert fx(q) == (must, must_not), (q, fx(q))
 
 
+# 我不要 / 不想要 after the time, with only course words between, is an exclusion too (c008, lead p8
+# 2026/12/08): 8:30 開始的課我不要 used to ask for 8:30 courses.
+def test_trailing_refusal_negates_the_time():
+    for q, must, must_not in [
+        ("8:30 開始的課我不要，其他都可以", {}, {"hour_range": [8, 9]}),
+        ("早上8點開始上課的我不要", {}, {"hour_range": [8, 9]}),
+        ("晚上的課我不想要", {}, {"hour_range": [18, 24]}),
+        ("下午3點以後的時段不想要", {}, {"hour_range": [15, 22]}),
+        ("週三下午的課我不要了", {}, {"slot": [{"weekday": [3], "hour_range": [13, 18], "fit": "overlap"}]}),
+        ("週五的課程我們都不要。", {}, {"weekday": [5]}),
+        ("早上那種課我不要修", {}, {"hour_range": [8, 12]}),
+    ]:
+        got = extract(q)
+        assert (got.must, got.must_not) == (must, must_not), (q, got.must, got.must_not)
+
+
+def test_trailing_refusal_needs_to_be_about_the_time():
+    """The refusal is about something else, or goes on: the time stays wanted."""
+    for q, hours in [
+        ("晚上的通識有期中考的我不要", [18, 24]),
+        ("下午想修一門通識但期中考我不要", [13, 18]),
+        ("早上的課我不要太硬的", [8, 12]),
+        ("晚上的課我不想要分組", [18, 24]),
+        ("下午的課，分組我不要", [13, 18]),
+    ]:
+        got = extract(q)
+        assert got.must.get("hour_range") == hours and not got.must_not, (q, got.must, got.must_not)
+
+
 if __name__ == "__main__":
     run(globals())
