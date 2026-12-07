@@ -412,7 +412,7 @@ _engine = None
 _engine_lock = threading.Lock()
 
 _RELAX_ZH = {"unit": "系所", "kind": "課別", "point": "學分", "lmt_kind": "通識類別", "hour_range": "時段",
-             "weekday": "星期", "course_lang": "授課語言"}
+             "slot": "星期與時段", "weekday": "星期", "course_lang": "授課語言"}
 # review / syllabus aspects (1-5) the planner's prefs name; low / high as the student means them
 _ASPECT_ZH = {"workload": "負擔", "grading": "給分", "difficulty": "難度", "attendance": "點名", "group_work": "分組",
               "teaching": "教學評價", "usefulness": "實用", "popularity": "熱門", "interaction": "互動"}
@@ -502,6 +502,10 @@ def _want(dim: str, value) -> str:
         return _days(value)
     if dim == "hour_range":
         return f"{value[0]}–{value[1]} 點"
+    if dim == "slot":   # within: a free window the whole session has to fit in
+        return "或".join(_days(x["weekday"]) if x["hour_range"] == [0, 24]   # a whole day
+                        else f"{_days(x['weekday'])} {x['hour_range'][0]}–{x['hour_range'][1]} 點"
+                        + ("內" if x.get("fit") == "within" else "") for x in value)
     if dim == "point":
         return f"{float(value):g} 學分"
     if dim == "course_lang":
@@ -529,6 +533,9 @@ def _has(meta: dict, dim: str) -> str:
         return _days({s["weekday"] for s in sessions}) if sessions else "時間未定"
     if dim == "hour_range":
         return "、".join(dict.fromkeys(f"{s['start']}–{s['end']} 點" for s in sessions)) or "時間未定"
+    if dim == "slot":
+        return "、".join(dict.fromkeys(f"{_days([s['weekday']])} {s['start']}–{s['end']} 點" for s in sessions)) \
+            or "時間未定"
     if dim == "point":
         return f"{float(meta.get('point') or 0):g} 學分"
     if dim == "course_lang":
