@@ -22,12 +22,20 @@ NAMED_TEACHER_MISSING = "named_teacher_missing"
 NAMED_TEACHER_NOT_TEACHING = "named_teacher_not_teaching"
 NAMED_COURSE_MISSING = "named_course_missing"
 NAMED_COURSE_CANCELLED = "named_course_cancelled"
+# 騰 / 王老師: the title stripped leaves one character (P0 follow-up (4)). guessed: one teacher this
+# term contains it and is searched as named; unclear: several or none, so no teacher filter.
+NAMED_TEACHER_GUESSED = "named_teacher_guessed"
+NAMED_TEACHER_UNCLEAR = "named_teacher_unclear"
+# no listed course has the topic words in its name or weekly topics, while the catalogue has some:
+# the conditions left only courses off the topic (P0 follow-up (6))
+TOPIC_UNMATCHED = "topic_unmatched"
 OUT_OF_SCOPE = "out_of_scope"
 VAGUE = "vague"
 PLANNER_FAILED = "planner_failed"
 
 ALL = (OK, RELAXED, NO_CANDIDATES, NAMED_TEACHER_MISSING, NAMED_TEACHER_NOT_TEACHING, NAMED_COURSE_MISSING,
-       NAMED_COURSE_CANCELLED, OUT_OF_SCOPE, VAGUE, PLANNER_FAILED)
+       NAMED_COURSE_CANCELLED, NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, TOPIC_UNMATCHED, OUT_OF_SCOPE, VAGUE,
+       PLANNER_FAILED)
 
 _OUT_OF_SCOPE_INTENTS = {"out_of_scope", "unsupported"}
 
@@ -42,18 +50,43 @@ def is_vague(plan: Plan) -> bool:
                 or plan.prefs or plan.assess_must or plan.assess_not)
 
 
+# A question about a rule or a procedure keeps out_of_scope whatever it mentions: 早八的課可以停修嗎
+# has a time, 3學分的課要繳多少學分費 a credit count (p16 review of #32, MEDIUM-1).
+_PROCEDURE = re.compile(r"加退選|加選|退選|選課|停修|抵免|加簽|重修|學分費|繳|畢業|門檻|算不算|認列|申請|"
+                        r"獎學金|教務處|雙主修|輔系|抽籤|請假|課表在哪|幾學分")
+# Asking for courses: 有什麼課, 推薦, 找…課, 想修, or a noun phrase ending in a course or kind word
+# (2 學分的選修, f223). A condition word alone (星期一早上, 英文授課, 2學分) is not enough.
+_SEEK = re.compile(r"有(?:什麼|哪些|沒有|啥)[^，,。？?！!]{0,8}(?:課|通識|選修|必修|群修|體育)|推薦|"
+                   r"找[^，,。？?！!]{0,10}課|想(?:修|上|找)|"
+                   r"(?:課程?|通識|選修|必修|群修|體育課?)$")
+_TAIL = re.compile(r"[\s，,。.？?！!～~]+$")
+
+
+def is_searchable(plan: Plan, query: str = "") -> bool:
+    """The planner tagged out_of_scope; is there a course search in the sentence anyway (P0
+    follow-up (2): f223 2 學分的選修 was refused)? A topic or a named course is one, a sentence that
+    asks for courses is one; a rule or procedure question never is."""
+    if _PROCEDURE.search(query or ""):
+        return False
+    if plan.need or plan.named_course:
+        return True
+    return bool(_SEEK.search(_TAIL.sub("", query or "")))
+
+
 def reason_codes(plan: Plan, n_hits: int, relaxed: list[str], premise: list[str],
-                 planner_error: str = "") -> list[str]:
-    """premise: codes from the premise check, in its order. They come first: a wrong premise is what
-    the reply has to open with."""
+                 planner_error: str = "", topic_unmatched: bool = False, query: str = "") -> list[str]:
+    """premise: codes from the premise check (and the teacher-name guess), in its order. They come
+    first: a wrong premise is what the reply has to open with."""
     codes = list(premise)
     if n_hits == 0:
         codes.append(NO_CANDIDATES)
     if relaxed:
         codes.append(RELAXED)
+    if topic_unmatched and n_hits:
+        codes.append(TOPIC_UNMATCHED)
     if planner_error:
         codes.append(PLANNER_FAILED)
-    elif _OUT_OF_SCOPE_INTENTS & set(plan.intents):
+    elif _OUT_OF_SCOPE_INTENTS & set(plan.intents) and not is_searchable(plan, query):
         codes.append(OUT_OF_SCOPE)
     elif is_vague(plan):
         codes.append(VAGUE)

@@ -13,8 +13,9 @@ name the planner gave stays named, so a course the term lacks still gets its pre
 from __future__ import annotations
 
 import re
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
+from course_search.catalog import _TITLE, _teacher_list, clean_teachers
 from course_search.planner import Plan
 
 # kind and general-education words the rules read as conditions (course_search.slots)
@@ -29,6 +30,13 @@ _PARENS_SPACE = re.compile(r"[（(].*?[)）]|\s")
 def key(name: str) -> str:
     """The form names are compared in: numbering in brackets and spaces dropped (as pipeline._norm)."""
     return _PARENS_SPACE.sub("", name or "")
+
+
+def is_category(word: str) -> bool:
+    """A kind or general-education word (通識, 通識課, 體育課): a condition, not a subject."""
+    k = key(word)
+    m = _GENERIC.fullmatch(k)
+    return k in CATEGORY or (m is not None and m.group("core") in CATEGORY)
 
 
 def _quoted(name: str, query: str) -> bool:
@@ -54,3 +62,45 @@ def vet_named(plan: Plan, query: str, names: set[str]) -> Plan:
     if core in CATEGORY:           # 通識課, 體育課
         return replace(plan, named_course=None)
     return replace(plan, named_course=None, need=plan.need or core)
+
+
+# ── a teacher name left with one character (P0 follow-up (4)) ─────────────────
+# 唐老師 names a surname: compare it with the first character of each name, or the first two for a
+# compound surname. Anywhere in the name took 唐老師 to 黃琴唐 (p16 review of #32, MEDIUM-3).
+COMPOUND_SURNAMES = frozenset({"歐陽", "司馬", "諸葛", "上官", "司徒", "東方", "端木", "夏侯", "皇甫", "公孫",
+                               "慕容", "鍾離", "長孫", "宇文", "令狐", "張簡", "范姜", "張廖"})
+
+
+def surname(name: str) -> str:
+    return name[:2] if name[:2] in COMPOUND_SURNAMES else name[:1]
+
+
+@dataclass(frozen=True)
+class TeacherGuess:
+    """王老師, or e4b's 騰 for 周一騰老師 (f012): the title stripped leaves one character, which
+    clean_teacher drops. chosen: the one teacher this term with that surname (searched as named);
+    otherwise None and candidates lists every teacher with it, sorted."""
+    fragment: str
+    candidates: list[str] = field(default_factory=list)
+    chosen: str | None = None
+
+
+def resolve_teacher(plan: Plan, teachers: set[str], query: str = "") -> tuple[Plan, TeacherGuess | None]:
+    """(plan, guess). A name clean_teachers keeps, or no named teacher, leaves the plan alone.
+    1. The sentence has the full name of a teacher this term with that character (f012 周一騰老師,
+       e4b gave 騰): that teacher, no guess, no request for the name the student already gave.
+    2. Else the character is a surname: one teacher with it -> guessed, several or none -> unclear."""
+    named = (plan.named_teacher or "").strip()
+    if not named or clean_teachers(named):
+        return plan, None
+    frags = [f for f in (_TITLE.sub("", t).strip() for t in _teacher_list(named)) if f]
+    if len(frags) != 1:            # nothing left at all, or several fragments: no guess
+        return plan, None
+    frag = frags[0]
+    in_query = sorted((t for t in teachers if len(t) >= 2 and frag in t and t in (query or "")), key=len)
+    if in_query:
+        return replace(plan, named_teacher=in_query[-1]), None
+    candidates = sorted(t for t in teachers if surname(t) == frag)
+    if len(candidates) == 1:
+        return replace(plan, named_teacher=candidates[0]), TeacherGuess(frag, candidates, candidates[0])
+    return replace(plan, named_teacher=None), TeacherGuess(frag, candidates)

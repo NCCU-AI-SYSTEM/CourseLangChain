@@ -71,17 +71,36 @@ def _key(s: str) -> str:
     return _norm(s).casefold()
 
 
-def _topic_parts(hit: Hit, course, plan: Plan, expansions: list[str]) -> list[str]:
-    """Where the topic shows. Alias expansions (from reviews and seeds) count only inside the course
-    name, which the card already shows; weekly topics are matched per item, by the query's own words.
-    Only words found in the course are shown; the student's other words are not repeated per course."""
-    terms = need_terms(plan.need)
-    if not terms:
-        return []
+def _topic_hits(course, terms: list[str], expansions: list[str]) -> tuple[list[str], list[str]]:
+    """(words in the course name, words in its weekly topics). Alias expansions (from reviews and
+    seeds) count only inside the course name; weekly topics are matched by the query's own words."""
     name = _key(course.course.name)
     topics = [_key(t) for t in (getattr(course, "topics", None) or []) if t]
     in_name = [t for t in dict.fromkeys(terms + [e for e in expansions if e]) if _key(t) and _key(t) in name]
     in_topics = [t for t in terms if t not in in_name and _key(t) and any(_key(t) in x for x in topics)]
+    return in_name, in_topics
+
+
+def on_topic(course, plan: Plan, expansions: list[str]) -> bool:
+    """The course name or a weekly topic has a topic word: the same test as the 命中依據 line."""
+    terms = need_terms(plan.need)
+    return bool(terms) and any(_topic_hits(course, terms, expansions))
+
+
+def topic_in_name(course, plan: Plan, expansions: list[str]) -> bool:
+    """The course name has a topic word or an alias of it (not just a weekly topic)."""
+    terms = need_terms(plan.need)
+    return bool(terms) and bool(_topic_hits(course, terms, expansions)[0])
+
+
+def _topic_parts(hit: Hit, course, plan: Plan, expansions: list[str]) -> list[str]:
+    """Where the topic shows. Only words found in the course are shown; the student's other words are
+    not repeated per course."""
+    terms = need_terms(plan.need)
+    if not terms:
+        return []
+    in_name, in_topics = _topic_hits(course, terms, expansions)
+    topics = getattr(course, "topics", None) or []
     parts = []
     if in_name:
         parts.append("課名含 " + "、".join(in_name))

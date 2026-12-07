@@ -48,8 +48,8 @@ def _ids(hits):
 
 
 def test_ladder_order():
-    assert RELAX_ORDER == ["unit", "kind", "point", "lmt_kind", "assessment", "slot", "hour_range", "weekday",
-                           "course_lang"]
+    assert RELAX_ORDER == ["unit", "kind", "point", "assessment", "slot", "hour_range", "weekday", "lmt_kind",
+                           "kind_ge", "course_lang"]
 
 
 def test_named_teacher_is_applied_before_counting():
