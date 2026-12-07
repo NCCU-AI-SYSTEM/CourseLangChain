@@ -5,7 +5,7 @@
 
 ## 做法
 
-- 程式：`tests/_eval_relevance.py`（`run`、`todo`、`score`、`fail`），在 <部署主機> 的隔離專案 clc-p15 以 CPU 執行，
+- 程式：`tests/_eval_relevance.py`（`run`、`todo`、`score`、`fail`），在隔離的測試環境以 CPU 執行，
   CourseLangChain feat/retrieve-cards c3e0df6。
 - 兩條路徑在同一個程序裡跑：
   - 重排路徑：`SEARCH_DEVICE=cpu SEARCH_RERANK=on`，Qwen3-Reranker-0.6B 以 fp32 在 CPU 上算。正式環境是 GPU fp16，
@@ -18,7 +18,7 @@
 - 題目：R-set（`scheduling_test/data/v4/rset/r_gold.jsonl`，sha256 開頭 01e3a9a3）裡標準答案有主題（ref.need）的 61 題，
   跑在 114-2 成品（114-2_20261102-0928，data.sql.gz sha256 開頭 1e787754）上。規劃結果沒有主題的 2 題不判，剩 58 題。
 - 標籤：評審分數 2 級以上算相關，0–1 級算不相關，UMBRELA 四級 (Upadhyay et al., 2024)。
-  - 先查 qrels：<部署主機> `v5/data/v4/rset/r_qrels.jsonl`，2526 組、62 題，sha256 bfce7f89889f4dd617a248126626752348ea43188179db479a9a3a12a58f5c53。
+  - 先查 qrels：本地保存的 `v5/data/v4/rset/r_qrels.jsonl`，2526 組、62 題，sha256 bfce7f89889f4dd617a248126626752348ea43188179db479a9a3a12a58f5c53。
     ROADMAP §8 提到的 653 組版本（`pr11/st_v50/`）已經不存在。
   - 這份 qrels 是對 11/02 版的標準答案評的。r162 的主題在 11/29–30 調解時改了，r228 的主題被拿掉，這兩題的 qrels 不用。
   - 再查評審快取：`pr11/keep_plans/judge_cache_h1_qwen3_14b.db`，qwen3:14b、umbrela-zh-v1，鍵是（主題、課號）。

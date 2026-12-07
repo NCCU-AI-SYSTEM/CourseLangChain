@@ -4,13 +4,13 @@
     python -m evals.course_info.run replay --questions evals/course_info/questions.jsonl \\
         --out <dir>/<branch>.jsonl --max-llm-calls 50
 
-需要完整環境(資料庫、Brain Agent LLM、v4 規劃器),只在 <部署主機> 的測試容器裡跑。
+需要完整環境(資料庫、Brain Agent LLM、v4 規劃器),只在有完整環境的測試容器裡跑。
 main 那次把這個資料夾掛進 main 的容器執行:只用到 main.py、harness.grounding,兩邊都有。
 
 - check:只查資料庫、不呼叫 LLM。確認題目前提成立(`need: one_section` 的課名本學期只有一班,
   `many_sections` 至少兩班),不成立的題目要先換掉再跑 replay。
 - replay:每個 turn 寫一行 JSON:用到的工具與工具輸出、模型原始回覆與送出的回覆、validation 事件、
-  這個 turn 呼叫 Brain Agent LLM 的次數。累計次數到 --max-llm-calls 就停(<對話模型主機> 是共用機器)。
+  這個 turn 呼叫 Brain Agent LLM 的次數。累計次數到 --max-llm-calls 就停(Brain Agent LLM 的主機是共用的)。
   判定照 PLAN_p13_course_info.md Task 6 的定義人工做,這裡只負責留下判定需要的紀錄。
 """
 from __future__ import annotations

@@ -183,9 +183,9 @@ def test_dsn_passwords_with_at_slash_or_no_user():
         "redis://:onlypw@cache:6379/0": "redis://:***@cache:6379/0",
         "http://u:simple@h/x": "http://u:***@h/x",
         "'postgresql://u:pw@db'": "'postgresql://u:***@db'",
-        "https://u:pw@host/api?email=a@b.com": "https://u:***@host/api?email=a@b.com",
+        "https://u:pw@host/api?email=a@example.com": "https://u:***@host/api?email=a@example.com",
         # no credentials: a port, then an @ in the path or query, is left alone
-        "https://host:8000/api?email=a@b.com": "https://host:8000/api?email=a@b.com",
+        "https://host:8000/api?email=a@example.com": "https://host:8000/api?email=a@example.com",
         "https://host:8000/users/a@b": "https://host:8000/users/a@b",
         "http://host:80#frag@x": "http://host:80#frag@x",
     }
