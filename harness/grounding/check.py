@@ -6,7 +6,8 @@
 3. 下列任一成立就整段換成保守回覆(status=replaced):
    - 出現證據裡沒有的課號(散文裡的捏造課號無法只刪一個字串),或當期資料庫查不到的課號;
    - 詳情條列的課對不上;
-   - 表格刪到一列不剩,或刪掉超過一半(回覆主體不可信)。
+   - 表格刪到一列不剩,或刪掉超過一半(回覆主體不可信);
+   - 有刪列,而表格以外有彙總學分或上課日的句子(排課方案標題),刪列後會前後矛盾。
    保守回覆用本輪查到的課渲染表格;本輪沒有查到課就回通用的抱歉句。
 
 不呼叫 LLM、不 raise 以外的副作用;例外交給呼叫端 fail closed。
@@ -32,6 +33,17 @@ ExistingIds = Callable[[list[str]], set[str]]
 SAFE_FALLBACK_MSG = "抱歉,這次的回覆沒有通過課程資料核對,請換個問法再試一次。"
 FALLBACK_HEADER = "以下是依課程資料庫整理的查詢結果。"
 FALLBACK_MAX_ROWS = 10
+
+# 表格以外對整張表的彙總。刪掉一列後這些數字就跟表格對不上,不能只刪列(審查 p16 MEDIUM-1)。
+# 兩類:彙總詞加數字(數字在前在後都算)、`上課日:`、`每週上課N天`;以及標題行(`#`、`**`、`方案` 開頭)
+# 裡的「N 學分」或星期,涵蓋模型改寫過的「方案 A(11 學分,含週四)」。單獨的「共」(機器學習共 3 學分)
+# 與單獨的「上課日」(散文、表頭欄名)不算。
+_CREDITS = r"\d+(?:\.\d+)?\s*學分"
+_SUMMARY_TOTAL = re.compile(
+    rf"(?:總計|合計|總共|一共|共計|總學分|學分合計|學分總計)[^\n|]{{0,8}}?(?:{_CREDITS}|\d+(?:\.\d+)?)"
+    r"|上課日\s*[:：]|每週(?:要)?上課\s*\S?\s*天"
+)
+_SUMMARY_HEADING = re.compile(rf"^\s*(?:#|\*\*|方案).*(?:{_CREDITS}|週[一二三四五六日]|上課日)")
 
 Status = Literal["ok", "corrected", "replaced"]
 
@@ -104,6 +116,15 @@ def _checked_rows(rows: list[TableRow], ev: Evidence) -> list[TableRow]:
     for r in rows:
         tables.setdefault(r.table, []).append(r)
     return [r for t in tables.values() if not t[0].columns.needs_proof or _looks_recommended(t, ev) for r in t]
+
+
+def _has_summary(lines: list[str]) -> bool:
+    """表格以外有沒有彙總學分或上課日的句子(標題、散文)。表格的每一行(表頭、其他表格)都不看。"""
+    return any(
+        _SUMMARY_TOTAL.search(line) or _SUMMARY_HEADING.search(line)
+        for line in lines
+        if not line.lstrip().startswith("|")
+    )
 
 
 def _render_fallback(recent: tuple[CourseFact, ...]) -> str:
@@ -203,6 +224,8 @@ def ground_answer(
             issues.extend(Issue(c, fields.name) for c in issue_codes(fixes))
             lines[row.line_no] = _rewrite_row(row, fixes)
     if rows and (len(drop) == len(rows) or 2 * len(drop) > len(rows)):
+        replace = True
+    if drop and _has_summary(lines):
         replace = True
 
     if replace:
