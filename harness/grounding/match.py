@@ -163,14 +163,16 @@ def _by_name(
     for attr in ("teacher", "time"):
         if len(groups) > 1 and getattr(fields, attr) is not None:
             groups = [g for g in groups if consistent(g, fields, attr)] or groups
-    if len(groups) > 1 and fields.teacher is not None:
-        # 老師可以只寫一部分,所以兩班都可能算一致;老師完全相同的那班優先
-        groups = [g for g in groups if _same_teacher(g, fields)] or groups
     if len(groups) == 1 or (not unique and len({_signature(g) for g in groups}) == 1):
         return groups[0], None
+    # 先看哪幾班寫的欄位全部一致;老師可以只寫一部分,所以可能不只一班,這時老師完全相同的優先。
+    # 沒有一班全部一致時,老師完全相同的班若只有一班,也能唯一指定(照舊更正其他欄位)。
     exact = [g for g in groups if all(consistent(g, fields, a) for a, _, _ in CHECKS)]
-    if exact and (len(exact) == 1 or not unique):
-        return exact[0], None
+    pool = exact or groups
+    if len(pool) > 1 and fields.teacher is not None:
+        pool = [g for g in pool if _same_teacher(g, fields)] or pool
+    if len(pool) == 1 or (exact and not unique):
+        return pool[0], None
     return None, "ambiguous_course"
 
 
