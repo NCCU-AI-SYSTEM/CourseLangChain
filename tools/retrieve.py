@@ -672,9 +672,9 @@ def _teacher_guess_sentence(g) -> str:
     if g.chosen:
         return f"老師名只有「{g.fragment}」，以下是{g.chosen}老師的課"
     if not g.candidates:
-        return f"老師名只有「{g.fragment}」，本學期沒有名字含「{g.fragment}」的老師，請學生給老師全名"
+        return f"老師名只有「{g.fragment}」，本學期沒有姓「{g.fragment}」的老師，請學生給老師全名"
     more = "等" if len(g.candidates) > _GUESS_LIST else ""
-    return (f"老師名只有「{g.fragment}」，本學期名字含「{g.fragment}」的老師有 "
+    return (f"老師名只有「{g.fragment}」，本學期姓「{g.fragment}」的老師有 "
             f"{'、'.join(g.candidates[:_GUESS_LIST])}{more}（共 {len(g.candidates)} 位），請學生給老師全名")
 
 
@@ -1051,9 +1051,12 @@ def _retrieve_tool_v4(query: str, top_k: int = 10, config: RunnableConfig = None
     第一行是規劃器的解讀(主題、指名、偏好、意圖)。第二行是檢索狀態,逗號分隔的原因碼:
     ok、relaxed(條件放寬過)、no_candidates(沒有可列出的課)、named_teacher_missing(指名老師本學期沒課)、
     named_teacher_not_teaching(老師沒開指名的課)、named_course_missing、named_course_cancelled、
-    out_of_scope、vague(句子太空泛)、planner_failed。
-    有指名錯誤時接一行「前提檢查」(老師本學期開的課、這門課的老師、名稱相近的課);有放寬或沒有課時接一行
-    「條件檢查」(符合全部條件幾門、各條件單獨幾門、依序放寬了什麼)。這兩行是回答開頭要告訴學生的事實。
+    named_teacher_guessed(老師名只有姓,本學期只有一位,當成這位)、named_teacher_unclear(只有姓,
+    多位或沒有,列出候選)、topic_unmatched(列出的課都沒對上主題)、out_of_scope、vague(句子太空泛)、
+    planner_failed。
+    有指名錯誤或老師名只有姓時接一行「前提檢查」(老師本學期開的課、這門課的老師、名稱相近的課、被當成哪位
+    老師或候選人);有放寬或沒有課時接一行「條件檢查」(符合全部條件幾門、各條件單獨幾門、依序放寬了什麼);
+    topic_unmatched 時接一行「主題檢查」(不看條件時課名含主題字的課)。這幾行是回答開頭要告訴學生的事實。
     某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)、符合與未符合的條件
     (未符合附要求的值與這門課的值)、偏好依據(評鑑面向分數)。注意事項要一併告訴學生。
     註記之後的「命中依據」說明這門課為什麼列出來(指名的課、課名含、每週主題有、大綱寫)。

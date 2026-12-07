@@ -180,6 +180,7 @@ _CUE = re.compile(r"要打工|要上班|要實習|沒空|有事|"
                   r"不要有課|不要上課|別上課|不上課|不排在|沒有課|不要|不想|不是|避開|除了|以外|除外|不在|沒課|放假|"
                   r"滿了|請別|(?<![性特類分區級個告差辨識])別|免|不")   # 性別議題 is not 別
 _GAP = 2
+_BUSY = re.compile(r"要打工|要上班|要實習|沒空|有事")
 
 
 def _mentions(text: str) -> list[tuple[int, int, dict]]:
@@ -280,15 +281,16 @@ def _clause_slots(text: str) -> tuple[dict, dict]:
     runs = _runs(text, ments)
     free = {k: span for k, run in enumerate(runs) if (span := _free_span(text, ments, run))}
     negated: set[int] = set()
+    busy: set[int] = set()       # negated by a busy word: 要打工 binds to the free day, 不要 does not
     for c in _CUE.finditer(text):
         if any(a <= c.start() < b for a, b in free.values()):
             continue
         after = [i for i, (s, _, _) in enumerate(ments) if 0 <= s - c.end() <= _GAP]
         before = [i for i, (_, e, _) in enumerate(ments) if 0 <= c.start() - e <= _GAP]
-        if after:
-            negated.add(after[0])
-        elif before:
-            negated.add(before[-1])
+        hit = after[:1] or before[-1:]
+        negated.update(hit)
+        if _BUSY.fullmatch(c.group()):
+            busy.update(hit)
     pos: dict = {}
     neg: dict = {}
     free_days: list[int] = []
@@ -298,7 +300,7 @@ def _clause_slots(text: str) -> tuple[dict, dict]:
         fit = "within" if k in free else "overlap"   # an exclusion drops any session touching it
         if k in free:
             free_days = sorted(set(days) | {x for d, _ in bound for x in d})
-        elif is_neg and free_days and hours and not bound and not days:
+        elif is_neg and free_days and hours and not bound and not days and any(i in busy for i in run):
             # 我週五沒課但下午要打工: the busy afternoon is Friday's, not every day's (lead p8 LOW)
             bound, hours = [(free_days, h) for h in hours], []
         part: dict = {}
@@ -369,9 +371,11 @@ def extract(query: str) -> ConditionResult:
     if lmt:
         must["lmt_kind"] = lmt
     kinds = [k for k in ("通識", "選修", "體育") if k in rest]
-    if "通識" in kinds:   # its own dimension: relaxed after the time, like lmt_kind (P0 follow-up (3))
-        must["kind_ge"] = ["通識"]
-        kinds.remove("通識")
+    # 通識 alone is its own dimension, relaxed after the time like lmt_kind (P0 follow-up (3)). With
+    # another kind word (選修或通識) it stays in kind, so either one matches (p16 MEDIUM-2).
+    if kinds == ["通識"]:
+        must["kind_ge"] = kinds
+        kinds = []
     if kinds:
         must["kind"] = kinds
     return ConditionResult(must=must, must_not=must_not)
