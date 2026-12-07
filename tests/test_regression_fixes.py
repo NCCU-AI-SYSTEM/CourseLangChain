@@ -1,4 +1,4 @@
-"""2026-06 這波修正的回歸測試,釘住四個 bug 不再復發。
+"""2026-06 這波修正的回歸測試,釘住 bug 不再復發。
 
 跑:`.venv/bin/python -m tests.test_regression_fixes`(在 CourseLangChain/ 下)
 沿用專案既有的 standalone 風格(自帶 check + 報表,不依賴 pytest)。
@@ -6,7 +6,8 @@
 
 對應修正:
 1. utils/time.getSessionArray —— 未知字元不再 crash、無幻影節次
-2. course_detail_tool —— 只給課名時鎖當前學期(不撈歷年同名課)
+2. (已移除)course_detail_tool 只給課名時鎖當前學期。course_detail_tool 已由 course_info_tool 取代:
+   只收課號、只查本學期,見 tests/test_course_info_tool.py 的 test_other_term_ids_get_no_data。
 3. query_courses_tool(sql_filter 路徑)—— 鎖學期 + jieba 斷詞讓關鍵字真正生效
 4. L3 _validate_schedule_output —— 時間欄含逗號/空白不再 crash 而誤拒
 """
@@ -80,32 +81,6 @@ def test_time_parse_robust() -> None:
     )
     check(parse_course_slots("未定或彈性") == set(), "未定或彈性 → 無 slot")
     check(parse_course_slots("") == set(), "空字串 → 無 slot")
-
-
-# ---------------------------------------------------------------------------
-# Bug 2:course_detail 只給課名時鎖當前學期
-# ---------------------------------------------------------------------------
-def test_course_detail_semester_lock() -> None:
-    print("[Bug2 course_detail 鎖學期]")
-    if not db_available():
-        skip(DB_SKIP_REASON)
-        return
-    from tools.course_detail import course_detail_tool
-
-    # 「管理學」歷年都有開,只給課名時不可撈到非當前學期的課
-    out = course_detail_tool.invoke({"course_name": "管理學"})
-    ids = re.findall(r"id=(\d{13})", out) + re.findall(r"課程編號：(\d{13})", out)
-    if not ids:
-        skip("當前學期查無『管理學』候選(當期資料可能沒有這類課),略過")
-        return
-    check(
-        all(i.startswith(SEM_PREFIX) for i in ids),
-        f"所有回傳 course_id 都屬當前學期({SEM_PREFIX}…),共 {len(ids)} 筆",
-    )
-    check(
-        not any(i.startswith("1011") for i in ids),
-        "不再出現 101 學年等歷年同名課",
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -188,7 +163,6 @@ def test_l3_messy_time_cell() -> None:
 
 if __name__ == "__main__":
     test_time_parse_robust()
-    test_course_detail_semester_lock()
     test_query_courses_sql_filter()
     test_l3_messy_time_cell()
     print(f"\n結果:{_PASS} passed, {_FAIL} failed, {_SKIP} skipped")

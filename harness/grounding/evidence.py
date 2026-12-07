@@ -25,7 +25,7 @@ class CourseFact:
     teacher: str | None = None
     time: str | None = None
     credits: str | None = None
-    # 同一門課有多筆事實時,更正用 rank 小的(結構化程度高):retrieve 0、course_detail 1、
+    # 同一門課有多筆事實時,更正用 rank 小的(結構化程度高):retrieve 0、course_info 1、
     # 表格類 2、前提檢查與只有課名的 9。
     rank: int = 0
 

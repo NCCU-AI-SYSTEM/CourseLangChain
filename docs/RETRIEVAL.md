@@ -83,7 +83,12 @@ flowchart TD
 
 第一行是規劃器的解讀，例如 `規劃器解讀：主題=人工智慧｜意圖=search`，有放寬條件或規劃器沒有回應時也寫在這行。
 之後每門課一行，格式和舊路徑相同；每門課下面縮排的幾行是註記（限本系、大綱未註明評分方式、符合與未符合的條件、
-偏好依據），`parse_formatted_docs` 解析時會略過。程式在 `tools/retrieve.py` 的 `format_v4`。
+偏好依據）與命中依據，`parse_formatted_docs` 解析時會略過。程式在 `tools/retrieve.py` 的 `format_v4`。
+
+命中依據只用查詢自己的字詞與評量方式的固定詞（課名含、每週主題有、大綱寫、指名的課），不引用大綱原文。
+低相關按課判斷：有重排的課看重排機率，其他課（CPU 備援、GPU 路徑排在 rerank_k 之後）看 e5 cosine，兩個門檻分開定；
+沒有主題的查詢和指名課程本身不判。給模型的只有 `低相關` 三個字，數字只進 log。
+兩個門檻目前都沒有設（2026/12/07），所以不會有課被標成低相關，評估與原因見 `RELEVANCE_THRESHOLDS.md`。
 
 ### 啟動檢查與 GPU、CPU
 
@@ -159,7 +164,7 @@ for t in tests/test_cs_*.py; do uv run python -m tests.$(basename $t .py); done
 
 `content_text` 為什麼排除 `teaching_approach`、`ai_policy`、`detail_*`，向量為什麼逐欄切塊、不建 HNSW 索引，
 見 [CourseDataPrep 文件](https://github.com/NCCU-AI-SYSTEM/CourseDataPrep/blob/main/docs/README.md)。
-`public.course` 本身在 v4 下仍給 `course_detail_tool`、課表面板與課程卡片讀取。
+`public.course` 本身在 v4 下仍給 `course_info_tool`（大綱原文）、課表面板與課程卡片讀取。
 
 ### BM25 這一路
 
@@ -270,7 +275,7 @@ malingsuo 在 2026/10/18 做過 legacy 的離線評估：60 題，查老師名�
   PR #12 之前解析、補學期、志願序查表都只收數字，這些課拿不到候選卡片。
 - 前端點課程卡片時呼叫 `GET /api/courses/{course_id}`（`tools/course_info.py`）：格式不對回 400、找不到回 404、
   SQLite 模式回 501、資料庫連不上回 503。
-- 查單一門課的詳細內容走 `course_detail_tool`：有課號就用課號查；只有課名時用 `name LIKE` 並鎖定當學期。
+- 查課程細節走 `course_info_tool`：只收課號，課名先用 `retrieve_tool` 查（指名加分）。結構化欄位讀 v4，大綱原文讀 `public.course`；只查 contract 的學期，其他學期的課號只回提示。
 
 ### 改輸出格式時
 
@@ -290,7 +295,7 @@ malingsuo 在 2026/10/18 做過 legacy 的離線評估：60 題，查老師名�
 | [`course_search/`](../course_search/) | v4：`pipeline.py`（流程）、`slots.py`（規則）、`planner_open.py`（規劃器）、`engine.py`（載入與檢查）、`access.py`、`eligibility.py`、`identity.py`（身分與資格）、`reranker.py`、`device.py` |
 | [`tools/text_to_sql.py`](../tools/text_to_sql.py)、[`tools/constraints.py`](../tools/constraints.py) | legacy 的條件抽取與 JSON 轉 SQL |
 | [`tools/course_code.py`](../tools/course_code.py) | 課號與科目代號的定義 |
-| [`tools/course_detail.py`](../tools/course_detail.py)、[`tools/course_info.py`](../tools/course_info.py) | 單一門課的詳細內容、課程卡片 API |
+| [`tools/course_info_tool.py`](../tools/course_info_tool.py)、[`tools/course_info_core.py`](../tools/course_info_core.py)、[`tools/course_info.py`](../tools/course_info.py) | 課程細節工具、課程卡片 API |
 | [`main.py`](../main.py) | `astream`：側通道送出候選課程與排課方案 |
 | [`agents/brain_agent.py`](../agents/brain_agent.py) | 系統提示；`SEARCH_BACKEND=v4` 時換成不含 `text_to_sql_tool` 的版本 |
 | [`paths.py`](../paths.py) | `SEARCH_BACKEND`、`V4_*`、`RRF_*`、`contract.yaml` 讀取 |

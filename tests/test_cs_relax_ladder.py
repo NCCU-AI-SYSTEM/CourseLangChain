@@ -48,7 +48,7 @@ def _ids(hits):
 
 
 def test_ladder_order():
-    assert RELAX_ORDER == ["unit", "kind", "point", "lmt_kind", "assessment", "hour_range", "weekday",
+    assert RELAX_ORDER == ["unit", "kind", "point", "lmt_kind", "assessment", "slot", "hour_range", "weekday",
                            "course_lang"]
 
 
