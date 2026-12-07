@@ -39,7 +39,7 @@ FREE_TIME = [
     ("週五下午有空", {"weekday": [5], "slot": [S([5], 13, 18, "within")]}),
     ("週五下午空堂", {"weekday": [5], "slot": [S([5], 13, 18, "within")]}),
     ("週五晚上有時間", {"weekday": [5], "slot": [S([5], 18, 24, "within")]}),
-    ("我週五下午都沒課想找通識", {"weekday": [5], "slot": [S([5], 13, 18, "within")], "kind": ["通識"]}),
+    ("我週五下午都沒課想找通識", {"weekday": [5], "slot": [S([5], 13, 18, "within")], "kind_ge": ["通識"]}),
     ("週五下午沒課的同學可以修什麼", {"weekday": [5], "slot": [S([5], 13, 18, "within")]}),
     ("週五下午沒課的人", {"weekday": [5], "slot": [S([5], 13, 18, "within")]}),
     ("週五沒課的學生可以修什麼", {"weekday": [5]}),
@@ -56,7 +56,7 @@ def test_free_time_asks_for_that_window():
 
 def test_plain_day_and_time_bind_by_overlap():
     for q, must in [
-        ("星期一晚上的通識", {"weekday": [1], "slot": [S([1], 18, 24)], "kind": ["通識"]}),
+        ("星期一晚上的通識", {"weekday": [1], "slot": [S([1], 18, 24)], "kind_ge": ["通識"]}),
         ("週三下午 涼課", {"weekday": [3], "slot": [S([3], 13, 18)]}),
         ("五567的課", {"weekday": [5], "slot": [S([5], 14, 17)]}),
         ("一 D56 這個時段有沒有外院可以修的課", {"weekday": [1], "slot": [S([1], 13, 16)]}),
@@ -92,7 +92,7 @@ def test_free_time_only_at_the_start_of_the_clause():
         assert _ex(q) == (must, {}), (q, _ex(q))
     for q, must, must_not in [
         ("找政治學基礎的課 星期四沒課", {}, {"weekday": [4]}),
-        ("想找通識 週五下午沒課", {"kind": ["通識"]}, {"slot": [S([5], 13, 18)]}),
+        ("想找通識 週五下午沒課", {"kind_ge": ["通識"]}, {"slot": [S([5], 13, 18)]}),
     ]:
         assert _ex(q) == (must, must_not), (q, _ex(q))
 
@@ -127,8 +127,9 @@ def test_free_time_in_other_word_orders():
 def test_busy_words_exclude():
     """p16 MEDIUM-1: 要打工 / 要上班 / 要實習 / 沒空 / 有事 mark a time the student cannot attend."""
     for q, must, must_not in [
-        ("我週五沒課但下午要打工", {"weekday": [5]}, {"hour_range": [13, 18]}),
-        ("週五下午沒課但晚上要打工", {"weekday": [5], "slot": [S([5], 13, 18, "within")]}, {"hour_range": [18, 24]}),
+        # the busy time is on the free day (lead p8 LOW, P0 follow-ups; was every day's afternoon)
+        ("我週五沒課但下午要打工", {"weekday": [5]}, {"slot": [S([5], 13, 18)]}),
+        ("週五下午沒課但晚上要打工", {"weekday": [5], "slot": [S([5], 13, 18, "within")]}, {"slot": [S([5], 18, 24)]}),
         ("週五下午要打工", {}, {"slot": [S([5], 13, 18)]}),
         ("週五下午要上班", {}, {"slot": [S([5], 13, 18)]}),
         ("週五下午沒空", {}, {"slot": [S([5], 13, 18)]}),
@@ -143,7 +144,7 @@ def test_a_day_without_a_time_beside_a_slot_keeps_the_whole_day():
         ("週二下午跟週四都可以", {"weekday": [2, 4], "slot": [S([2], 13, 18), S([4], *DAY)]}),
         ("週三下午或週五的課", {"weekday": [3, 5], "slot": [S([3], 13, 18), S([5], *DAY)]}),
         ("週三下午有什麼通識，週五的也可以",
-         {"weekday": [3, 5], "slot": [S([3], 13, 18), S([5], *DAY)], "kind": ["通識"]}),
+         {"weekday": [3, 5], "slot": [S([3], 13, 18), S([5], *DAY)], "kind_ge": ["通識"]}),
         ("週五下午沒課，週一也沒課", {"weekday": [1, 5], "slot": [S([5], 13, 18, "within"), S([1], *DAY)]}),
     ]:
         assert _ex(q) == (must, {}), (q, _ex(q))

@@ -61,7 +61,9 @@ def test_out_of_scope_wins_over_vague():
     """這門要怎麼加簽 has no topic either; it is out of scope, not a request to narrow the search."""
     assert _codes(Plan(intents=["out_of_scope"])) == [OUT_OF_SCOPE]
     assert _codes(Plan(intents=["unsupported"])) == [OUT_OF_SCOPE]
-    assert _codes(Plan(need="統計", intents=["search", "out_of_scope"])) == [OUT_OF_SCOPE]
+    # a topic is something to search by: the out_of_scope tag no longer blocks it (P0 follow-up (2),
+    # lead p8 2026/12/07; f223 2 學分的選修 was refused)
+    assert _codes(Plan(need="統計", intents=["search", "out_of_scope"])) == [OK]
 
 
 def test_planner_failure_is_not_vague():

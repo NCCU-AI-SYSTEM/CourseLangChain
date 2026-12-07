@@ -24,7 +24,7 @@ def test_unparsable_reply_keeps_rule_conditions():
     p = to_plan(None, "週五晚上的通識", UNITS, 0.1)
     assert not p.ok and p.need == "週五晚上的通識"
     assert p.cond.must == {"weekday": [5], "slot": [{"weekday": [5], "hour_range": [18, 24], "fit": "overlap"}],
-                           "kind": ["通識"]}
+                           "kind_ge": ["通識"]}
 
 
 def test_assessment_rules_still_apply():
