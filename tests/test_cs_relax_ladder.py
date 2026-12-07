@@ -227,5 +227,100 @@ def test_no_conditions_no_diagnostics_noise():
     assert s.last_diag.steps == [] and s.last_diag.alone == {}
 
 
+# ── after a category is relaxed, courses that keep it rank first (MEDIUM-4, lead p8 2026/12/08) ──
+# Without an encoder the candidates are the first 50 of the catalogue in catalogue order, so a
+# category course put last is ranked last, or never a candidate, unless the search handles it.
+def _cid(i):
+    return f"1151{i:09d}"
+
+
+def _others(n, **kw):
+    return [_course(_cid(i), f"課{i}", kind=2, **kw) for i in range(1, n + 1)]
+
+
+def _pe(i, **kw):
+    return _course(_cid(i), f"體育{i}", kind=1, **kw)
+
+
+def test_kept_category_ranks_first_after_the_category_is_relaxed():
+    for must, kw in [
+        ({"kind": ["體育"]}, None),
+        ({"kind": ["必修"]}, {"kind": 1}),
+        ({"kind": ["群修"]}, {"kind": 3}),
+        ({"kind_ge": ["通識"]}, {"kind": 4}),
+        ({"lmt_kind": ["社會通識"]}, {"kind": 4, "lmt_kind": "社會通識"}),
+    ]:
+        keep = _pe(900) if kw is None else _course(_cid(900), "哲學", **kw)
+        s = _search(_others(5) + [keep])
+        # no course has 2 credits, so the kept course breaks a condition too and is not a full match
+        plan = Plan(cond=ConditionResult(must={**must, "point": 2.0}))
+        hits = s.search(plan, "q", 10, _cfg(relax_min=3))
+        assert _ids(hits)[0] == _cid(900), (must, _ids(hits))
+        assert hits[0].violated == ["must:point"] and len(hits) == 6
+
+
+def test_kept_category_outside_the_candidates_is_added():
+    """選修 relaxed with another condition still broken: the two PE courses sit after 60 others."""
+    s = _search(_others(60, point=3.0) + [_pe(900), _pe(901)])
+    plan = Plan(cond=ConditionResult(must={"kind": ["體育"], "point": 2.0}))
+    hits = s.search(plan, "2 學分的體育", 10, _cfg(relax_min=3))
+    assert _ids(hits)[:2] == [_cid(900), _cid(901)], _ids(hits)
+    assert hits[0].violated == ["must:point"] and hits[2].violated == ["must:kind", "must:point"]
+
+
+def test_added_candidates_pass_every_condition_still_in_force():
+    """The category course in another language, or already passed, never comes back."""
+    rows = _others(60, lang="英文") + [_pe(900, lang="中文"), _pe(901, lang="英文"),
+                                       _course(_cid(902), "體育游泳", kind=1, lang="英文")]
+    s = _search(rows)
+    plan = Plan(cond=ConditionResult(must={"kind": ["體育"], "course_lang": ["英文"]}))
+    profile = StudentProfile(taken_names={"體育游泳"})
+    hits = s.search(plan, "英文授課的體育", 10, _cfg(relax_min=3), profile=profile)
+    assert s.last_diag.steps[0][0] == "kind" and "course_lang" not in hits[0].relaxed
+    assert _ids(hits)[0] == _cid(901)
+    assert _cid(900) not in _ids(hits) and _cid(902) not in _ids(hits)
+
+
+def test_added_candidates_are_capped():
+    s = _search(_others(60) + [_pe(900 + i) for i in range(30)])
+    plan = Plan(cond=ConditionResult(must={"kind": ["體育"], "point": 2.0}))
+    hits = s.search(plan, "2 學分的體育", 100, _cfg(relax_min=3))
+    kept = [h for h in hits if "must:kind" not in h.violated]
+    assert len(kept) == Config().category_extra == 10 and hits[:10] == kept
+    assert len(hits) == 60                       # 50 candidates plus the 10 added
+
+
+def test_unstated_assessment_still_ranks_after_a_clear_course_outside_the_category():
+    """大綱未註明排最後 (user, 2026/10/19) outranks the category."""
+    rows = _others(3, items=("期末報告",)) + [_pe(900, items=())]
+    s = _search(rows)
+    plan = Plan(cond=ConditionResult(must={"kind": ["體育"], "point": 2.0}), assess_not=("期中考",))
+    hits = s.search(plan, "不要期中考的 2 學分體育", 10, _cfg(relax_min=3))
+    assert _ids(hits)[-1] == _cid(900), _ids(hits)
+
+
+def test_added_candidates_are_reranked_and_the_head_stays():
+    seen = []
+
+    class _Reranker:
+        def score(self, text, docs):
+            seen.extend(docs)
+            return [0.5] * len(docs)
+
+    s = _search(_others(60) + [_pe(900)])
+    s.reranker = _Reranker()
+    plan = Plan(need="運動", cond=ConditionResult(must={"kind": ["體育"], "point": 2.0}))
+    hits = s.search(plan, "2 學分的運動", 10, Config(relax_min=3, merge_offerings=False))
+    assert _ids(hits)[0] == _cid(900) and hits[0].rerank_prob == 0.5
+    assert seen == [f"課{i}" for i in range(1, 21)] + ["體育900"]
+
+
+def test_other_relaxations_add_nothing():
+    """Only the weekday is given up: the candidates are the same 50 as before."""
+    s = _search(_others(60, day=MON))
+    hits = s.search(Plan(cond=ConditionResult(must={"weekday": [FRI]})), "星期五的課", 100, _cfg(relax_min=3))
+    assert len(hits) == 50
+
+
 if __name__ == "__main__":
     run(globals())

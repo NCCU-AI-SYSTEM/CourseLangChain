@@ -46,6 +46,9 @@ from course_search.search_text import doc_text
 RELAX_ORDER = ["unit", "kind", "point", "assessment", "slot", "hour_range", "weekday", "lmt_kind", "kind_ge",
                "course_lang"]
 ASSESSMENT = "assessment"
+# The dimensions that say what sort of course the student asked for. One that was relaxed still
+# orders the list (MEDIUM-4, lead p8 2026/12/08).
+CATEGORY_DIMS = ("kind", "lmt_kind", "kind_ge")
 
 
 
@@ -116,6 +119,7 @@ class Config:
     merge_offerings: bool = True       # one hit per class (same name, teacher, time)
     named_skips_conditions: bool = True  # a named course is looked up, conditions do not filter it out
     use_assessment: bool = True        # 不要期中考 / 要有小考 from the syllabus evaluation text
+    category_extra: int = 10           # candidates added to keep a relaxed category (at most this many)
 
 
 class V4Search:
@@ -223,6 +227,25 @@ class V4Search:
             counted = pool(scope, active)
             diag.steps.append((d, int(counted.sum())))
         return pool(base, active), relaxed, diag
+
+    def _broken_categories(self, clauses: dict[str, np.ndarray], given_up: list[str]) -> np.ndarray:
+        """Per course, how many of the relaxed category dimensions it does not meet."""
+        broken = np.zeros(len(self.cat), dtype=int)
+        for d in given_up:
+            broken += ~np.logical_and.reduce([v for k, v in clauses.items() if self._dim(k) == d])
+        return broken
+
+    @staticmethod
+    def _keeping(mask: np.ndarray, broken: np.ndarray, given_up: list[str], sim: np.ndarray | None,
+                 cap: int) -> list[int]:
+        """At most cap courses that keep a relaxed category, fewest broken first, then closest to the
+        query. mask holds the hard filters and every condition still in force, so none of these
+        gives up anything more than the ladder did."""
+        if not given_up:
+            return []
+        keeps = np.flatnonzero(mask & (broken < len(given_up)))
+        order = sorted(keeps, key=lambda i: (broken[i], -float(sim[i]) if sim is not None else 0.0))
+        return [int(i) for i in order[:cap]]
 
     def _teacher_mask(self, name: str) -> np.ndarray | None:
         m = np.array([teacher_match(name, c.course.teacher) for c in self.cat])
@@ -356,12 +379,17 @@ class V4Search:
         if named:
             exact = [i for i in np.flatnonzero(mask) if self._is_named(i, named, num)]
             fused = list(dict.fromkeys([int(i) for i in exact] + fused))
+        # courses of a relaxed category may sit outside the candidates: bring the closest ones in
+        given_up = [d for d in relaxed if d in CATEGORY_DIMS]
+        broken = self._broken_categories(clauses, given_up)
+        extra = self._keeping(mask, broken, given_up, qsim, cfg.category_extra)
+        fused = list(dict.fromkeys(fused + extra))
         self.timing["retrieve"] = time.time() - t1
 
         t2 = time.time()
         scores = {i: 1.0 / (r + 1) for r, i in enumerate(fused)}
         probs: dict[int, float] = {}
-        head = fused[:cfg.rerank_k]
+        head = list(dict.fromkeys(fused[:cfg.rerank_k] + extra))   # a course that may be listed first is scored too
         if cfg.rerank and self.reranker is not None and head and (plan.need or not plan.named_course):
             rs = self.reranker.score(text, [self.texts[i] for i in head])
             for i, s in zip(head, rs):
@@ -374,7 +402,8 @@ class V4Search:
         t3 = time.time()
         prefs = plan.prefs if cfg.use_prefs else []
         hits = []
-        keep = len(scores) if cfg.merge_offerings else max(k, cfg.rerank_k)  # merging drops duplicates
+        # merging drops duplicates, and a relaxed category may lift a course from the tail
+        keep = len(scores) if cfg.merge_offerings or given_up else max(k, cfg.rerank_k)
         for i in sorted(scores, key=lambda j: -scores[j])[:keep]:
             cid = self.ids[i]
             p = self._pref_score(cid, prefs) if prefs else 0.0
@@ -394,9 +423,12 @@ class V4Search:
         # relaxes to 3-credit courses, and the two 2-credit ones must still come first (2026/11/02).
         # A course that breaks only the assessment item counts as relaxed too (violated has it).
         full = {h.course_id for h in hits if not h.violated}
-        # syllabi that do not state the assessment rank after every clear match (user, 2026/10/19)
+        # syllabi that do not state the assessment rank after every clear match (user, 2026/10/19);
+        # then the courses that keep a relaxed category, before the ones outside it
+        lost = {self.ids[i]: int(broken[i]) for i in scores}
         hits.sort(key=lambda h: (h.course_id not in full,
-                                 any(f.kind == "assessment_unknown" for f in h.flags), -h.score))
+                                 any(f.kind == "assessment_unknown" for f in h.flags),
+                                 lost[h.course_id], -h.score))
         if cfg.merge_offerings and self.off_of:
             hits = self._merge(hits, access)
         self.timing["post"] = time.time() - t3
