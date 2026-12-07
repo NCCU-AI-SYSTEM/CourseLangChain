@@ -20,11 +20,13 @@ import hashlib
 import logging
 import threading
 import time
+from functools import cached_property
 from dataclasses import dataclass, field
 
 from course_search.device import Runtime, runtime as choose_runtime
 from course_search.encoder import Encoder, spec_for
 from course_search.identity import from_profile
+from course_search.named_check import key as named_key, vet_named
 from course_search import premise as premise_check
 from course_search.pipeline import Config, Hit, SearchDiag, V4Search
 from course_search.planner import Plan
@@ -147,6 +149,12 @@ class CourseSearch:
         return CourseSearch(self.bundle, _search(self.bundle, spec.name, encoder, None), rt,
                             self.planner_model, self.hf_id, self.dsn, self.semester)
 
+    @cached_property
+    def named_keys(self) -> set[str]:
+        """What a named course may be called: catalogue names and alias keys (course_search.named_check)."""
+        return ({named_key(c.course.name) for c in self.bundle.catalog}
+                | {named_key(a) for a in (getattr(self.search_impl, "aliases", None) or {})})
+
     @property
     def aspects(self) -> dict[str, dict[str, float]]:
         return self.bundle.aspects
@@ -179,6 +187,8 @@ class CourseSearch:
         A failure after the planner (identity, encoder, reranker: the GPU work) is raised as
         SearchFailed with the plan attached."""
         plan, planner_error = planned if planned is not None else self.plan(text)
+        # 統計課 is a topic: no named lookup, no premise check (production 2026/12/07)
+        plan = vet_named(plan, text, self.named_keys)
         try:
             sp = from_session_profile(profile) if profile else None
             identity = None
