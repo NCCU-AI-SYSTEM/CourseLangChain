@@ -93,14 +93,36 @@ def group_facts(facts: tuple[CourseFact, ...] | list[CourseFact]) -> list[Group]
     return [tuple(sorted(g, key=lambda f: f.rank)) for g in groups.values()]
 
 
+def _known(group: Group, attr: str) -> list[object]:
+    # 只看有值的事實:某個來源沒給學分,不代表任何學分都算對
+    key = _KEYS[attr]
+    return [k for k in (key(getattr(f, attr)) for f in group) if k is not None]
+
+
+def _agrees(attr: str, written: object | None, known: object) -> bool:
+    """老師只寫一部分(多位老師的課縮寫成「白仁德、朱琇妍等」)不算錯:寫的每一位都要是這門課的老師。"""
+    if attr == "teacher":
+        return bool(written) and written <= known  # type: ignore[operator]
+    return written == known
+
+
 def consistent(group: Group, fields: Fields, attr: str) -> bool:
     written = getattr(fields, attr)
     if written is None:
         return True
-    key = _KEYS[attr]
-    # 只看有值的事實:某個來源沒給學分,不代表任何學分都算對
-    known = [k for k in (key(getattr(f, attr)) for f in group) if k is not None]
-    return not known or key(written) in known
+    known = _known(group, attr)
+    w = _KEYS[attr](written)
+    return not known or any(_agrees(attr, w, k) for k in known)
+
+
+def _same_teacher(group: Group, fields: Fields) -> bool:
+    return nz.teacher_key(fields.teacher) in _known(group, "teacher")
+
+
+def _signature(group: Group) -> tuple[object, ...]:
+    """課名與每個屬性的值集合;兩組相同代表核對時用哪一組結果都一樣。"""
+    names = frozenset(nz.name_key(f.name) for f in group)
+    return (names, *(frozenset(_known(group, attr)) for attr, _, _ in CHECKS))
 
 
 def match(fields: Fields, facts: tuple[CourseFact, ...]) -> tuple[Group | None, str | None]:
@@ -114,15 +136,23 @@ def match(fields: Fields, facts: tuple[CourseFact, ...]) -> tuple[Group | None, 
         by_id = [f for f in facts if _id_matches(f, fields.course_id)]
         if by_id:
             return group_facts(by_id)[0], None
-        group, code = _by_name(fields, facts)
+        # 課名要能唯一指到一班才綁:同名多班時不能替寫錯的課號挑一班改過去
+        group, code = _by_name(fields, facts, unique=True)
         if group is not None and any(f.course_id for f in group):
             return group, None
         return None, code or "unknown_course"
     return _by_name(fields, facts)
 
 
-def _by_name(fields: Fields, facts: tuple[CourseFact, ...]) -> tuple[Group | None, str | None]:
-    """沒有課號時:比課名(逐字,比不到再寬鬆),再用老師、時間縮小同名多班。"""
+def _by_name(
+    fields: Fields, facts: tuple[CourseFact, ...], unique: bool = False
+) -> tuple[Group | None, str | None]:
+    """沒有課號時:比課名(逐字,比不到再寬鬆),再用老師、時間縮小同名多班。
+
+    剩下的幾班課名、時間、學分、老師都一樣時(B4 的領導與管理專題三班都是六234、同一組老師),
+    用哪一班核對結果都相同,取第一班,不判 ambiguous。unique=True 時只接受唯一的一班
+    (呼叫端要拿這一班的課號去改寫回覆,不能隨便挑)。
+    """
     cands = [f for f in facts if nz.name_key(f.name) == nz.name_key(fields.name)]
     cands = cands or [f for f in facts if name_matches(f, fields.name)]
     if not cands:
@@ -133,10 +163,15 @@ def _by_name(fields: Fields, facts: tuple[CourseFact, ...]) -> tuple[Group | Non
     for attr in ("teacher", "time"):
         if len(groups) > 1 and getattr(fields, attr) is not None:
             groups = [g for g in groups if consistent(g, fields, attr)] or groups
-    if len(groups) == 1:
+    if len(groups) > 1 and fields.teacher is not None:
+        # 老師可以只寫一部分,所以兩班都可能算一致;老師完全相同的那班優先
+        groups = [g for g in groups if _same_teacher(g, fields)] or groups
+    if len(groups) == 1 or (not unique and len({_signature(g) for g in groups}) == 1):
         return groups[0], None
     exact = [g for g in groups if all(consistent(g, fields, a) for a, _, _ in CHECKS)]
-    return (exact[0], None) if exact else (None, "ambiguous_course")
+    if exact and (len(exact) == 1 or not unique):
+        return exact[0], None
+    return None, "ambiguous_course"
 
 
 def corrections(group: Group, fields: Fields) -> dict[str, str]:

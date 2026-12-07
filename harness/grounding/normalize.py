@@ -15,7 +15,8 @@ _UNKNOWN = {"", "N/A", "NA", "-", "—", "(無)", "無資料"}
 _TBD_MARKERS = ("未定", "彈性", "無固定")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _TEACHER_SEP = re.compile(r"[、,，/／;；]+")
-_TEACHER_SUFFIX = re.compile(r"(?:助理教授|副教授|教授|講師|老師|等)$")
+# 職稱與「等」(白仁德等、等人、等 9 位老師)可以疊在一起:王小明教授等
+_TEACHER_SUFFIX = re.compile(r"(?:助理教授|副教授|教授|講師|老師|教師|等(?:人|\d+位(?:老師|教師)?)?)+$")
 
 
 _EMPHASIS = re.compile(r"[*`]")
