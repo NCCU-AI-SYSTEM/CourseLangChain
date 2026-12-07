@@ -4,7 +4,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      // 跑目前開著的檔案(例如 scratch_scheduler.py 或任何想試的檔)
+      // 跑目前開著的檔案(任何想試的檔)
       "name": "Python: 目前檔案 (cwd=專案根)",
       "type": "debugpy",
       "request": "launch",

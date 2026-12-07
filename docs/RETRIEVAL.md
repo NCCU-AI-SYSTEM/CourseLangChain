@@ -112,6 +112,9 @@ flowchart TD
 | `SEARCH_CPU_FALLBACK` | `preload` | GPU 失敗時的 CPU 引擎 |
 | `SEARCH_FALLBACK_AFTER`、`SEARCH_FALLBACK_COOLDOWN` | 3、300 | 連續失敗幾次後冷卻幾秒 |
 
+舊名稱（`V4_*`、`DOCKER_V4_PLANNER_BASE_URL`、`SEARCH_BACKEND`）留在 `.env` 或 compose 時，`paths.py` 拒絕啟動並列出新名稱；
+`USE_SQLITE`、`EMBED_DEVICE`、`RRF_K`、`RRF_CANDIDATES` 已經沒有作用，只記一行 warning。
+
 向量模型與維度不是環境變數，寫在 `contract.yaml` 的 `v4_embed_model`、`v4_embed_dim`。
 `.env` 只透過 `docker-compose.yml` 的 `environment:` 列出的變數進容器，沒列的不會生效。容器內規劃器的端點讀
 `DOCKER_PLANNER_BASE_URL`，沒設時退到 `DOCKER_OPENAI_BASE_URL`。

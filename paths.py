@@ -17,6 +17,7 @@ or IDE starts from another directory.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 
@@ -25,6 +26,49 @@ from dotenv import load_dotenv
 
 # override=True: on the host .env wins. Containers get their values from compose.
 load_dotenv(override=True)
+
+# ── Removed settings (2026/12, the legacy search was removed) ────────────────
+
+# Renamed: an old name left in .env or compose would be ignored and the default used instead
+# (the planner would call the Brain Agent's endpoint, V4_DEVICE=cpu would load onto the GPU), so
+# starting refuses and names the new one. Not read under the old name either: one name per setting.
+RENAMED_SETTINGS = {
+    "V4_PLANNER_MODEL": "PLANNER_MODEL",
+    "V4_PLANNER_BASE_URL": "PLANNER_BASE_URL",
+    "V4_PLANNER_API_KEY": "PLANNER_API_KEY",
+    "V4_PLANNER_EXTRA": "PLANNER_EXTRA",
+    "V4_PLANNER_TIMEOUT": "PLANNER_TIMEOUT",
+    "V4_DEVICE": "SEARCH_DEVICE",
+    "V4_RERANK": "SEARCH_RERANK",
+    "V4_CPU_FALLBACK": "SEARCH_CPU_FALLBACK",
+    "V4_FALLBACK_AFTER": "SEARCH_FALLBACK_AFTER",
+    "V4_FALLBACK_COOLDOWN": "SEARCH_FALLBACK_COOLDOWN",
+    "DOCKER_V4_PLANNER_BASE_URL": "DOCKER_PLANNER_BASE_URL",
+}
+# Gone with nothing in their place: the old search was the only reader. SEARCH_BACKEND changed
+# what ran, so it refuses too; the others had no effect on course_search and only warn.
+# EMBED_DEVICE is still CourseDataPrep's, so a shared .env may carry it.
+REMOVED_SETTINGS = {"SEARCH_BACKEND": "只剩 course_search 一種檢索,回滾改用 ./deploy.sh rollback"}
+IGNORED_SETTINGS = ("USE_SQLITE", "EMBED_DEVICE", "RRF_K", "RRF_CANDIDATES")
+
+
+def check_removed_settings(environ=os.environ) -> list[str]:
+    """Raise on a renamed or removed setting; return the ignored ones that are set (warned about)."""
+    problems = [f"{old} 已改名為 {RENAMED_SETTINGS[old]}" if old in RENAMED_SETTINGS
+                else f"{old} 已移除(沒有對應的新名稱)"
+                for old in sorted(environ) if old.startswith(("V4_", "DOCKER_V4_"))]
+    problems += [f"{old} 已移除:{why}" for old, why in REMOVED_SETTINGS.items() if old in environ]
+    if problems:
+        raise ValueError("環境變數用了舊名稱,請改 .env 或 compose 後再啟動:\n"
+                         + "\n".join(f"  - {p}" for p in problems))
+    ignored = [name for name in IGNORED_SETTINGS if name in environ]
+    if ignored:
+        logging.getLogger(__name__).warning(
+            "these settings no longer have any effect and are ignored: %s", ", ".join(ignored))
+    return ignored
+
+
+check_removed_settings()
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
