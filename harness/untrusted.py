@@ -108,6 +108,23 @@ def wrap_untrusted(text: str, source: str) -> str:
     return "\n".join(lines)
 
 
+# 任何位置的一整段包裝(開頭標記到同代碼的結束標記)。內容裡的 << >> 已被 wrap_untrusted 換掉,
+# 偽造的結束標記不會提早結束這一段。
+_WRAPPED_ANYWHERE = re.compile(r"<<外部資料:([0-9a-f]+) 來源:[^\n]*>>\n.*?\n<</外部資料:\1>>", re.DOTALL)
+
+
+def strip_untrusted(text: str) -> str:
+    """拿掉所有 `wrap_untrusted` 包住的段落,只留標記外的文字。
+
+    給要從工具輸出取事實的程式用(例如回覆核對的證據):外部來源寫成跟資料庫欄位一樣的格式,
+    也不能當成資料庫的事實。
+    """
+    out = _WRAPPED_ANYWHERE.sub("", text or "")
+    # 沒有結束標記的包裝(例如輸出被截斷):開頭標記之後全部拿掉,寧可少留也不讓外部文字留下來
+    cut = out.find(_TAG_OPEN + ":")
+    return out if cut < 0 else out[:cut]
+
+
 def unwrap_untrusted(text: str) -> str:
     """取回 `wrap_untrusted` 包住的內容(‹‹ ›› 與已移除的句子不還原)。不是包裝過的文字就原樣回傳。
 

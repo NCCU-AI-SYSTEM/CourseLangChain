@@ -23,7 +23,10 @@ class ConditionResult:
     must 和 must_not 的 key 為維度名稱，支援以下維度：
     - course_lang: list[str]        e.g. ["英文"]
     - weekday: list[int]            e.g. [1, 2, 3]（1=週一，7=週日）
-    - hour_range: list[int] | None  e.g. [13, 18]（start inclusive, end inclusive）
+    - hour_range: list[int] | None  e.g. [13, 18]（[start, end)，與任一節課重疊即符合）
+    - slot: list[dict]              e.g. [{"weekday": [5], "hour_range": [15, 22], "fit": "within"}]
+      星期與時段綁在同一節課：within 是那一節整段落在時段內，overlap 是有重疊。清單內任一個符合即可。
+      只由規則產生（course_search.slots），sanitize 不收。
     - point: float | None           e.g. 3.0
     - kind: list[str]               e.g. ["選修"]
     - lmt_kind: list[str]           e.g. ["社會通識"]

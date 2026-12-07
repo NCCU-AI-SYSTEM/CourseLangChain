@@ -95,7 +95,9 @@ scheduling_test v5.0(`2dd2834`)的查詢端,資料是成品裡的 `v4` schema(Co
   `unavailable`;另有 `gpu`、`cpu` 兩層各自的冷卻狀態與最近一次失敗的種類和時間、各路徑服務過的請求數
   (`served`)、CPU 引擎是否已載入。不含提問內容與例外訊息。
 - 回傳格式與舊路徑相同(`parse_formatted_docs` 與前端不用改)。第一行是規劃器的解讀,每門課下一行
-  縮排的是註記(注意事項、符合與未符合的條件、偏好依據),解析時會略過。
+  縮排的是註記(注意事項、符合與未符合的條件、偏好依據),再下一行是命中依據(課名含、每週主題有、大綱寫),
+  解析時都會略過。低相關的判斷在 `course_search/relevance.py`,門檻目前沒有設,不會有課被標成低相關;
+  原因與以後怎麼定見 `docs/RELEVANCE_THRESHOLDS.md`。
 
 ## 輸出驗證(L3)
 
@@ -119,10 +121,10 @@ grounding 核對三種主張,證據是同一個對話(thread)裡的工具輸出�
   有課號欄時以課號為準。時間比節次,`三 234` 等於 `三234`;老師的稱謂(老師、教授、等)不算差異。
   課名逐字比對不到時,去掉括號裡的課號與英文課名再比,比得到就把課名改成資料的寫法;
   (一)(二)、上下、I II 這類等級是課名的一部分,不會被去掉。
-- course_detail 風格的條列(`- 課程名稱：` … `- 學分：`)。
+- 詳情條列(`- 課程名稱：` … `- 學分：`),格式與 `course_info_tool` 每門課開頭的基本資料相同。
 
-同一門課可能有好幾筆事實(retrieve、course_detail、前提檢查各一筆,格式與詳略不同)。它們依課號
-併成一組:回覆的值跟組內任何一筆一致就算對;要更正時用結構化程度最高的來源(retrieve、course_detail、
+同一門課可能有好幾筆事實(retrieve、course_info、前提檢查各一筆,格式與詳略不同)。它們依課號
+併成一組:回覆的值跟組內任何一筆一致就算對;要更正時用結構化程度最高的來源(retrieve、course_info、
 表格類工具、前提檢查與只有課名的依序)。
 
 對不上時:
@@ -149,7 +151,7 @@ grounding 核對三種主張,證據是同一個對話(thread)裡的工具輸出�
 當成寫錯而更正。
 
 各工具在自己的模組裡用 `register_evidence_extractor(tool_name, fn)` 登記怎麼從輸出抽出課程事實
-(`retrieve`、`course_detail`、`schedule_tool`、`my_schedule` 有完整屬性;`preference_order` 只有課名;
+(`retrieve`、`course_info_tool`、`schedule_tool`、`my_schedule` 有完整屬性;`preference_order` 只有課名;
 `user_profile` 有已修與本學期已選的課名與 9 碼課號)。新工具若會輸出課程資料,照這個方式登記,
 否則模型引用它的課會被當成找不到。
 
@@ -205,6 +207,8 @@ Do not edit it here. Changing the model or semester happens in course-data-prep
 - 每行一個 JSON 物件:`ts`、`level`、`logger`、`msg`,請求中另有 `request_id`、`session_hash`、`route`,有例外時另有 `exc_type` 與 `traceback`。設 `LOG_DIR` 時另寫 `app.jsonl`,每天輪替,保留 `LOG_RETENTION_DAYS` 天。
 - request id:沿用 nginx 傳來的 `X-Request-ID`(格式不對就重新產生),回應 header 帶回;SSE 的第一個事件是 `{"type": "meta", "request_id": ...}`。出錯時送 `{"data": 給使用者的訊息, "error": 錯誤代碼, "request_id": ...}`,不帶例外訊息:harness 之外的例外,錯誤代碼是例外類別名稱;L2 擋下的失敗是 `timeout`、`recursion_limit` 或例外類別名稱,`data` 是友善訊息。模型最後沒回答時的保底訊息不算錯誤,以一般回答送出。
 - Brain Agent 每個工具與模型呼叫的耗時、錯誤種類(`observability/agent_callback.py`),不記輸入與輸出。
+- 每次課程檢索一行(logger `retrieve_scores`):`query_hash`(工具收到的查詢句的雜湊,和 request log 的 `question_hash` 不同)、走哪條路(`v5-gpu`、`v5-cpu`)、原因碼、放寬的條件、
+  列出的課號與各自的 e5 cosine、重排機率、是否低相關。不記提問原文與規劃器的解讀。
 - 不會寫出去的東西:提問原文(只記 sha256 前 12 碼與長度)、session id(只記雜湊)、Moodle 帳密、成績單內容、連線字串裡的密碼。這些字串連在例外訊息與 traceback 裡也會換成 `<redacted>`。uvicorn 的存取紀錄關掉了,因為它會記下含提問的網址;改由 middleware 記,不含查詢字串。
 - `SENTRY_DSN` 有值時把 ERROR 以上送到 GlitchTip:不送請求內容、查詢字串、cookie、區域變數與使用者;每個事件帶 `request_id` tag,使用者回報畫面上的錯誤編號就找得到。
 
