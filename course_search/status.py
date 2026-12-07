@@ -60,6 +60,9 @@ _SEEK = re.compile(r"有(?:什麼|哪些|沒有|啥)[^，,。？?！!]{0,8}(?:�
                    r"找[^，,。？?！!]{0,10}課|想(?:修|上|找)|"
                    r"(?:課程?|通識|選修|必修|群修|體育課?)$")
 _TAIL = re.compile(r"[\s，,。.？?！!～~]+$")
+# A course's books are a question about that course (要買課本嗎, r209 in the p15 planner comparison),
+# unless the sentence asks for courses (有用到 Campbell 課本的生物課): then it is a search like any other.
+_MATERIALS = re.compile(r"課本|教科書|用書")
 
 
 def is_searchable(plan: Plan, query: str = "") -> bool:
@@ -68,9 +71,10 @@ def is_searchable(plan: Plan, query: str = "") -> bool:
     asks for courses is one; a rule or procedure question never is."""
     if _PROCEDURE.search(query or ""):
         return False
-    if plan.need or plan.named_course:
-        return True
-    return bool(_SEEK.search(_TAIL.sub("", query or "")))
+    seeks = bool(_SEEK.search(_TAIL.sub("", query or "")))
+    if _MATERIALS.search(query or "") and not seeks:
+        return False
+    return bool(plan.need or plan.named_course) or seeks
 
 
 def reason_codes(plan: Plan, n_hits: int, relaxed: list[str], premise: list[str],
