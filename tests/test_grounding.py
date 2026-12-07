@@ -664,11 +664,28 @@ def test_bare_title_is_not_a_teacher_subset() -> None:
     assert r.status == "corrected" and "| 機器學習 | 三234 | 王小明 |" in r.output
 
 
+_SOLO = CourseFact("機器學習", "1151703001001", "王小明", "三234", "3")
+_DUO = CourseFact("機器學習", "1151703001002", "王小明、林老師", "三234", "2")
+
+
 def test_partial_teacher_prefers_exact_section() -> None:
-    # 兩班同時間、老師不同({王小明} 與 {王小明, 林老師}):只寫王小明時要對到老師完全相同的那班,不是隨便挑一班
-    solo = CourseFact("機器學習", "1151703001001", "王小明", "三234", "3")
-    duo = CourseFact("機器學習", "1151703001002", "王小明、林老師", "三234", "2")
-    r = ground_answer(_table("| 機器學習 | 三234 | 王小明 | 2 |", header=PLAN_HEAD), _ev(duo, solo))
+    # 兩班同時間、老師不同({王小明} 3 學分與 {王小明, 林老師} 2 學分),沒寫學分:
+    # 兩班都算一致時,老師完全相同的那班優先,不是隨便挑一班
+    r = ground_answer(_table("| 機器學習 | 三234 | 王小明 |"), _ev(_DUO, _SOLO))
+    assert r.status == "ok", r.issues
+    r = ground_answer(_table("| 機器學習 | 三234 | 王小明、林老師 | 3 |", header=PLAN_HEAD), _ev(_SOLO, _DUO))
+    assert r.status == "corrected" and "| 機器學習 | 三234 | 王小明、林老師 | 2 |" in r.output
+
+
+def test_all_fields_agree_beats_exact_teacher() -> None:
+    # p16 LOW-3:寫「王小明、2 學分」時,{王小明, 林老師} 那班四個欄位都一致,不該先挑老師完全相同的班再改學分
+    r = ground_answer(_table("| 機器學習 | 三234 | 王小明 | 2 |", header=PLAN_HEAD), _ev(_SOLO, _DUO))
+    assert r.status == "ok" and r.rows_dropped == 0, r.issues
+
+
+def test_exact_teacher_still_resolves_when_no_section_fully_agrees() -> None:
+    # 兩班都有欄位對不上時,老師完全相同的班仍可唯一指定,照舊更正而不是刪列
+    r = ground_answer(_table("| 機器學習 | 三234 | 王小明 | 4 |", header=PLAN_HEAD), _ev(_DUO, _SOLO))
     assert r.status == "corrected" and "| 機器學習 | 三234 | 王小明 | 3 |" in r.output
 
 
@@ -703,6 +720,71 @@ def test_dropped_row_with_prose_total_replaces_answer() -> None:
     answer = _table("| 機器學習 | 三234 | 王小明 |", "| 資料庫系統 | 二56 | 李大華 |",
                     "| 深度強化學習導論 | 四56 | 趙老師 |") + "\n\n以上三門課總學分為 9 學分。"
     assert ground_answer(answer, _ev(ML, DB)).status == "replaced"
+
+
+# p16 MEDIUM-1:刪列後要不要整段換掉,看表格以外有沒有對整張表的彙總。四門課刪一門(不到一半)。
+_FOUR = ("| 機器學習 | 三234 | 王小明 | 3 |", "| 資料庫系統 | 二56 | 李大華 | 3 |", "| 統計學 | 一34 | 陳一 | 2 |",
+         "| 深度強化學習導論 | 四56 | 趙老師 | 3 |")
+
+
+def _drop_one(before: str = "", after: str = "", header: str = PLAN_HEAD, rows: tuple[str, ...] = _FOUR) -> str:
+    r = ground_answer(before + _table(*rows, header=header) + after, _ev(ML, DB, ALPHA))
+    assert r.rows_dropped == 1 and "深度強化學習導論" not in r.output, r
+    return r.status
+
+
+def test_summary_scheduler_heading_replaces() -> None:
+    assert _drop_one("### 方案 1(共 11 學分,上課日:一、二、三、四)\n") == "replaced"
+
+
+def test_summary_prose_total_replaces() -> None:
+    assert _drop_one(after="\n\n總學分為 11 學分。") == "replaced"
+
+
+def test_summary_yigong_replaces() -> None:
+    assert _drop_one(after="\n\n這四門課一共 11 學分。") == "replaced"
+
+
+def test_summary_number_after_heji_replaces() -> None:
+    assert _drop_one(after="\n\n學分合計:11") == "replaced"
+
+
+def test_summary_number_after_total_credits_replaces() -> None:
+    assert _drop_one(after="\n\n總學分:11") == "replaced"
+
+
+def test_summary_rewritten_plan_heading_replaces() -> None:
+    assert _drop_one("### 方案 A(11 學分,含週四)\n") == "replaced"
+
+
+def test_summary_bold_plan_heading_replaces() -> None:
+    assert _drop_one("**方案 2**:共 9 學分\n") == "replaced"
+
+
+def test_summary_days_per_week_replaces() -> None:
+    assert _drop_one(after="\n\n每週要上課四天。") == "replaced"
+
+
+def test_single_course_credits_in_prose_keeps_correction() -> None:
+    assert _drop_one(after="\n\n機器學習共 3 學分,是必修。") == "corrected"
+
+
+def test_mentioning_class_days_keeps_correction() -> None:
+    assert _drop_one(after="\n\n建議確認每門課的上課日。") == "corrected"
+
+
+def test_class_day_column_header_keeps_correction() -> None:
+    rows = tuple(r.replace("三234", "三").replace("二56", "二").replace("一34", "一").replace("四56", "四") for r in _FOUR)
+    assert _drop_one(header="| 課程名稱 | 上課日 | 授課老師 | 學分 |", rows=rows) == "corrected"
+
+
+def test_other_table_total_keeps_correction() -> None:
+    other = "\n\n你已修課程:\n| 學期 | 已修學分 |\n|---|---|\n| 114-1 | 共 18 學分 |"
+    assert _drop_one(after=other) == "corrected"
+
+
+def test_no_summary_keeps_correction() -> None:
+    assert _drop_one("### 推薦課程\n") == "corrected"
 
 
 if __name__ == "__main__":
