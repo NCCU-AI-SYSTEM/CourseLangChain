@@ -22,12 +22,20 @@ NAMED_TEACHER_MISSING = "named_teacher_missing"
 NAMED_TEACHER_NOT_TEACHING = "named_teacher_not_teaching"
 NAMED_COURSE_MISSING = "named_course_missing"
 NAMED_COURSE_CANCELLED = "named_course_cancelled"
+# 騰 / 王老師: the title stripped leaves one character (P0 follow-up (4)). guessed: one teacher this
+# term contains it and is searched as named; unclear: several or none, so no teacher filter.
+NAMED_TEACHER_GUESSED = "named_teacher_guessed"
+NAMED_TEACHER_UNCLEAR = "named_teacher_unclear"
+# no listed course has the topic words in its name or weekly topics, while the catalogue has some:
+# the conditions left only courses off the topic (P0 follow-up (6))
+TOPIC_UNMATCHED = "topic_unmatched"
 OUT_OF_SCOPE = "out_of_scope"
 VAGUE = "vague"
 PLANNER_FAILED = "planner_failed"
 
 ALL = (OK, RELAXED, NO_CANDIDATES, NAMED_TEACHER_MISSING, NAMED_TEACHER_NOT_TEACHING, NAMED_COURSE_MISSING,
-       NAMED_COURSE_CANCELLED, OUT_OF_SCOPE, VAGUE, PLANNER_FAILED)
+       NAMED_COURSE_CANCELLED, NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, TOPIC_UNMATCHED, OUT_OF_SCOPE, VAGUE,
+       PLANNER_FAILED)
 
 _OUT_OF_SCOPE_INTENTS = {"out_of_scope", "unsupported"}
 
@@ -42,18 +50,34 @@ def is_vague(plan: Plan) -> bool:
                 or plan.prefs or plan.assess_must or plan.assess_not)
 
 
+# kind and GE words show up in questions about rules too (外系選修算不算進畢業學分, r123), so they
+# alone do not make a sentence searchable
+_NOT_SEARCHABLE_DIMS = {"kind", "kind_ge", "lmt_kind"}
+
+
+def is_searchable(plan: Plan) -> bool:
+    """Something to search by besides kind / GE words: a topic, a named course, another condition or
+    an assessment item. The planner tagging out_of_scope does not block such a sentence (P0 follow-up
+    (2): f223 2 學分的選修 was refused)."""
+    conds = [d for side in (plan.cond.must, plan.cond.must_not) for d, v in side.items()
+             if d not in _NOT_SEARCHABLE_DIMS and v not in (None, [])]
+    return bool(plan.need or plan.named_course or conds or plan.assess_must or plan.assess_not)
+
+
 def reason_codes(plan: Plan, n_hits: int, relaxed: list[str], premise: list[str],
-                 planner_error: str = "") -> list[str]:
-    """premise: codes from the premise check, in its order. They come first: a wrong premise is what
-    the reply has to open with."""
+                 planner_error: str = "", topic_unmatched: bool = False) -> list[str]:
+    """premise: codes from the premise check (and the teacher-name guess), in its order. They come
+    first: a wrong premise is what the reply has to open with."""
     codes = list(premise)
     if n_hits == 0:
         codes.append(NO_CANDIDATES)
     if relaxed:
         codes.append(RELAXED)
+    if topic_unmatched and n_hits:
+        codes.append(TOPIC_UNMATCHED)
     if planner_error:
         codes.append(PLANNER_FAILED)
-    elif _OUT_OF_SCOPE_INTENTS & set(plan.intents):
+    elif _OUT_OF_SCOPE_INTENTS & set(plan.intents) and not is_searchable(plan):
         codes.append(OUT_OF_SCOPE)
     elif is_vague(plan):
         codes.append(VAGUE)

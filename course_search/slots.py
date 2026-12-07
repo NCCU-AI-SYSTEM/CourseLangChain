@@ -20,7 +20,8 @@ from course_search.time_parser import PERIOD_CHARS, _end_hour, _start_hour
 from course_search.condition_result import ConditionResult
 
 # from scheduling_test v5.0 src/v5/plan_diff.py (the research diff tool itself is not ported)
-CLOSED_DIMS: tuple[str, ...] = ("weekday", "hour_range", "slot", "course_lang", "point", "kind", "lmt_kind")
+CLOSED_DIMS: tuple[str, ...] = ("weekday", "hour_range", "slot", "course_lang", "point", "kind", "kind_ge",
+                                "lmt_kind")
 OPEN_KINDS = frozenset({"必修", "群修"})   # kind values rules do not produce (ROADMAP B1)
 
 DAYS = "一二三四五六日"
@@ -290,10 +291,16 @@ def _clause_slots(text: str) -> tuple[dict, dict]:
             negated.add(before[-1])
     pos: dict = {}
     neg: dict = {}
+    free_days: list[int] = []
     for k, run in enumerate(runs):
         bound, days, hours = _run_parts(ments, run)
         is_neg = k not in free and any(i in negated for i in run)
         fit = "within" if k in free else "overlap"   # an exclusion drops any session touching it
+        if k in free:
+            free_days = sorted(set(days) | {x for d, _ in bound for x in d})
+        elif is_neg and free_days and hours and not bound and not days:
+            # 我週五沒課但下午要打工: the busy afternoon is Friday's, not every day's (lead p8 LOW)
+            bound, hours = [(free_days, h) for h in hours], []
         part: dict = {}
         if bound:
             part["slot"] = [{"weekday": list(d), "hour_range": list(h), "fit": fit} for d, h in bound]
@@ -362,6 +369,9 @@ def extract(query: str) -> ConditionResult:
     if lmt:
         must["lmt_kind"] = lmt
     kinds = [k for k in ("通識", "選修", "體育") if k in rest]
+    if "通識" in kinds:   # its own dimension: relaxed after the time, like lmt_kind (P0 follow-up (3))
+        must["kind_ge"] = ["通識"]
+        kinds.remove("通識")
     if kinds:
         must["kind"] = kinds
     return ConditionResult(must=must, must_not=must_not)
