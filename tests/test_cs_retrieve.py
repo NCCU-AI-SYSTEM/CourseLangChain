@@ -213,7 +213,7 @@ def test_notice_survives_a_failed_premise_check():
 
 
 def test_output_with_courses_never_reads_as_not_found():
-    """r009 (pT hopelab run on main, 2026/12/06): retrieve returned 10 courses and the agent answered 抱歉,
+    """r009 (pT run on main, 2026/12/06): retrieve returned 10 courses and the agent answered 抱歉,
     沒有找到符合條件的課程. Main's rule sent any 找不到-like output to that sentence, and main's planner
     line carried 指名查不到=…. With courses listed, no line may read as nothing found."""
     plan = Plan(named_course="民法債編總論(一)", intents=["lookup", "review"])

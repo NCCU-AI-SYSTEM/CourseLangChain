@@ -430,7 +430,7 @@ def test_sentry_init_does_not_import_the_app_agents():
         "class Drop(Transport):\n"
         "    def capture_envelope(self, envelope): pass\n"
         "from observability.sentry_setup import init_sentry\n"
-        "init_sentry('http://public@glitchtip.invalid/1', transport=Drop)\n"
+        "init_sentry('http://public@glitchtip.example/1', transport=Drop)\n"
         "import sentry_sdk\n"
         "names = sorted(i for i in sentry_sdk.get_client().integrations)\n"
         "print('agents' in sys.modules, 'agents.brain_agent' in sys.modules, ','.join(names))\n"
@@ -478,7 +478,7 @@ def test_sentry_events_end_to_end():
     def broken():
         raise RuntimeError("cannot build the agent for " + SPECIAL_Q)
 
-    init_sentry("http://public@glitchtip.invalid/1", transport=Collect)
+    init_sentry("http://public@glitchtip.example/1", transport=Collect)
     session_moodle.set_credentials(SECRET_SESSION, user, pw)
     rids = []
     try:

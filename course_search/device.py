@@ -1,8 +1,8 @@
 """GPU first, CPU when there is no usable GPU (user, 2026/11/30).
 
 SEARCH_DEVICE=auto (default) takes cuda only when torch sees CUDA *and* torch.cuda.mem_get_info()
-reports at least MIN_FREE_VRAM_GB free: e5 plus the reranker need about 3.2 GB (measured on
-maty), and a GPU that another job has filled (clip6) is visible but would OOM. Otherwise cpu.
+reports at least MIN_FREE_VRAM_GB free: e5 plus the reranker need about 3.2 GB (measured),
+and a GPU that another job has filled is visible but would OOM. Otherwise cpu.
 SEARCH_DEVICE=cuda or cpu forces the choice.
 
 SEARCH_RERANK=auto (default) reranks on cuda and not on cpu, where the top 20 take about 8 s;

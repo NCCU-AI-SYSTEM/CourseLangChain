@@ -43,7 +43,7 @@ CLI 模式:`uv run python main.py`;用 Docker 跑 app:`docker compose --profile 
 - `retrieve_tool(query, top_k)` 吃學生的原句。規劃器(`PLANNER_MODEL`,預設 `gemma4:e4b`,走
   OpenAI 相容端點)只填主題、指名課程與老師、系所、偏好、意圖;星期、時段、語言、學分、課別、
   通識類別由規則(`course_search/slots.py`)抽。
-- 規劃器只有一個端點(正式環境是 `<cslab>` 上 llama.cpp 的 `qwen3.8-flash-next`),沒有備援,也不能關。
+- 規劃器只有一個端點(正式環境是 llama.cpp 上的 `qwen3.8-flash-next`),沒有備援,也不能關。
   它讀不出句子時什麼都不搜,這一題回忙碌錯誤(`course_search/planner_gate.py`):
   - 同時最多 `PLANNER_MAX_CONCURRENT` 個請求(預設 2),其他的排隊,最多等 `PLANNER_QUEUE_WAIT` 秒(預設 15)。
     等不到位子:`planner_busy`。已經有 `PLANNER_MAX_QUEUE` 個在排隊(預設 20)時不再排,立刻回 `planner_busy`:
@@ -52,7 +52,7 @@ CLI 模式:`uv run python main.py`;用 Docker 跑 app:`docker compose --profile 
   - 連線錯誤(連不上、被重設、名稱查不到)重試 1 次,共用同一個逾時;再失敗,或其他 HTTP 錯誤、回傳沒有 JSON:
     `planner_unavailable`。
   - 學生按停止或 L2 逾時之後,工具執行緒不會跟著停;還在排隊的請求看到這一題已結束(`answer_over`)就放棄,
-    不會送到 cslab。已經送出的那一個收不回來。
+    不會送到規劃器。已經送出的那一個收不回來。
   - 學生看到「系統忙碌中，請稍後再試。」或「課程查詢暫時無法使用，請稍後再試。」與錯誤編號(SSE 錯誤事件帶
     `error` 與 `request_id`,和其他 Agent 失敗同一條路)。log 記一行 warning:錯誤碼、原因、耗時,不記提問與
     主機名稱。最久等 `PLANNER_QUEUE_WAIT` + `PLANNER_TIMEOUT` 秒。

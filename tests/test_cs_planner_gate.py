@@ -2,7 +2,7 @@
 
     uv run python -m tests.test_cs_planner_gate
 
-The planner is qwen on <cslab>, nothing else (2026/12/07). At most PLANNER_MAX_CONCURRENT requests go
+The planner is qwen on one shared server, nothing else (2026/12/07). At most PLANNER_MAX_CONCURRENT requests go
 to it at once; the others queue up to PLANNER_QUEUE_WAIT seconds. A request that gets no slot, or that
 qwen does not answer with JSON in time, raises PlannerBusy / PlannerUnavailable: the student gets a
 busy message, never a search on the raw sentence. No endpoint here is real, except one stalled socket.
@@ -185,7 +185,7 @@ def _in_turn(fn, event):
 
 def test_a_queued_request_of_a_stopped_answer_is_never_sent():
     """LOW-1 (p16): the student pressed stop or L2 timed out while the request queued. The tool thread
-    keeps waiting (cancelling the task does not stop it); when it gets the slot it must not call cslab."""
+    keeps waiting (cancelling the task does not stop it); when it gets the slot it must not call the planner."""
     release, over = threading.Event(), threading.Event()
     fake = FakeChat(_blocking(release))
     gate = _gate(fake, max_concurrent=1, queue_wait=5.0)
@@ -418,7 +418,7 @@ def test_empty_planner_settings_mean_the_default():
 
 def test_the_agent_key_only_goes_to_the_agent_endpoint():
     """An empty PLANNER_API_KEY borrows OPENAI_API_KEY only when the planner uses the agent's endpoint.
-    On another host (qwen on <cslab>) it stays empty: the Brain Agent's key, maybe a cloud API key,
+    On another host (qwen on its own server) it stays empty: the Brain Agent's key, maybe a cloud API key,
     must not be sent as a Bearer token to a different machine (p1C, 2026/12/07)."""
     code = "import paths as P; print(repr(P.PLANNER_API_KEY))"
     same = _read(code, OPENAI_BASE_URL="http://agent.local/v1", OPENAI_API_KEY="sk-agent")

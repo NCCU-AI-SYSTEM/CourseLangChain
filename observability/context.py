@@ -99,7 +99,7 @@ def add_secret(*values: str | None) -> None:
 # scheme://[user]:password@host in connection strings (postgresql://, redis://, ...). The
 # password runs to the last @ before any ? or #, so passwords containing @ or / are covered;
 # the user may be empty. Not a password: digits followed by /, ?, # or the end (a port, as in
-# https://host:8000/api?email=a@b.com), or anything after a ? or #. After the @ comes the host,
+# https://host:8000/api?email=a@example.com), or anything after a ? or #. After the @ comes the host,
 # then / : ? # or the end. Limit: a password containing ?, # or whitespace is not matched
 # (it ends the match early); deploy.sh writes hex passwords and Gmail app passwords are
 # letters only, so ours never do.

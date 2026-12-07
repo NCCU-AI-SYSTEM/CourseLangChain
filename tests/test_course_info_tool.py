@@ -271,7 +271,7 @@ def test_free_text_inside_marker():
 
 
 def test_teachers_json_array_joined():
-    # v4.course.teachers 是 JSON 陣列文字(hopelab 真資料庫:全部都是);要寫成跟 public.course 一樣的人名
+    # v4.course.teachers 是 JSON 陣列文字(真資料庫:全部都是);要寫成跟 public.course 一樣的人名
     out = format_info([ID_A], {ID_A: {"course": _course(teachers='["林基煌", "屠美亞"]')}}, ("basic",), term=TERM)
     assert "- 授課老師：林基煌、屠美亞" in out.splitlines()
     out = format_info([ID_A], {ID_A: {"course": _course(teachers="[]")}}, ("basic",), term=TERM)

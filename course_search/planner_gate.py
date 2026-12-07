@@ -1,6 +1,6 @@
 """The planner's one endpoint: at most PLANNER_MAX_CONCURRENT calls at once, a busy error otherwise.
 
-The planner is qwen on <cslab> (llama.cpp, 4 slots shared with other users). Decided 2026/12/07: no
+The planner is qwen on a shared llama.cpp server (4 slots, used by others too). Decided 2026/12/07: no
 second endpoint, and no search on the raw sentence when the planner fails. So:
 
 - A request waits up to PLANNER_QUEUE_WAIT seconds for one of the PLANNER_MAX_CONCURRENT slots.
@@ -17,7 +17,7 @@ Both carry failure_code (planner_busy / planner_unavailable) and user_message. r
 them through, LangGraph's ToolNode passes them on, and harness.describe_failure turns them into an
 AgentFailure: the student sees 系統忙碌中 with the request id, the log has the code and the kind.
 
-Only the code, the kind and the time are logged, never the question and never the host: <cslab>'s
+Only the code, the kind and the time are logged, never the question and never the host: the planner host's
 name stays out of the logs, /api/health and error reports.
 """
 

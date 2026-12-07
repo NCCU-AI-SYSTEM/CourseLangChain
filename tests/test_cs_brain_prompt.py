@@ -153,7 +153,7 @@ def test_prompts_read_courses_with_course_info_only():
 
 
 def test_prompts_compare_workload_with_all_three_fields():
-    """Acceptance c1 (hopelab, PR-A): asked which course is lighter, the model requested aspects only;
+    """Acceptance c1 (PR-A): asked which course is lighter, the model requested aspects only;
     one course had no workload score and the model called it lighter. Comparing workload or difficulty
     asks for aspects, grading and weekly together, and a missing score is said, not inferred."""
     a = _agent()

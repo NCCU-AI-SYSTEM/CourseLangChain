@@ -246,7 +246,7 @@ FAKE_FULL_EXPORT = [
         "個人資料": {
             "personalInformation": {
                 "chineseName": "假名甲",
-                "mainEmail": "fake@example.edu.tw",
+                "mainEmail": "fake@example.com",
                 "mobilePhone": "0900000000",
                 "mailingAddress": "假地址一段1號",
                 "dateOfBirth": "民國99年1月1日",
