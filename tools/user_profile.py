@@ -20,6 +20,7 @@ import re
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
+from course_search.taken import REPEATABLE_SUBJECT_CODES
 from paths import COURSE_SEMESTER, COURSE_YEAR, USER_RECORD_JSON
 
 from . import session_profile
@@ -66,6 +67,10 @@ def _format_profile(p: dict) -> str:
         credit_line = f"已修 {earned:g}"
 
     grade = p.get("grade_label") or p.get("department") or "(未知)"
+    # 適應體育每學期同一個課號,工具不排除它(course_search/taken.py);這裡也要說,
+    # 否則模型看到「勿重複推薦」會自己把它擋掉
+    repeatable = [c["name"] for c in completed
+                  if c.get("name") and (c.get("code") or "") in REPEATABLE_SUBJECT_CODES]
 
     return "\n".join(
         [
@@ -74,6 +79,7 @@ def _format_profile(p: dict) -> str:
             f"- 學分:{credit_line}",
             f"- 已修過(勿重複推薦):{_join_courses(completed)}",
             f"- 本學期({CURRENT_TERM})已選:{_join_courses(in_prog)}",
+            *([f"- {'、'.join(dict.fromkeys(repeatable))} 可以重複修,照常推薦與排課"] if repeatable else []),
             f"- 畢業尚缺:{('、'.join(gaps)) if gaps else '(成績單未提供或已滿足)'}",
             "",
             "## 排課建議",

@@ -604,7 +604,7 @@ def _dim_want(plan, dim: str) -> str:
 
 
 _HARD_ZH = {"identity": "扣掉身分不能修的剩 {n} 門", "named_teacher": "限指名老師剩 {n} 門",
-            "eligibility": "扣掉已修過、衝堂或年級不符的剩 {n} 門"}
+            "eligibility": "扣掉已修過或本學期已選、衝堂或年級不符的剩 {n} 門"}
 
 
 def _condition_line(result) -> str:
