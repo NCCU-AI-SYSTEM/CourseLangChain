@@ -1,4 +1,4 @@
-"""從回覆抽出可核對的主張:課號、Markdown 表格列、course_detail 條列。
+"""從回覆抽出可核對的主張:課號、Markdown 表格列、詳情條列。
 
 散文裡的時間與學分敘述(「這門課星期三下午、3 學分」)不抽:要先認出課名再解析
 自由文字,誤判率太高。這是已知限制,README 有寫。
@@ -97,7 +97,7 @@ class TableRow:
 
 @dataclass(frozen=True)
 class DetailBlock:
-    """course_detail 風格的條列。`lines` 是欄位名 → (行號, 前綴, 值)。"""
+    """詳情條列(course_info_tool 每門課開頭的基本資料就是這個格式)。`lines` 是欄位名 → (行號, 前綴, 值)。"""
 
     lines: dict[str, tuple[int, str, str]]
 

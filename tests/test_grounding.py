@@ -250,7 +250,7 @@ def test_user_typed_course_id_allowed() -> None:
     assert ground_answer("1151703009999 目前查不到資料。", ev).status == "ok"
 
 
-# ── course_detail 條列 ──────────────────────────────────────────────────────
+# ── 詳情條列(course_info 的基本資料段)──────────────────────────────────────────────────────
 
 def _detail(name: str, cid: str, teacher: str, time: str, credits: str) -> str:
     return (f"這門課的資訊如下:\n- 課程名稱：{name}\n- 課程編號：{cid}\n"
@@ -317,7 +317,7 @@ def test_build_evidence_dedupes_facts() -> None:
 
 def test_id_in_evidence_but_not_in_term_replaced() -> None:
     # 工具的「找不到 course_id=X」訊息也會讓 X 進證據;再查一次當期資料庫才擋得住
-    ev = build_evidence([("course_detail_tool", "找不到 course_id=1151999999999 的課程。")], [], user_input="")
+    ev = build_evidence([("course_info_tool", "找不到這些課號(本學期資料中沒有): 1151999999999")], [], user_input="")
     r = ground_answer("推薦 1151999999999", ev, existing_ids=lambda ids: set())
     assert r.status == "replaced"
     assert ("course_id_not_in_term", "1151999999999") in {(i.code, i.course) for i in r.issues}
@@ -353,7 +353,7 @@ def test_existing_ids_not_called_without_ids() -> None:
 # ── 審查 pZ:同一門課多筆事實(HIGH check.py:96、MEDIUM check.py:82)────────────
 
 def test_same_course_two_sources_wrong_time_corrected_not_dropped() -> None:
-    # retrieve 與 course_detail 的學分寫法不同(3 / 3 學分),過去會變成兩筆、判 ambiguous 刪列
+    # retrieve 與詳情條列的學分寫法不同(3 / 3 學分),過去會變成兩筆、判 ambiguous 刪列
     a = CourseFact("機器學習", "1151703001001", "王小明", "三234", "3")
     b = CourseFact("機器學習", "1151703001001", "王小明", "三234", "3 學分", rank=1)
     r = ground_answer(_table("| 機器學習 | 四234 | 王小明 |"), _ev(a, b))
@@ -612,6 +612,180 @@ def test_external_echo_of_current_term_id_is_checked() -> None:
     r = ground_answer("推薦 1151999999999", ev, existing_ids=_raise, current_term="1151")
     assert r.status == "replaced" and "unverified_course_id" in {i.code for i in r.issues}
     assert ground_answer("你修過 1142703009001", ev, existing_ids=exists, current_term="1151").status == "ok"
+
+# ── 審查 pV HIGH(1):同名、同時間、同老師的多班課(B4「領導與管理專題」)────────────────
+
+_LM_TEACHERS = "白仁德、朱琇妍、王光旭、林左裕、蕭乃沂、黃東益、陳敦源、董祥開、杜文苓"
+LM = tuple(CourseFact("領導與管理專題", f"1151921041{n}", _LM_TEACHERS, "六234", "3") for n in ("001", "011", "021"))
+PLAN_HEAD = "| 課程名稱 | 上課時間 | 授課老師 | 學分 |"
+
+
+def _plan(lm_teacher: str, lm_time: str = "六234") -> str:
+    return "### 方案 1(共 9.0 學分,上課日:一、二、六)\n" + _table(
+        "| 機器學習 | 三234 | 王小明 | 3 |", "| 資料庫系統 | 二56 | 李大華 | 3 |",
+        f"| 領導與管理專題 | {lm_time} | {lm_teacher} | 3 |", header=PLAN_HEAD)
+
+
+def test_identical_sections_with_abbreviated_teachers_kept() -> None:
+    # B4 原樣:三班的課名、時間、老師都一樣,老師縮寫成「白仁德、朱琇妍等」不能判無法辨認
+    answer = _plan("白仁德、朱琇妍等")
+    r = ground_answer(answer, _ev(ML, DB, *LM))
+    assert r.status == "ok" and r.output == answer, r.issues
+
+
+def test_identical_sections_teacher_variants_kept() -> None:
+    reordered = "、".join(reversed(_LM_TEACHERS.split("、")))
+    for cell in ("白仁德、朱琇妍", "朱琇妍、白仁德等", "白仁德,朱琇妍", "白仁德，朱琇妍 等", "白仁德等人",
+                 "白仁德等 9 位老師", reordered, "白仁德 教授、朱琇妍 老師"):
+        r = ground_answer(_plan(cell), _ev(ML, DB, *LM))
+        assert r.status == "ok", (cell, r.issues)
+
+
+def test_single_course_partial_teachers_not_rewritten() -> None:
+    r = ground_answer(_table("| 領導與管理專題 | 六234 | 白仁德、朱琇妍等 |"), _ev(LM[0]))
+    assert r.status == "ok", r.issues
+
+
+def test_identical_sections_wrong_time_corrected_not_passed() -> None:
+    r = ground_answer(_plan("白仁德、朱琇妍等", lm_time="五234"), _ev(ML, DB, *LM))
+    assert r.status == "corrected" and r.rows_dropped == 0
+    assert "| 領導與管理專題 | 六234 | 白仁德、朱琇妍等 | 3 |" in r.output and "五234" not in r.output
+    assert ("time_mismatch", "領導與管理專題") in {(i.code, i.course) for i in r.issues}
+
+
+def test_partial_teacher_with_stranger_still_mismatch() -> None:
+    r = ground_answer(_plan("白仁德、趙假人"), _ev(ML, DB, *LM))
+    assert r.status == "corrected" and "趙假人" not in r.output
+    assert ("teacher_mismatch", "領導與管理專題") in {(i.code, i.course) for i in r.issues}
+
+
+def test_bare_title_is_not_a_teacher_subset() -> None:
+    r = ground_answer(_table("| 機器學習 | 三234 | 老師 |"), _ev(ML))
+    assert r.status == "corrected" and "| 機器學習 | 三234 | 王小明 |" in r.output
+
+
+_SOLO = CourseFact("機器學習", "1151703001001", "王小明", "三234", "3")
+_DUO = CourseFact("機器學習", "1151703001002", "王小明、林老師", "三234", "2")
+
+
+def test_partial_teacher_prefers_exact_section() -> None:
+    # 兩班同時間、老師不同({王小明} 3 學分與 {王小明, 林老師} 2 學分),沒寫學分:
+    # 兩班都算一致時,老師完全相同的那班優先,不是隨便挑一班
+    r = ground_answer(_table("| 機器學習 | 三234 | 王小明 |"), _ev(_DUO, _SOLO))
+    assert r.status == "ok", r.issues
+    r = ground_answer(_table("| 機器學習 | 三234 | 王小明、林老師 | 3 |", header=PLAN_HEAD), _ev(_SOLO, _DUO))
+    assert r.status == "corrected" and "| 機器學習 | 三234 | 王小明、林老師 | 2 |" in r.output
+
+
+def test_all_fields_agree_beats_exact_teacher() -> None:
+    # p16 LOW-3:寫「王小明、2 學分」時,{王小明, 林老師} 那班四個欄位都一致,不該先挑老師完全相同的班再改學分
+    r = ground_answer(_table("| 機器學習 | 三234 | 王小明 | 2 |", header=PLAN_HEAD), _ev(_SOLO, _DUO))
+    assert r.status == "ok" and r.rows_dropped == 0, r.issues
+
+
+def test_exact_teacher_still_resolves_when_no_section_fully_agrees() -> None:
+    # 兩班都有欄位對不上時,老師完全相同的班仍可唯一指定,照舊更正而不是刪列
+    r = ground_answer(_table("| 機器學習 | 三234 | 王小明 | 4 |", header=PLAN_HEAD), _ev(_DUO, _SOLO))
+    assert r.status == "corrected" and "| 機器學習 | 三234 | 王小明 | 3 |" in r.output
+
+
+def test_sections_differing_in_time_still_ambiguous() -> None:
+    other = CourseFact("領導與管理專題", "1151921041031", _LM_TEACHERS, "五234", "3")
+    r = ground_answer(_table("| 機器學習 | 三234 | 王小明 |", "| 資料庫系統 | 二56 | 李大華 |",
+                             "| 領導與管理專題 | 一12 | 白仁德等 |"), _ev(ML, DB, LM[0], other))
+    assert r.rows_dropped == 1 and ("ambiguous_course", "領導與管理專題") in {(i.code, i.course) for i in r.issues}
+
+
+def test_unknown_id_not_bound_to_identical_section() -> None:
+    # 假課號(使用者打過的)配上多班課的課名,不能挑一班把課號改過去
+    ev = Evidence(ids=frozenset({f.course_id for f in LM} | {"1151921041999"}), facts=LM, recent=LM,
+                  user_ids=frozenset({"1151921041999"}))
+    answer = _table("| 1151921041999 | 領導與管理專題 | 六234 | 白仁德等 |",
+                    *(f"| {f.course_id} | 領導與管理專題 | 六234 | 白仁德等 |" for f in LM[:2]), header=ID_HEAD)
+    r = ground_answer(answer, ev)
+    assert r.rows_dropped == 1 and "1151921041999" not in r.output
+    assert r.output.count("1151921041001") == 1
+
+
+def test_dropped_row_under_plan_summary_replaces_answer() -> None:
+    # 刪列後標題的總學分、上課日會跟表格矛盾 → 整段換掉,不留前後矛盾的答案
+    answer = "### 方案 1(共 9 學分,上課日:二、三、四)\n" + _table(
+        "| 機器學習 | 三234 | 王小明 | 3 |", "| 資料庫系統 | 二56 | 李大華 | 3 |",
+        "| 深度強化學習導論 | 四56 | 趙老師 | 3 |", header=PLAN_HEAD)
+    r = ground_answer(answer, _ev(ML, DB))
+    assert r.status == "replaced" and "共 9 學分" not in r.output and "深度強化學習導論" not in r.output
+
+
+def test_dropped_row_with_prose_total_replaces_answer() -> None:
+    answer = _table("| 機器學習 | 三234 | 王小明 |", "| 資料庫系統 | 二56 | 李大華 |",
+                    "| 深度強化學習導論 | 四56 | 趙老師 |") + "\n\n以上三門課總學分為 9 學分。"
+    assert ground_answer(answer, _ev(ML, DB)).status == "replaced"
+
+
+# p16 MEDIUM-1:刪列後要不要整段換掉,看表格以外有沒有對整張表的彙總。四門課刪一門(不到一半)。
+_FOUR = ("| 機器學習 | 三234 | 王小明 | 3 |", "| 資料庫系統 | 二56 | 李大華 | 3 |", "| 統計學 | 一34 | 陳一 | 2 |",
+         "| 深度強化學習導論 | 四56 | 趙老師 | 3 |")
+
+
+def _drop_one(before: str = "", after: str = "", header: str = PLAN_HEAD, rows: tuple[str, ...] = _FOUR) -> str:
+    r = ground_answer(before + _table(*rows, header=header) + after, _ev(ML, DB, ALPHA))
+    assert r.rows_dropped == 1 and "深度強化學習導論" not in r.output, r
+    return r.status
+
+
+def test_summary_scheduler_heading_replaces() -> None:
+    assert _drop_one("### 方案 1(共 11 學分,上課日:一、二、三、四)\n") == "replaced"
+
+
+def test_summary_prose_total_replaces() -> None:
+    assert _drop_one(after="\n\n總學分為 11 學分。") == "replaced"
+
+
+def test_summary_yigong_replaces() -> None:
+    assert _drop_one(after="\n\n這四門課一共 11 學分。") == "replaced"
+
+
+def test_summary_number_after_heji_replaces() -> None:
+    assert _drop_one(after="\n\n學分合計:11") == "replaced"
+
+
+def test_summary_number_after_total_credits_replaces() -> None:
+    assert _drop_one(after="\n\n總學分:11") == "replaced"
+
+
+def test_summary_rewritten_plan_heading_replaces() -> None:
+    assert _drop_one("### 方案 A(11 學分,含週四)\n") == "replaced"
+
+
+def test_summary_bold_plan_heading_replaces() -> None:
+    assert _drop_one("**方案 2**:共 9 學分\n") == "replaced"
+
+
+def test_summary_days_per_week_replaces() -> None:
+    assert _drop_one(after="\n\n每週要上課四天。") == "replaced"
+
+
+def test_single_course_credits_in_prose_keeps_correction() -> None:
+    assert _drop_one(after="\n\n機器學習共 3 學分,是必修。") == "corrected"
+
+
+def test_mentioning_class_days_keeps_correction() -> None:
+    assert _drop_one(after="\n\n建議確認每門課的上課日。") == "corrected"
+
+
+def test_class_day_column_header_keeps_correction() -> None:
+    rows = tuple(r.replace("三234", "三").replace("二56", "二").replace("一34", "一").replace("四56", "四") for r in _FOUR)
+    assert _drop_one(header="| 課程名稱 | 上課日 | 授課老師 | 學分 |", rows=rows) == "corrected"
+
+
+def test_other_table_total_keeps_correction() -> None:
+    other = "\n\n你已修課程:\n| 學期 | 已修學分 |\n|---|---|\n| 114-1 | 共 18 學分 |"
+    assert _drop_one(after=other) == "corrected"
+
+
+def test_no_summary_keeps_correction() -> None:
+    assert _drop_one("### 推薦課程\n") == "corrected"
+
 
 if __name__ == "__main__":
     run(globals())
