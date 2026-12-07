@@ -250,7 +250,7 @@ def test_user_typed_course_id_allowed() -> None:
     assert ground_answer("1151703009999 目前查不到資料。", ev).status == "ok"
 
 
-# ── course_detail 條列 ──────────────────────────────────────────────────────
+# ── 詳情條列(course_info 的基本資料段)──────────────────────────────────────────────────────
 
 def _detail(name: str, cid: str, teacher: str, time: str, credits: str) -> str:
     return (f"這門課的資訊如下:\n- 課程名稱：{name}\n- 課程編號：{cid}\n"
@@ -317,7 +317,7 @@ def test_build_evidence_dedupes_facts() -> None:
 
 def test_id_in_evidence_but_not_in_term_replaced() -> None:
     # 工具的「找不到 course_id=X」訊息也會讓 X 進證據;再查一次當期資料庫才擋得住
-    ev = build_evidence([("course_detail_tool", "找不到 course_id=1151999999999 的課程。")], [], user_input="")
+    ev = build_evidence([("course_info_tool", "找不到這些課號(本學期資料中沒有): 1151999999999")], [], user_input="")
     r = ground_answer("推薦 1151999999999", ev, existing_ids=lambda ids: set())
     assert r.status == "replaced"
     assert ("course_id_not_in_term", "1151999999999") in {(i.code, i.course) for i in r.issues}
@@ -353,7 +353,7 @@ def test_existing_ids_not_called_without_ids() -> None:
 # ── 審查 pZ:同一門課多筆事實(HIGH check.py:96、MEDIUM check.py:82)────────────
 
 def test_same_course_two_sources_wrong_time_corrected_not_dropped() -> None:
-    # retrieve 與 course_detail 的學分寫法不同(3 / 3 學分),過去會變成兩筆、判 ambiguous 刪列
+    # retrieve 與詳情條列的學分寫法不同(3 / 3 學分),過去會變成兩筆、判 ambiguous 刪列
     a = CourseFact("機器學習", "1151703001001", "王小明", "三234", "3")
     b = CourseFact("機器學習", "1151703001001", "王小明", "三234", "3 學分", rank=1)
     r = ground_answer(_table("| 機器學習 | 四234 | 王小明 |"), _ev(a, b))
@@ -600,7 +600,7 @@ def test_term_column_table_checked_only_for_current_term() -> None:
 
 
 def test_external_echo_of_current_term_id_is_checked() -> None:
-    # pZ 第三輪 probe4:外部工具(校內網站搜尋)回顯模型給的假課號。本學期前綴的照查,往期的才豁免
+    # pZ 第三輪 probe4:外部工具(任何會回顯查詢詞的)回顯模型給的假課號。本學期前綴的照查,往期的才豁免
     register_external_source("fake_search_web")
     ret = "1. 機器學習｜course_id: 1151703001001｜時間: 三234｜老師: 王小明｜學分: 3"
     register_evidence_extractor("fake_ret", lambda t: [ML])
