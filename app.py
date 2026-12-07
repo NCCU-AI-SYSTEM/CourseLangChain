@@ -277,13 +277,17 @@ async def get_health():
 
     fallback:route 是下一個請求會走的路(gpu、cpu、unavailable),gpu / cpu 兩層各自的
     冷卻狀態、連續失敗次數、最近一次失敗的種類與時間,各路徑服務過的請求數與最近一次退回的時間。
-    只有種類與時間,不含提問內容與例外訊息。runtime 只說主引擎選了哪個裝置,目前實際走哪條路看 fallback。"""
+    只有種類與時間,不含提問內容與例外訊息。runtime 只說主引擎選了哪個裝置,目前實際走哪條路看 fallback。
+
+    planner:規劃器的模型名稱、同時請求上限、進行中與排隊中的請求數、最近一次失敗的錯誤碼、原因與時間。
+    不含端點網址與主機名稱。"""
+    from course_search.planner_gate import get_gate
     from tools.retrieve import fallback_status, get_engine
 
     engine = get_engine()
     return {"runtime": engine.runtime.as_dict(),
             "courses": len(engine.bundle.catalog), "semester": engine.bundle.meta.get("semester"),
-            "fallback": fallback_status()}
+            "fallback": fallback_status(), "planner": get_gate().status()}
 
 
 @app.get("/api/terms")

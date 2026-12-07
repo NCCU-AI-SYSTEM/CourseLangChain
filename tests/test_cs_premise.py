@@ -198,13 +198,13 @@ def test_engine_reports_codes_premise_and_ladder():
     from course_search.planner import Plan
 
     eng = _engine([("1151000000001", "統計學", "徐漢陽", 1), ("1151000000010", "法制史", "黃琴唐", 2)])
-    r = eng.query("黃琴唐的統計學", planned=(Plan(named_course="統計學", named_teacher="黃琴唐"), ""))
+    r = eng.query("黃琴唐的統計學", planned=Plan(named_course="統計學", named_teacher="黃琴唐"))
     assert r.codes == [NAMED_TEACHER_NOT_TEACHING] and r.premise.source == "memory"
     assert [o.name for o in r.premise.teacher_courses["黃琴唐"]] == ["法制史"]
     plan = Plan(need="統計", cond=ConditionResult(must={"weekday": [5]}))
-    r = eng.query("星期五的統計", planned=(plan, ""))
+    r = eng.query("星期五的統計", planned=plan)
     assert r.codes == ["relaxed"] and r.premise is None and r.diag.steps == [("weekday", 2)]
-    r = eng.query("推薦一門課", planned=(Plan(intents=["search"]), ""))
+    r = eng.query("推薦一門課", planned=Plan(intents=["search"]))
     assert r.codes == ["vague"]
 
 

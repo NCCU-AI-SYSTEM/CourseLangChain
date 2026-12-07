@@ -45,9 +45,9 @@ class FakeEngine:
         return self.result
 
 
-def _result(hits, notice="", plan=None, planner_error="", codes=("ok",), premise=None, diag=None):
-    return SimpleNamespace(hits=hits, notice=notice, plan=plan or Plan(), planner_error=planner_error,
-                           codes=list(codes), premise=premise, diag=diag or SearchDiag())
+def _result(hits, notice="", plan=None, codes=("ok",), premise=None, diag=None):
+    return SimpleNamespace(hits=hits, notice=notice, plan=plan or Plan(), codes=list(codes), premise=premise,
+                           diag=diag or SearchDiag())
 
 
 def test_lines_parse_back_and_notes_are_skipped():
@@ -224,12 +224,9 @@ def test_output_with_courses_never_reads_as_not_found():
     assert text.split("\n")[1] == "檢索狀態：ok"
 
 
-def test_planner_failure_and_missing_time():
-    text = R.format_results(_result([Hit("1151000123001", 1.0)], planner_error="HTTP 500", codes=["planner_failed"]),
-                       FakeEngine(), 10)
+def test_missing_time():
+    text = R.format_results(_result([Hit("1151000123001", 1.0)]), FakeEngine(), 10)
     lines = text.split("\n")
-    assert lines[0] == "規劃器解讀：規劃器沒有回應，只用原句與規則搜尋"
-    assert lines[1] == "檢索狀態：planner_failed"
     assert lines[2].startswith("1. 大學英文｜course_id: 1151000123001｜時間: 未定｜老師: N/A｜學分: 0")
 
 
@@ -250,6 +247,28 @@ def test_tool_passes_the_sentence_and_the_session_profile():
     finally:
         R._engine = None
         session_profile._STORE.pop("s1", None)
+
+
+def test_a_planner_failure_is_raised_not_searched():
+    """No reading of the sentence: no search on the raw sentence, no UNAVAILABLE text for the agent to
+    talk around. The exception ends the answer with a busy error (tests/test_planner_busy_event.py)."""
+    from course_search.planner_gate import PlannerBusy, PlannerUnavailable
+
+    for exc in (PlannerBusy("queue_full", 15.0), PlannerUnavailable("bad_json", 1.0)):
+        class Busy(FakeEngine):
+            def query(self, *a, exc=exc, **k):
+                raise exc
+
+        R._engine = Busy()
+        try:
+            try:
+                R.retrieve_tool.invoke({"query": "統計學"})
+            except type(exc) as e:
+                assert e is exc
+            else:
+                raise AssertionError("not raised")
+        finally:
+            R._engine = None
 
 
 def test_tool_errors_are_reported_not_raised():

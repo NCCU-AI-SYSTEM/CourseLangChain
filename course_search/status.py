@@ -31,11 +31,9 @@ NAMED_TEACHER_UNCLEAR = "named_teacher_unclear"
 TOPIC_UNMATCHED = "topic_unmatched"
 OUT_OF_SCOPE = "out_of_scope"
 VAGUE = "vague"
-PLANNER_FAILED = "planner_failed"
 
 ALL = (OK, RELAXED, NO_CANDIDATES, NAMED_TEACHER_MISSING, NAMED_TEACHER_NOT_TEACHING, NAMED_COURSE_MISSING,
-       NAMED_COURSE_CANCELLED, NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, TOPIC_UNMATCHED, OUT_OF_SCOPE, VAGUE,
-       PLANNER_FAILED)
+       NAMED_COURSE_CANCELLED, NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, TOPIC_UNMATCHED, OUT_OF_SCOPE, VAGUE)
 
 _OUT_OF_SCOPE_INTENTS = {"out_of_scope", "unsupported"}
 
@@ -60,6 +58,9 @@ _SEEK = re.compile(r"有(?:什麼|哪些|沒有|啥)[^，,。？?！!]{0,8}(?:�
                    r"找[^，,。？?！!]{0,10}課|想(?:修|上|找)|"
                    r"(?:課程?|通識|選修|必修|群修|體育課?)$")
 _TAIL = re.compile(r"[\s，,。.？?！!～~]+$")
+# A course's books are a question about that course (要買課本嗎, r209 in the p15 planner comparison),
+# unless the sentence asks for courses (有用到 Campbell 課本的生物課): then it is a search like any other.
+_MATERIALS = re.compile(r"課本|教科書|用書")
 
 
 def is_searchable(plan: Plan, query: str = "") -> bool:
@@ -68,13 +69,14 @@ def is_searchable(plan: Plan, query: str = "") -> bool:
     asks for courses is one; a rule or procedure question never is."""
     if _PROCEDURE.search(query or ""):
         return False
-    if plan.need or plan.named_course:
-        return True
-    return bool(_SEEK.search(_TAIL.sub("", query or "")))
+    seeks = bool(_SEEK.search(_TAIL.sub("", query or "")))
+    if _MATERIALS.search(query or "") and not seeks:
+        return False
+    return bool(plan.need or plan.named_course) or seeks
 
 
 def reason_codes(plan: Plan, n_hits: int, relaxed: list[str], premise: list[str],
-                 planner_error: str = "", topic_unmatched: bool = False, query: str = "") -> list[str]:
+                 topic_unmatched: bool = False, query: str = "") -> list[str]:
     """premise: codes from the premise check (and the teacher-name guess), in its order. They come
     first: a wrong premise is what the reply has to open with."""
     codes = list(premise)
@@ -84,9 +86,7 @@ def reason_codes(plan: Plan, n_hits: int, relaxed: list[str], premise: list[str]
         codes.append(RELAXED)
     if topic_unmatched and n_hits:
         codes.append(TOPIC_UNMATCHED)
-    if planner_error:
-        codes.append(PLANNER_FAILED)
-    elif _OUT_OF_SCOPE_INTENTS & set(plan.intents) and not is_searchable(plan, query):
+    if _OUT_OF_SCOPE_INTENTS & set(plan.intents) and not is_searchable(plan, query):
         codes.append(OUT_OF_SCOPE)
     elif is_vague(plan) and NAMED_TEACHER_UNCLEAR not in premise:   # the student did name a teacher
         codes.append(VAGUE)

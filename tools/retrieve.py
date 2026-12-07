@@ -3,7 +3,8 @@
 course_search (from scheduling_test v5.0（2dd2834）). retrieve_tool(query, top_k) takes the
 student's sentence; the planner and rules read its conditions, the student's identity comes
 from session_profile. A GPU failure (out of memory, CUDA error) is answered by the same search
-on the CPU; when neither can answer the agent gets UNAVAILABLE. See _on_cpu and Cooldown.
+on the CPU; when neither can answer the agent gets UNAVAILABLE. See _on_cpu and Cooldown. When the
+planner cannot read the sentence, nothing is searched: PlannerFailure ends the answer with a busy error.
 
 The numbered course lines match parse_formatted_docs, which the frontend's courses event and the
 grounding check read. Data artifacts come from the course-data-prep repo.
@@ -18,6 +19,7 @@ import time
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
+from course_search.planner_gate import PlannerFailure
 from tools.course_code import is_course_id
 
 from .registry import register_tool
@@ -155,8 +157,6 @@ def _plan_line(result) -> str:
                                             for x in plan.prefs))
         if plan.intents:
             parts.append("意圖=" + "、".join(plan.intents))
-    if result.planner_error:
-        parts.append("規劃器沒有回應，只用原句與規則搜尋")
     return "規劃器解讀：" + ("｜".join(parts) if parts else "無特定條件")
 
 
@@ -485,12 +485,12 @@ def runtime_failure_kind(e: BaseException) -> str | None:
 
 
 def _unwrap(e: BaseException):
-    """(original exception, (plan, planner_error) or None). CourseSearch.query raises a failure after
-    the planner as SearchFailed with the planner's reading attached and the original as __cause__."""
+    """(original exception, plan or None). CourseSearch.query raises a failure after the planner as
+    SearchFailed with the planner's reading attached and the original as __cause__."""
     from course_search.engine import SearchFailed
 
     if isinstance(e, SearchFailed) and e.__cause__ is not None:
-        return e.__cause__, (e.plan, e.planner_error)
+        return e.__cause__, e.plan
     return e, None
 
 
@@ -657,6 +657,8 @@ def _on_cpu(query: str, top_k: int, session_id: str, planned=None) -> str:
         return _answered("unavailable", UNAVAILABLE)
     try:
         out = _search(query, top_k, session_id, get_cpu_engine(), planned)
+    except PlannerFailure:      # the student gets a busy error (see retrieve_tool)
+        raise
     except Exception as e:
         cause, _ = _unwrap(e)
         kind = runtime_failure_kind(cause)
@@ -687,8 +689,7 @@ def retrieve_tool(query: str, top_k: int = 10, config: RunnableConfig = None) ->
     ok、relaxed(條件放寬過)、no_candidates(沒有可列出的課)、named_teacher_missing(指名老師本學期沒課)、
     named_teacher_not_teaching(老師沒開指名的課)、named_course_missing、named_course_cancelled、
     named_teacher_guessed(學生只寫了姓,本學期姓這個的只有一位,當成這位)、named_teacher_unclear(老師找不到或同姓有好幾位,
-    列出候選)、topic_unmatched(列出的課都沒對上主題)、out_of_scope、vague(句子太空泛)、
-    planner_failed。
+    列出候選)、topic_unmatched(列出的課都沒對上主題)、out_of_scope、vague(句子太空泛)。
     有指名錯誤或老師名不完整時接一行「前提檢查」(老師本學期開的課、這門課的老師、名稱相近的課、被當成哪位
     老師或候選人);有放寬或沒有課時接一行「條件檢查」(符合全部條件幾門、各條件單獨幾門、依序放寬了什麼);
     topic_unmatched 時接一行「主題檢查」(不看條件時課名含主題字的課)。這幾行是回答開頭要告訴學生的事實。
@@ -710,6 +711,10 @@ def retrieve_tool(query: str, top_k: int = 10, config: RunnableConfig = None) ->
         return _on_cpu(query, top_k, session_id)
     try:
         out = _search(query, top_k, session_id, engine)
+    except PlannerFailure:
+        # No reading of the sentence: nothing is searched. LangGraph's ToolNode passes this on (its default
+        # handler only catches invalid tool calls) and the harness ends the answer with a busy error.
+        raise
     except Exception as e:
         cause, planned = _unwrap(e)
         kind = runtime_failure_kind(cause)

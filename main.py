@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import threading
 import time
 import uuid
 
@@ -40,7 +41,7 @@ load_dotenv(override=True)  # paths.py already did this; kept for direct runs
 
 import observability  # noqa: E402
 from observability.agent_callback import AgentTelemetry  # noqa: E402
-from observability.context import question_fields  # noqa: E402
+from observability.context import answer_over, question_fields  # noqa: E402
 
 observability.setup()   # app.py already did it; this covers running main.py as the CLI
 
@@ -346,6 +347,10 @@ class CourseLangGraph:
         telemetry = AgentTelemetry()
         started = time.monotonic()
         leaked_tool_call = False
+        # 這一題結束(答完、使用者按停止、L2 逾時)時 set:工具執行緒不會跟著取消,還在排隊的
+        # 規劃器請求看到它就不送出(course_search/planner_gate.py)。工具執行緒複製這個 context。
+        over = threading.Event()
+        answer_over.set(over)
 
         # L2:和 invoke 路徑同一組保證 —— 步數上限(recursion_limit)、整體逾時、
         # 例外轉成友善訊息、沒有答案時給保底訊息。最終答案是一次整段送出(不是逐 token),
@@ -383,6 +388,7 @@ class CourseLangGraph:
             yield AgentFailure(message, error_code)
             return
         finally:
+            over.set()
             await events.aclose()
             # 每一輪記一次,成功、失敗、使用者中途離開都算
             logger.info("agent done", extra={"stream": True, "elapsed_sec": round(time.monotonic() - started, 2),

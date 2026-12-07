@@ -45,10 +45,15 @@ RENAMED_SETTINGS = {
     "V4_FALLBACK_COOLDOWN": "SEARCH_FALLBACK_COOLDOWN",
     "DOCKER_V4_PLANNER_BASE_URL": "DOCKER_PLANNER_BASE_URL",
 }
-# Gone with nothing in their place: the old search was the only reader. SEARCH_BACKEND changed
-# what ran, so it refuses too; the others had no effect on course_search and only warn.
+# Gone with nothing in their place: the old search was the only reader. SEARCH_BACKEND and PLANNER
+# changed what ran, so they refuse too; the others had no effect on course_search and only warn.
 # EMBED_DEVICE is still CourseDataPrep's, so a shared .env may carry it.
-REMOVED_SETTINGS = {"SEARCH_BACKEND": "只剩 course_search 一種檢索,回滾改用 ./deploy.sh rollback"}
+REMOVED_SETTINGS = {
+    "SEARCH_BACKEND": "只剩 course_search 一種檢索,回滾改用 ./deploy.sh rollback",
+    # -all 的 PLANNER=off 不起 nccu-ollama,檢索改用原句與規則。2026/12/07 拿掉:規劃器一定要呼叫,
+    # 失敗就回忙碌錯誤。留著它的部署會以為規劃器關掉了,其實每一題都打不存在的端點、回忙碌。
+    "PLANNER": "規劃器不能關,端點設 PLANNER_BASE_URL;規劃器失敗時回忙碌錯誤,不再用原句與規則搜尋",
+}
 IGNORED_SETTINGS = ("USE_SQLITE", "EMBED_DEVICE", "RRF_K", "RRF_CANDIDATES")
 
 
@@ -136,8 +141,9 @@ DATABASE_URL = os.getenv(
 
 
 def _positive(name: str, default: str, cast, allow_zero: bool = False):
-    """A numeric env setting; a value that is not a number, or is out of range, refuses to start."""
-    raw = os.getenv(name, default)
+    """A numeric env setting; a value that is not a number, or is out of range, refuses to start.
+    Empty means the default: compose passes ${X:-} for a variable missing from .env."""
+    raw = os.getenv(name) or default
     try:
         value = cast(raw)
     except ValueError:
@@ -147,16 +153,40 @@ def _positive(name: str, default: str, cast, allow_zero: bool = False):
     return value
 
 
-# 規劃器:小模型,只填主題、指名、系所、偏好、意圖(course_search/planner_open.py)。
-# 端點預設跟 Brain Agent 同一個(OpenAI 相容);LiteLLM 要多加一條這個模型的路由。
-PLANNER_MODEL = os.getenv("PLANNER_MODEL", "gemma4:e4b")
-PLANNER_BASE_URL = os.getenv("PLANNER_BASE_URL", OPENAI_BASE_URL)
-PLANNER_API_KEY = os.getenv("PLANNER_API_KEY", OPENAI_API_KEY or "")
-# 併進請求本體的欄位。預設關掉 thinking(PORTING.md §5 量過 Ollama /v1 的 reasoning_effort: none)。
-PLANNER_EXTRA: dict = json.loads(os.getenv("PLANNER_EXTRA") or '{"reasoning_effort": "none"}')
-# 規劃器一次請求最多等幾秒(含 429 重試),逾時就只用原句與規則搜尋。只管規劃器;
-# Brain Agent 走 utils/llm.py,不受影響。端點卡住(例如 docker pause)時,這就是使用者多等的時間。
-PLANNER_TIMEOUT: float = _positive("PLANNER_TIMEOUT", "20", float)
+def _json_dict(name: str, default: str) -> dict:
+    """A JSON-object env setting (extra request fields); anything else refuses to start."""
+    raw = os.getenv(name) or default
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{name}={raw!r}: not JSON ({e})") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"{name}={raw!r}: expected a JSON object")
+    return value
+
+
+# 規劃器:只填主題、指名、系所、偏好、意圖(course_search/planner_open.py)。只有這一個端點(正式環境是
+# <規劃器主機> 上的 qwen),失敗就回忙碌錯誤,不用原句與規則搜尋(course_search/planner_gate.py)。
+# 空字串等於沒設(compose 對 .env 沒寫的變數傳 ${X:-});端點與金鑰預設跟 Brain Agent 同一個。
+PLANNER_MODEL = os.getenv("PLANNER_MODEL") or "gemma4:e4b"
+PLANNER_BASE_URL = os.getenv("PLANNER_BASE_URL") or OPENAI_BASE_URL
+# 金鑰空白時,只有規劃器跟 Brain Agent 同一個端點才沿用 OPENAI_API_KEY;端點不同就不送 Authorization,
+# 免得 Brain Agent 的金鑰(可能是雲端 API 的)被當 Bearer 送到另一台主機(例如 <規劃器主機>)。
+PLANNER_API_KEY = os.getenv("PLANNER_API_KEY") or (
+    OPENAI_API_KEY or "" if PLANNER_BASE_URL.rstrip("/") == OPENAI_BASE_URL.rstrip("/") else "")
+# 併進請求本體的欄位。預設關掉 Ollama 的 thinking(PORTING.md §5 量過 /v1 的 reasoning_effort: none);
+# llama.cpp(qwen)不認 reasoning_effort,要用 {"chat_template_kwargs": {"enable_thinking": false}}。
+PLANNER_EXTRA: dict = _json_dict("PLANNER_EXTRA", '{"reasoning_effort": "none"}')
+# 一次呼叫最多等幾秒(p15 量到 qwen p95 3.8 秒)。逾時與 429、503 算忙碌,不重試;只有連線錯誤重試 1 次,
+# 共用這個時間。只管規劃器;Brain Agent 走 utils/llm.py,不受影響。
+PLANNER_TIMEOUT: float = _positive("PLANNER_TIMEOUT", "15", float)
+# 同時送給規劃器的請求上限(<規劃器主機> 是共用機,4 個 slot)。滿了就排隊,最多等 PLANNER_QUEUE_WAIT 秒,
+# 等不到回忙碌錯誤。學生最多等 PLANNER_QUEUE_WAIT + PLANNER_TIMEOUT 秒才看到忙碌訊息。
+PLANNER_MAX_CONCURRENT: int = _positive("PLANNER_MAX_CONCURRENT", "2", int)
+PLANNER_QUEUE_WAIT: float = _positive("PLANNER_QUEUE_WAIT", "15", float, allow_zero=True)
+# 最多幾個請求同時排隊,再多就立刻回忙碌。排隊的請求各佔 asyncio 預設 executor 一條執行緒
+# (min(32, CPU 數 + 4),<部署主機> 24 核是 28),app.py 的 to_thread 也用它;20 加上進行中的 2 個留有餘裕。
+PLANNER_MAX_QUEUE: int = _positive("PLANNER_MAX_QUEUE", "20", int, allow_zero=True)
 
 # GPU 優先、沒有可用 VRAM 才退回 CPU(course_search/device.py)。
 #   SEARCH_DEVICE  auto(預設):有 CUDA 且可用 VRAM >= 4 GB 才用 cuda;cuda / cpu 強制
