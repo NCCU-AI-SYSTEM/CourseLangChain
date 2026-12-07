@@ -38,8 +38,9 @@ from course_search.search_text import doc_text
 # courses must keep 中文通識 and give up the credit count (2026/11/30, r136 / r224). The assessment
 # item (不要期中考) goes before the time of day and the weekday: a course with a midterm can still be
 # attended, one at another time may clash. Hard filters (identity exclusion, eligibility blocks) and
-# the named teacher are not on the ladder and are never relaxed.
-RELAX_ORDER = ["unit", "kind", "point", "lmt_kind", "assessment", "hour_range", "weekday", "course_lang"]
+# the named teacher are not on the ladder and are never relaxed. A weekday bound to a time (slot:
+# 週五下午3點以後沒課) gives up the time first and keeps the day, which the rules also put in weekday.
+RELAX_ORDER = ["unit", "kind", "point", "lmt_kind", "assessment", "slot", "hour_range", "weekday", "course_lang"]
 ASSESSMENT = "assessment"
 
 
