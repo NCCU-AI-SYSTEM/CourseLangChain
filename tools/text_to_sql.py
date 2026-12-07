@@ -79,8 +79,12 @@ def _issue_filter(where: str, params: dict[str, Any]) -> str:
 
 
 def resolve_filter(handle: str) -> tuple[str, dict[str, Any]] | None:
-    """用代號領回 (WHERE, 參數);不是這裡發出的代號(或已被淘汰)回 None。"""
-    handle = handle.strip()
+    """用代號領回 (WHERE, 參數);不是這裡發出的代號(或已被淘汰)回 None。
+
+    頭尾的空白、引號、反引號先去掉:模型偶爾把代號寫成 `filter-…` 或 "filter-…"(p16 LOW-1)。
+    去掉之後仍要和快取裡的代號完全相同,後面接了別的字就領不到。
+    """
+    handle = handle.strip().strip("`'\"").strip()
     with _FILTER_LOCK:
         entry = _FILTER_CACHE.get(handle)
         if entry is not None:
