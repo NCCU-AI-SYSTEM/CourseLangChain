@@ -115,6 +115,55 @@ def test_a_negated_time_next_to_a_bound_slot_stays_apart():
     assert must_not == {"hour_range": [8, 9]}
 
 
+DAY = [0, 24]   # a day said without a time next to a slot: the whole day (p16 MEDIUM-2)
+
+
+def test_free_time_in_other_word_orders():
+    """p16 HIGH-1: 我 / 剛好 between the time and 沒課 is still free time, not an exclusion."""
+    for q in ("週五下午我沒課", "週五下午我也沒課", "週五下午剛好沒課", "週五下午我們都沒課"):
+        assert _ex(q) == ({"weekday": [5], "slot": [S([5], 13, 18, "within")]}, {}), (q, _ex(q))
+
+
+def test_busy_words_exclude():
+    """p16 MEDIUM-1: 要打工 / 要上班 / 要實習 / 沒空 / 有事 mark a time the student cannot attend."""
+    for q, must, must_not in [
+        ("我週五沒課但下午要打工", {"weekday": [5]}, {"hour_range": [13, 18]}),
+        ("週五下午沒課但晚上要打工", {"weekday": [5], "slot": [S([5], 13, 18, "within")]}, {"hour_range": [18, 24]}),
+        ("週五下午要打工", {}, {"slot": [S([5], 13, 18)]}),
+        ("週五下午要上班", {}, {"slot": [S([5], 13, 18)]}),
+        ("週五下午沒空", {}, {"slot": [S([5], 13, 18)]}),
+        ("週五下午有事", {}, {"slot": [S([5], 13, 18)]}),
+    ]:
+        assert _ex(q) == (must, must_not), (q, _ex(q))
+
+
+def test_a_day_without_a_time_beside_a_slot_keeps_the_whole_day():
+    """p16 MEDIUM-2: 週二下午跟週四都可以 also takes any Thursday course."""
+    for q, must in [
+        ("週二下午跟週四都可以", {"weekday": [2, 4], "slot": [S([2], 13, 18), S([4], *DAY)]}),
+        ("週三下午或週五的課", {"weekday": [3, 5], "slot": [S([3], 13, 18), S([5], *DAY)]}),
+        ("週三下午有什麼通識，週五的也可以",
+         {"weekday": [3, 5], "slot": [S([3], 13, 18), S([5], *DAY)], "kind": ["通識"]}),
+        ("週五下午沒課，週一也沒課", {"weekday": [1, 5], "slot": [S([5], 13, 18, "within"), S([1], *DAY)]}),
+    ]:
+        assert _ex(q) == (must, {}), (q, _ex(q))
+    c = extract("週二下午跟週四都可以")
+    assert satisfies(_meta((4, 9, 12)), c) and not satisfies(_meta((2, 9, 12)), c)
+    assert _want("slot", [S([4], *DAY)]) == "星期四"
+
+
+def test_morning_and_runs_of_days():
+    """p16 LOW-1, LOW-2: 上午 is a time of day; 週一三五 is three days. 週三四點 is Wednesday at 4."""
+    assert _ex("週四上午有空") == ({"weekday": [4], "slot": [S([4], 8, 12, "within")]}, {})
+    assert _ex("週一三五下午有空") == ({"weekday": [1, 3, 5], "slot": [S([1, 3, 5], 13, 18, "within")]}, {})
+    assert _ex("週二四的課") == ({"weekday": [2, 4]}, {})
+    assert _ex("週三四點的課") == ({"weekday": [3], "slot": [S([3], 16, 17)]}, {})
+    for q, want in [("十一點的課", [11, 12]), ("十二點", [12, 13]), ("下午兩點到四點", [14, 16]), ("三點的課", [15, 16])]:
+        assert extract(q).must.get("hour_range") == want, (q, extract(q).must)
+    for q in ("二十點", "三四點", "十三點"):   # not a Chinese hour the rules read; no condition
+        assert "hour_range" not in extract(q).must, (q, extract(q).must)
+
+
 # ── matching ─────────────────────────────────────────────────────────────────
 def _meta(*sessions):
     return {"sessions": [{"weekday": d, "start": a, "end": b} for d, a, b in sessions]}
