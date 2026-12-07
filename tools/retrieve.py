@@ -18,6 +18,7 @@ import time
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
+from course_search.cooldown import Cooldown as _Cooldown, iso as _iso
 from tools.course_code import is_course_id
 
 from .registry import register_tool
@@ -494,76 +495,11 @@ def _unwrap(e: BaseException):
     return e, None
 
 
-def _iso(t: float | None) -> str | None:
-    from datetime import datetime
+class Cooldown(_Cooldown):
+    """course_search.cooldown.Cooldown logging to this module (the GPU / CPU fallback's log)."""
 
-    return None if t is None else datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
-
-
-class Cooldown:
-    """After `after` runtime failures in a row, skip this engine for `seconds`; then let one
-    request try it (the others keep skipping it for one more period while it does).
-
-    _gpu_cooldown guards the GPU engine (skipped: the CPU engine answers), _cpu_cooldown the CPU
-    engine (skipped: unavailable), so a GPU that keeps running out of memory, or a CPU engine that
-    cannot load, does not cost every request a failed attempt. seconds=0 turns this off. A success
-    resets the count. Logs the start (in the caller's warning), the end and the recovery (info);
-    skipped requests only at debug. clock drives the logic (monotonic); wall only stamps the times
-    status() reports.
-    """
-
-    def __init__(self, after: int, seconds: float, clock=time.monotonic, wall=time.time, name: str = "gpu"):
-        self.after, self.seconds, self.clock, self.wall, self.name = after, seconds, clock, wall, name
-        self.failures, self.until, self.until_wall, self.skipped = 0, 0.0, None, 0
-        self.last_kind, self.last_failure_at = None, None
-        self._lock = threading.Lock()
-
-    def _tripped(self) -> bool:
-        return self.seconds > 0 and self.failures >= self.after
-
-    def acquire(self) -> bool:
-        """True: try this engine. False: cooling down, skip it."""
-        with self._lock:
-            if not self._tripped():
-                return True
-            now = self.clock()
-            if now < self.until:
-                self.skipped += 1
-                return False
-            # Cooldown over. This caller probes; pushing `until` on keeps the others off meanwhile,
-            # and if the probe ends without a verdict (a code bug), it is tried again one period later.
-            logger.info("%s cooldown over after skipping it for %d requests; trying it", self.name, self.skipped)
-            self.until, self.until_wall, self.skipped = now + self.seconds, self.wall() + self.seconds, 0
-            return True
-
-    def failed(self, kind: str) -> bool:
-        """Count a runtime failure; True when this one starts a cooldown."""
-        with self._lock:
-            self.failures += 1
-            self.last_kind, self.last_failure_at = kind, self.wall()
-            if not self._tripped():
-                return False
-            self.until, self.until_wall, self.skipped = self.clock() + self.seconds, self.wall() + self.seconds, 0
-            return True
-
-    def state(self) -> str:
-        """For the failure warning: failures=n/N, or that this failure started a cooldown."""
-        return (f"cooldown started for {self.seconds:g}s" if self._tripped()
-                else f"failures={self.failures}/{self.after}")
-
-    def succeeded(self) -> None:
-        with self._lock:
-            if self.failures:
-                logger.info("%s recovered after %d runtime failures", self.name, self.failures)
-            self.failures, self.until, self.until_wall, self.skipped = 0, 0.0, None, 0
-
-    def status(self) -> dict:
-        """For /api/health: no question text and no exception message, only the kind and times."""
-        with self._lock:
-            cooling = self._tripped() and self.clock() < self.until
-            return {"in_cooldown": cooling, "cooldown_until": _iso(self.until_wall) if cooling else None,
-                    "failures": self.failures, "fallback_after": self.after, "cooldown_seconds": self.seconds,
-                    "last_failure_kind": self.last_kind, "last_failure_at": _iso(self.last_failure_at)}
+    def __init__(self, *args, log: logging.Logger | None = None, **kwargs):
+        super().__init__(*args, log=log or logger, **kwargs)
 
 
 def _new_cooldown(name: str) -> Cooldown:
@@ -627,7 +563,8 @@ def _answered(path: str, out: str) -> str:
 
 
 def fallback_status() -> dict:
-    """For /api/health. route: what the next request uses (gpu, cpu, unavailable)."""
+    """For /api/health. route: what the next request uses (gpu, cpu, unavailable). planner: which
+    planner endpoint the next request tries (primary, fallback while the primary cools down)."""
     engine = _engine
     gpu, cpu = _gpu_cooldown.status(), _cpu_cooldown.status()
     if engine is None:
@@ -638,7 +575,15 @@ def fallback_status() -> dict:
         route = "unavailable" if cpu["in_cooldown"] else "cpu"
     return {"route": route, "primary": _path(engine) if engine is not None else None,
             "cpu_fallback": _cpu_mode(), "cpu_engine_loaded": _cpu_engine is not None,
-            "gpu": gpu, "cpu": cpu, "served": dict(_served), "last_fallback_at": _iso(_last_fallback_at)}
+            "gpu": gpu, "cpu": cpu, "served": dict(_served), "last_fallback_at": _iso(_last_fallback_at),
+            "planner": planner_status()}
+
+
+def planner_status() -> dict:
+    """The planner's endpoints (course_search.planner_route): models and counts, no host name."""
+    from course_search.planner_route import get_router
+
+    return get_router().status()
 
 
 def _log_failure(path: str, cause: BaseException, kind: str | None, then: str, state: str = "") -> None:
