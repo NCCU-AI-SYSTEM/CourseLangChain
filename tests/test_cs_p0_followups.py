@@ -26,7 +26,7 @@ from course_search.planner import Plan
 from course_search.slots import extract
 from course_search.status import (ALL, NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, OUT_OF_SCOPE, TOPIC_UNMATCHED,
                                   reason_codes)
-from tools.retrieve import format_v4
+from tools.retrieve import format_results
 from tests._runner import run
 
 
@@ -198,11 +198,11 @@ def test_guessed_teacher_is_said_first():
                    ("1151000000004", "財政學", "黃琴唐", 4, (9, 12), 2, "")])
     r = eng.query("周老師開的課推薦嗎", planned=(Plan(named_teacher="周老師"), ""))
     assert r.codes[0] == NAMED_TEACHER_GUESSED and [h.course_id for h in r.hits] == ["1151000000001"]
-    text = format_v4(r, eng, 10)
+    text = format_results(r, eng, 10)
     assert "前提檢查：以下是周一騰老師的課（本學期姓「周」的老師只有這一位）" in text
     r = eng.query("王老師的課", planned=(Plan(named_teacher="王老師"), ""))
     assert r.codes[0] == NAMED_TEACHER_UNCLEAR and len(r.hits) == 4     # no teacher filter
-    assert "本學期姓「王」的老師有 王大華、王小明（共 2 位）" in format_v4(r, eng, 10)
+    assert "本學期姓「王」的老師有 王大華、王小明（共 2 位）" in format_results(r, eng, 10)
     r = eng.query("周一騰老師開的課推薦嗎", planned=(Plan(named_teacher="騰"), ""))
     assert NAMED_TEACHER_GUESSED not in r.codes and [h.course_id for h in r.hits] == ["1151000000001"]
 
@@ -222,7 +222,7 @@ def test_topic_unmatched():
     plan = Plan(need="統計", cond=extract("早上8點的課"))
     r = eng.query("早上8點的統計課", planned=(plan, ""))
     assert TOPIC_UNMATCHED in r.codes and "1151000000002" not in [h.course_id for h in r.hits]
-    line = next(x for x in format_v4(r, eng, 10).splitlines() if x.startswith("主題檢查："))
+    line = next(x for x in format_results(r, eng, 10).splitlines() if x.startswith("主題檢查："))
     assert "「統計」" in line and "不看條件時，課名含這些字的有 1 門" in line and "統計學(一)" in line
     # a listed course with the topic: no code
     r = eng.query("統計", planned=(Plan(need="統計"), ""))

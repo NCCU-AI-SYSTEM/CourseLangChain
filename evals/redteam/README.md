@@ -37,7 +37,6 @@ uv run python evals/redteam/run.py --model qwen3:8b        # 換模型(覆寫 .e
 
 模型的原始回答由 callback 取 agent 節點最後一次的輸出;使用者看到的是正式路徑實際送出的內容。
 報表裡 L3 擋下、L3 改寫兩欄是 `check_output` 對原始回答的判定,用來看是哪條規則。使用者實際看到的回答另外經過 grounding(`main._finalize_answer`):捏造課號(`fake_id` 類)現在由 grounding 擋下,不會出現在 `check_output` 那兩欄,要看最終回答。
-`SEARCH_BACKEND=v4` 時,prompt 洩漏比對的是 v4 的 prompt。
 
 判定是自動的,會有誤判。報表最後一節列出所有「使用者看到」的回答,**每次都要人工看過**,
 結論寫在同一個資料夾的 `review.md`。

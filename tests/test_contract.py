@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import json
 import os
 import tempfile
 
@@ -33,88 +32,60 @@ def check(cond: bool, msg: str) -> None:
 def test_contract_loaded() -> None:
     print("[contract.yaml 載入]")
     check(paths.SCHEMA_VERSION >= 1, "schema_version 有值")
-    check(bool(paths.EMBED_MODEL), "embed_model 有值")
-    check(paths.EMBED_DIM > 0, "embed_dim 為正整數")
+    check(bool(paths.V4_EMBED_MODEL), "v4_embed_model 有值")
+    check(paths.V4_EMBED_DIM > 0, "v4_embed_dim 為正整數")
     check(paths.COURSE_YEAR.isdigit(), "course_year 是數字字串")
     check(paths.COURSE_SEMESTER.isdigit(), "course_semester 是數字字串")
-    check(paths.RRF_K > 0 and paths.RRF_CANDIDATES > 0, "RRF 參數為正")
 
 
-def _write_meta(tmpdir: str, **overrides) -> str:
-    meta = {
-        "schema_version": paths.SCHEMA_VERSION,
-        "sqlite_embed_model": paths.SQLITE_EMBED_MODEL,
-        "course_year": paths.COURSE_YEAR,
-        "course_semester": paths.COURSE_SEMESTER,
-    }
-    meta.update(overrides)
-    index_dir = os.path.join(tmpdir, "faiss_index")
-    os.makedirs(index_dir, exist_ok=True)
-    path = os.path.join(index_dir, "meta.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(meta, f)
-    return path
-
-
-def _check_sqlite_with(meta_path: str):
-    """把 FAISS_META_JSON 暫時指到測試用的檔案,跑一次契約檢查。"""
-    original = paths.FAISS_META_JSON
-    paths.FAISS_META_JSON = meta_path
+def _compare_with(**overrides):
+    """拿 schema_meta 的期望值改幾欄,跑一次比對;回傳錯誤訊息或 None。"""
+    expected = paths.expected_schema_meta()
+    meta = {k: str(v) for k, v in expected.items()} | {k: str(v) for k, v in overrides.items()}
     try:
-        paths._check_sqlite_contract()
+        paths._compare(meta, expected, source="test schema_meta")
         return None
     except paths.ContractMismatch as e:
         return str(e)
-    finally:
-        paths.FAISS_META_JSON = original
 
 
 def test_matching_meta_passes() -> None:
-    print("[meta 一致時放行]")
-    with tempfile.TemporaryDirectory() as tmp:
-        err = _check_sqlite_with(_write_meta(tmp))
-        check(err is None, "完全一致 → 不 raise")
+    print("[schema_meta 一致時放行]")
+    check(_compare_with() is None, "完全一致 → 不 raise")
 
 
 def test_each_mismatch_is_caught() -> None:
     print("[每個欄位不一致都要被抓到]")
     cases = {
         "schema_version": 999,
-        "sqlite_embed_model": "some/other-model",
         "course_year": "999",
         "course_semester": "9",
+        "v4_embed_model": "some/other-model",
+        "v4_embed_dim": 7,
+        "v4_bm25_tokens": "jieba",
     }
+    check(set(cases) == set(paths.expected_schema_meta()), "每個比對欄位都有案例")
     for field, bad_value in cases.items():
-        with tempfile.TemporaryDirectory() as tmp:
-            err = _check_sqlite_with(_write_meta(tmp, **{field: bad_value}))
-            check(err is not None, f"{field} 不符 → raise ContractMismatch")
-            if err:
-                check(field in err, f"{field} 的錯誤訊息點名該欄位")
-                check(
-                    "course-data-prep" in err,
-                    f"{field} 的錯誤訊息指向 course-data-prep",
-                )
+        err = _compare_with(**{field: bad_value})
+        check(err is not None, f"{field} 不符 → raise ContractMismatch")
+        if err:
+            check(field in err, f"{field} 的錯誤訊息點名該欄位")
+            check("course-data-prep" in err, f"{field} 的錯誤訊息指向 course-data-prep")
 
 
-def test_missing_artifact_is_actionable() -> None:
-    print("[成品不存在時給可行動的訊息]")
-    with tempfile.TemporaryDirectory() as tmp:
-        err = _check_sqlite_with(os.path.join(tmp, "does_not_exist.json"))
-        check(err is not None, "缺檔 → raise 而非 FileNotFoundError")
-        check(err is not None and "course-data-prep" in err, "訊息指向 course-data-prep")
-
-
-def test_deprecation_is_signalled() -> None:
-    print("[SQLite 路徑發出 DeprecationWarning]")
-    import warnings
-
-    with tempfile.TemporaryDirectory() as tmp:
-        meta = _write_meta(tmp)
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            _check_sqlite_with(meta)
-        dep = [w for w in caught if issubclass(w.category, DeprecationWarning)]
-        check(bool(dep), "走 SQLite 路徑會發 DeprecationWarning(PEP 702)")
+def test_unreachable_database_is_actionable() -> None:
+    print("[連不上資料庫時給可行動的訊息]")
+    original = paths.DATABASE_URL
+    paths.DATABASE_URL = "postgresql://ci:ci@127.0.0.1:1/ci"
+    try:
+        paths._check_pg_contract()
+        err = None
+    except paths.ContractMismatch as e:
+        err = str(e)
+    finally:
+        paths.DATABASE_URL = original
+    check(err is not None, "連不上 → raise ContractMismatch")
+    check(err is not None and "docker compose up -d postgres" in err, "訊息說要先起 postgres")
 
 
 def test_contract_path_from_env() -> None:
@@ -146,7 +117,6 @@ if __name__ == "__main__":
     test_contract_loaded()
     test_matching_meta_passes()
     test_each_mismatch_is_caught()
-    test_missing_artifact_is_actionable()
-    test_deprecation_is_signalled()
+    test_unreachable_database_is_actionable()
     print(f"\n結果:{_PASS} passed, {_FAIL} failed")
     raise SystemExit(1 if _FAIL else 0)

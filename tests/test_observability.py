@@ -418,20 +418,6 @@ def test_mcp_worker_thread_keeps_the_request_context():
     assert rid == "req-mcp-0001" and SECRET_PASSWORD not in cleaned
 
 
-def test_text_to_sql_logs_only_the_reply_length():
-    from tools.text_to_sql import _invoke_logged
-
-    class LLM:
-        def invoke(self, prompt):
-            class R:
-                content = "WHERE name LIKE '%" + SECRET_Q + "%'"
-            return R()
-
-    with Capture() as cap:
-        _invoke_logged(LLM(), "prompt", "test")
-    assert SECRET_Q not in cap.text and "WHERE" not in cap.text
-
-
 def test_sentry_init_does_not_import_the_app_agents():
     """sentry-sdk auto-enables integrations for installed packages. OpenAIAgentsIntegration
     imports a package named agents, which here is this repo's agents/ (brain_agent.py builds

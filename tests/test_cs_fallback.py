@@ -1,12 +1,12 @@
-"""SEARCH_BACKEND=v4 retrieve_tool: the GPU engine falls back to the same search on the CPU.
+"""retrieve_tool: the GPU engine falls back to the same search on the CPU.
 
     uv run python -m tests.test_cs_fallback
 
-Two tiers. v5-gpu answers as usual; a GPU failure (out of memory, a CUDA error) is answered by
-v5-cpu, the same release searched on the CPU without reranking, with the plan the GPU attempt
-already made. If v5-cpu fails too, or the failure is not a GPU one (RAM, model files, database,
+Two tiers. The GPU engine answers as usual; a GPU failure (out of memory, a CUDA error) is
+answered by the CPU engine, the same release searched without reranking, with the plan the GPU
+attempt already made. If the CPU engine fails too, or the failure is not a GPU one (RAM, model files, database,
 a code bug), the agent gets a fixed message and the details go to the log only. A cooldown keeps
-requests on v5-cpu after repeated GPU failures, and lets one request at a time try the GPU again.
+requests on the CPU after repeated GPU failures, and lets one request at a time try the GPU again.
 No database or GPU needed: the engines are stand-ins.
 """
 import asyncio
@@ -77,18 +77,18 @@ class Clock:
 
 def _setup(gpu, cpu=None, mode="lazy", gpu_cd=None, cpu_cd=None, loaded=False):
     """Install stand-ins; returns a restore function. cpu is what gpu.cpu_twin() returns."""
-    orig = (R._engine, R._cpu_engine, R._v4_cooldown, R._cpu_cooldown, R._cpu_mode, dict(R._served))
+    orig = (R._engine, R._cpu_engine, R._gpu_cooldown, R._cpu_cooldown, R._cpu_mode, dict(R._served))
     if cpu is not None and gpu is not None and gpu.twin is None:
         gpu.twin = cpu
     R._engine, R._cpu_engine = gpu, (cpu if loaded else None)
-    R._v4_cooldown = gpu_cd or R.Cooldown(after=3, seconds=0)
+    R._gpu_cooldown = gpu_cd or R.Cooldown(after=3, seconds=0)
     R._cpu_cooldown = cpu_cd or R.Cooldown(after=3, seconds=0)
     R._cpu_mode = lambda: mode
     for k in R._served:
         R._served[k] = 0
 
     def restore():
-        R._engine, R._cpu_engine, R._v4_cooldown, R._cpu_cooldown, R._cpu_mode = orig[:5]
+        R._engine, R._cpu_engine, R._gpu_cooldown, R._cpu_cooldown, R._cpu_mode = orig[:5]
         R._served.update(orig[5])
     return restore
 
@@ -103,7 +103,7 @@ def _ask(query=QUERY, top_k=5, level=logging.WARNING):
     log.setLevel(logging.DEBUG)
     log.addHandler(handler)
     try:
-        out = R._retrieve_tool_v4.invoke({"query": query, "top_k": top_k})
+        out = R.retrieve_tool.invoke({"query": query, "top_k": top_k})
     finally:
         log.removeHandler(handler)
         log.setLevel(old)
@@ -122,7 +122,7 @@ def _msgs(records, level):
     return [m for lv, m in records if lv == level]
 
 
-# ── v5-gpu -> v5-cpu ────────────────────────────────────────────────────────────
+# ── GPU -> CPU ──────────────────────────────────────────────────────────────────
 
 
 def test_gpu_out_of_memory_is_answered_by_the_cpu_engine_with_the_same_plan():
@@ -133,7 +133,7 @@ def test_gpu_out_of_memory_is_answered_by_the_cpu_engine_with_the_same_plan():
     assert R.parse_formatted_docs(out)[0]["course_id"] == COURSE.course_id
     assert gpu.calls == 1 and cpu.calls == 1 and cpu.planned == [(PLAN, "")]     # no second planner call
     warned = _msgs(records, logging.WARNING)
-    assert len(warned) == 1 and "gpu_oom" in warned[0] and "v5-gpu" in warned[0] and "v5-cpu" in warned[0], warned
+    assert len(warned) == 1 and warned[0].startswith("gpu search failed (gpu_oom") and "answering with cpu" in warned[0], warned
 
 
 def test_a_cuda_error_falls_back_and_says_the_app_may_need_a_restart():
@@ -198,7 +198,7 @@ def test_the_cpu_engine_failing_too_gives_a_fixed_message_and_logs_the_details()
         out, records = _run(gpu, cpu_side if isinstance(cpu_side, Engine) else None)
         assert out == UNAVAILABLE, out
         warned = " | ".join(_msgs(records, logging.WARNING))
-        assert "v5-cpu" in warned and ("memory" in warned or "os" in warned), warned
+        assert "cpu search failed" in warned and ("memory" in warned or "os" in warned), warned
 
 
 def test_failures_the_cpu_engine_cannot_help_with_give_the_fixed_message():
@@ -332,7 +332,7 @@ def test_a_probe_ended_by_a_code_bug_does_not_leave_the_gpu_off():
         clock.t += 61                                                    # one period later: tried again
         gpu.exc = None
         _ask()
-        assert gpu.calls == 3 and R._v4_cooldown.failures == 0
+        assert gpu.calls == 3 and R._gpu_cooldown.failures == 0
     finally:
         restore()
 
@@ -358,18 +358,18 @@ def test_status_shows_the_route_without_the_question_or_the_error():
     gpu = Engine("cuda", exc=RuntimeError("CUDA error: " + QUERY), twin=cpu)
     restore = _setup(gpu, cpu, gpu_cd=R.Cooldown(after=1, seconds=60, clock=clock, wall=wall))
     try:
-        assert R.fallback_status()["route"] == "v5-gpu"
+        assert R.fallback_status()["route"] == "gpu"
         _ask()
         s = R.fallback_status()
-        assert s["route"] == "v5-cpu" and s["primary"] == "v5-gpu" and s["cpu_engine_loaded"] is True
+        assert s["route"] == "cpu" and s["primary"] == "gpu" and s["cpu_engine_loaded"] is True
         assert s["gpu"]["in_cooldown"] and s["gpu"]["last_failure_kind"] == "cuda"
         from datetime import datetime
 
         assert datetime.fromisoformat(s["gpu"]["cooldown_until"]).timestamp() == wall.t + 60
-        assert s["served"] == {"v5-gpu": 0, "v5-cpu": 1, "unavailable": 0} and s["last_fallback_at"]
+        assert s["served"] == {"gpu": 0, "cpu": 1, "unavailable": 0} and s["last_fallback_at"]
         assert QUERY not in repr(s) and "CUDA error" not in repr(s)
         clock.t += 61
-        assert R.fallback_status()["route"] == "v5-gpu"
+        assert R.fallback_status()["route"] == "gpu"
     finally:
         restore()
 
@@ -381,14 +381,15 @@ def test_health_reports_the_fallback_state():
     gpu.bundle = SimpleNamespace(catalog=[1, 2], meta={"semester": "115-1"})
     gpu.runtime = SimpleNamespace(device="cuda", as_dict=lambda: {"device": "cuda"})
     restore = _setup(gpu)
-    orig = (app.SEARCH_BACKEND, R.get_engine)
-    app.SEARCH_BACKEND, R.get_engine = "v4", lambda: gpu
+    orig = R.get_engine
+    R.get_engine = lambda: gpu
     try:
         body = asyncio.run(app.get_health())
     finally:
-        app.SEARCH_BACKEND, R.get_engine = orig
+        R.get_engine = orig
         restore()
-    assert body["fallback"]["route"] == "v5-gpu" and body["fallback"]["gpu"]["failures"] == 0, body
+    assert body["fallback"]["route"] == "gpu" and body["fallback"]["gpu"]["failures"] == 0, body
+    assert "search_backend" not in body, body
 
 
 
@@ -396,8 +397,8 @@ def test_app_startup_loads_the_main_engine_then_the_cpu_fallback():
     import app
 
     order = []
-    orig = (app.SEARCH_BACKEND, app.check_contract, R.get_engine, R.preload_fallback)
-    app.SEARCH_BACKEND, app.check_contract = "v4", lambda: None
+    orig = (app.check_contract, R.get_engine, R.preload_fallback)
+    app.check_contract = lambda: None
     R.get_engine, R.preload_fallback = lambda: order.append("main"), lambda: order.append("cpu")
 
     async def start():
@@ -407,7 +408,7 @@ def test_app_startup_loads_the_main_engine_then_the_cpu_fallback():
     try:
         asyncio.run(start())
     finally:
-        app.SEARCH_BACKEND, app.check_contract, R.get_engine, R.preload_fallback = orig
+        app.check_contract, R.get_engine, R.preload_fallback = orig
     assert order == ["main", "cpu"], order
 
 
@@ -416,18 +417,18 @@ def test_app_startup_loads_the_main_engine_then_the_cpu_fallback():
 
 def test_fallback_settings_from_env():
     def read(**env_over):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("V4_FALLBACK_", "V4_CPU_"))} | env_over
-        return subprocess.run([sys.executable, "-c", "import paths; print(paths.V4_FALLBACK_AFTER, "
-                               "paths.V4_FALLBACK_COOLDOWN, paths.V4_CPU_FALLBACK)"],
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SEARCH_FALLBACK_", "SEARCH_CPU_"))} | env_over
+        return subprocess.run([sys.executable, "-c", "import paths; print(paths.SEARCH_FALLBACK_AFTER, "
+                               "paths.SEARCH_FALLBACK_COOLDOWN, paths.SEARCH_CPU_FALLBACK)"],
                               env=env, capture_output=True, text=True)
 
     assert read().stdout.split() == ["3", "300.0", "preload"]
-    assert read(V4_FALLBACK_AFTER="5", V4_FALLBACK_COOLDOWN="0", V4_CPU_FALLBACK="Lazy").stdout.split() == [
+    assert read(SEARCH_FALLBACK_AFTER="5", SEARCH_FALLBACK_COOLDOWN="0", SEARCH_CPU_FALLBACK="Lazy").stdout.split() == [
         "5", "0.0", "lazy"]
-    for bad in ({"V4_FALLBACK_AFTER": "0"}, {"V4_FALLBACK_COOLDOWN": "-1"}, {"V4_FALLBACK_AFTER": "x"},
-                {"V4_FALLBACK_COOLDOWN": "nan"}, {"V4_FALLBACK_COOLDOWN": "inf"}, {"V4_CPU_FALLBACK": "legacy"}):
+    for bad in ({"SEARCH_FALLBACK_AFTER": "0"}, {"SEARCH_FALLBACK_COOLDOWN": "-1"}, {"SEARCH_FALLBACK_AFTER": "x"},
+                {"SEARCH_FALLBACK_COOLDOWN": "nan"}, {"SEARCH_FALLBACK_COOLDOWN": "inf"}, {"SEARCH_CPU_FALLBACK": "legacy"}):
         r = read(**bad)
-        assert r.returncode != 0 and "V4_" in r.stderr, (bad, r.stderr[-200:])
+        assert r.returncode != 0 and "SEARCH_" in r.stderr, (bad, r.stderr[-200:])
 
 
 if __name__ == "__main__":

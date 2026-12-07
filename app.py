@@ -27,7 +27,7 @@ from tools.mcp_tools import moodle_enabled, verify_moodle_login  # noqa: E402
 from langfuse import get_client  # noqa: E402
 from langfuse.langchain import CallbackHandler  # noqa: E402
 
-from paths import SEARCH_BACKEND, USE_SQLITE, check_contract  # noqa: E402
+from paths import check_contract  # noqa: E402
 from harness import AgentFailure  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -42,17 +42,16 @@ os.environ.setdefault("LANGFUSE_SECRET_KEY", os.getenv("LANGFUSE_SECRET_KEY") or
 async def lifespan(_: FastAPI):
     """開機就驗資料契約 —— 讓它在啟動時大聲失敗,而不是等到第一個查詢才炸。
 
-    SEARCH_BACKEND=v4 時也在這裡載入 course_search(v4 schema、e5、GPU 上的重排):
+    也在這裡載入 course_search(v4 schema、e5、GPU 上的重排):
     成品與這份程式的文件文字或向量模型對不上就拒絕啟動,裝置選擇與原因寫進 log。
-    主引擎在 GPU 而且 V4_CPU_FALLBACK=preload 時,接著載入 GPU 失敗時用的 CPU 引擎;
+    主引擎在 GPU 而且 SEARCH_CPU_FALLBACK=preload 時,接著載入 GPU 失敗時用的 CPU 引擎;
     它載入失敗只記 log,不擋啟動。
     """
     check_contract()
-    if SEARCH_BACKEND == "v4":
-        from tools.retrieve import get_engine, preload_fallback
+    from tools.retrieve import get_engine, preload_fallback
 
-        get_engine()
-        preload_fallback()
+    get_engine()
+    preload_fallback()
     yield
 
 
@@ -274,17 +273,15 @@ def _require_session(session_id: str | None) -> str:
 
 @app.get("/api/health")
 async def get_health():
-    """檢索後端與實際選到的裝置(cuda / cpu)、重排開關與原因;舊路徑只回 backend。
+    """課程檢索實際選到的裝置(cuda / cpu)、重排開關與原因。
 
-    v4 另回 fallback:route 是下一個請求會走的路(v5-gpu、v5-cpu、unavailable),gpu / cpu 兩層各自的
+    fallback:route 是下一個請求會走的路(gpu、cpu、unavailable),gpu / cpu 兩層各自的
     冷卻狀態、連續失敗次數、最近一次失敗的種類與時間,各路徑服務過的請求數與最近一次退回的時間。
     只有種類與時間,不含提問內容與例外訊息。runtime 只說主引擎選了哪個裝置,目前實際走哪條路看 fallback。"""
-    if SEARCH_BACKEND != "v4":
-        return {"search_backend": SEARCH_BACKEND}
     from tools.retrieve import fallback_status, get_engine
 
     engine = get_engine()
-    return {"search_backend": SEARCH_BACKEND, "runtime": engine.runtime.as_dict(),
+    return {"runtime": engine.runtime.as_dict(),
             "courses": len(engine.bundle.catalog), "semester": engine.bundle.meta.get("semester"),
             "fallback": fallback_status()}
 
@@ -314,8 +311,6 @@ async def get_course(course_id: str):
             status_code=400,
             detail="課程代碼格式不正確,應為 13 碼(4 碼學期加 9 碼科目代號)",
         )
-    if USE_SQLITE:
-        raise HTTPException(status_code=501, detail="課程詳細資料只支援 PostgreSQL 資料庫")
     try:
         card = await asyncio.to_thread(course_info.fetch_card, course_id)
     except Exception as e:  # noqa: BLE001 — 資料庫沒開最常見,回可讀訊息而不是 500 堆疊

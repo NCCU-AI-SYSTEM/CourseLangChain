@@ -254,12 +254,12 @@ def test_stream_l2() -> None:
     from harness import EMPTY_MESSAGE, TIMEOUT_MESSAGE
     from harness.agent_wrapper import ERROR_MESSAGE, RECURSION_MESSAGE
 
-    status = {"event": "on_tool_start", "name": "text_to_sql_tool"}
+    status = {"event": "on_tool_start", "name": "retrieve_tool"}
 
     out = _collect_stream(_ScriptGraph(status, RuntimeError("postgresql://postgres:secret@db")))
     check(out[-1] == ERROR_MESSAGE, f"例外轉成友善訊息,不 raise(實際:{out})")
     check(all("secret" not in str(c) for c in out), "例外內容(連線字串)不出現在輸出")
-    check(out[0] == {"type": "status", "text": "正在解析時間條件…"}, "例外之前的進度事件照常送出")
+    check(out[0] == {"type": "status", "text": "正在查詢課程…"}, "例外之前的進度事件照常送出")
 
     class GraphRecursionError(Exception):
         pass
@@ -274,8 +274,8 @@ def test_stream_l2() -> None:
     check(out[-1] == EMPTY_MESSAGE, f"模型最後沒說話時給保底訊息,不沉默(實際:{out})")
 
     out = _collect_stream(_ScriptGraph(
-        _model_end("", tool_calls=[{"name": "text_to_sql_tool", "args": {}, "id": "c1"}]),
-        _model_end('{"weekdays_exclude": ["三"]}', node="tools"),  # text_to_sql 內部的 LLM
+        _model_end("", tool_calls=[{"name": "retrieve_tool", "args": {}, "id": "c1"}]),
+        _model_end('{"need": "統計"}', node="tools"),  # 工具內部透過 LangChain 呼叫的 LLM
         _model_end("這是最終答案"),
     ))
     check(out == ["這是最終答案"], f"工具內部 LLM 的輸出不被當成回答(實際:{out})")
@@ -315,7 +315,7 @@ def test_stream_l2_failures_reach_the_browser_as_errors() -> None:
         events = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
         return events, r.headers.get("x-request-id", "")
 
-    status = {"event": "on_tool_start", "name": "text_to_sql_tool"}
+    status = {"event": "on_tool_start", "name": "retrieve_tool"}
     cases = [
         ("例外", _ScriptGraph(status, RuntimeError("postgresql://postgres:secret@db")), 5.0,
          ERROR_MESSAGE, "RuntimeError"),

@@ -235,7 +235,7 @@ def test_fixed_event_fields_are_never_redacted():
     level/category stay as they are (GlitchTip groups and filters on them)."""
     event = {
         "level": "error", "logger": "app", "platform": "python", "environment": "production",
-        "tags": {"request_id": "req-fixed-0002", "search_backend": "v4"},
+        "tags": {"request_id": "req-fixed-0002", "route": "/api/ask"},
         "exception": {"values": [{"type": "KeyError", "module": None, "value": "'python error'",
                                   "mechanism": {"type": "logging", "handled": True}}]},
         "logentry": {"message": "agent stream failed: error", "params": []},
