@@ -51,7 +51,7 @@ ROWS = [("1151000000001", "統計學", "周大明", 1, (9, 12), 2, ""),
 def test_unknown_teacher_alone_sends_no_cards():
     eng = _engine(ROWS)
     q = "周一騰老師的課"
-    r = eng.query(q, planned=(Plan(named_teacher="騰", cond=extract(q)), ""))
+    r = eng.query(q, planned=Plan(named_teacher="騰", cond=extract(q)))
     assert r.hits == [] and r.codes[0] == NAMED_TEACHER_UNCLEAR and NO_CANDIDATES in r.codes, r.codes
     assert VAGUE not in r.codes
     text = format_results(r, eng, 10)
@@ -62,7 +62,7 @@ def test_unknown_teacher_alone_sends_no_cards():
 def test_unknown_teacher_with_a_topic_still_searches():
     eng = _engine(ROWS)
     q = "周一騰老師的統計課"
-    r = eng.query(q, planned=(Plan(need="統計", named_teacher="騰", cond=extract(q)), ""))
+    r = eng.query(q, planned=Plan(need="統計", named_teacher="騰", cond=extract(q)))
     assert r.codes[0] == NAMED_TEACHER_UNCLEAR
     ids = {h.course_id for h in r.hits}
     assert "1151000000004" in ids            # a Thursday course: no Monday filter from the name
@@ -70,11 +70,11 @@ def test_unknown_teacher_with_a_topic_still_searches():
 
 def test_premise_wording_speaks_to_the_student():
     eng = _engine(ROWS)
-    r = eng.query("周老師的課", planned=(Plan(named_teacher="周老師"), ""))
+    r = eng.query("周老師的課", planned=Plan(named_teacher="周老師"))
     assert r.codes[0] == NAMED_TEACHER_GUESSED
     text = format_results(r, eng, 10)
     assert "前提檢查：以下是周大明老師的課（本學期姓「周」的老師只有這一位）" in text
-    r = eng.query("王老師的課", planned=(Plan(named_teacher="王老師"), ""))
+    r = eng.query("王老師的課", planned=Plan(named_teacher="王老師"))
     text = format_results(r, eng, 10)
     assert "前提檢查：本學期姓「王」的老師有 王大華、王小明（共 2 位），請學生說是哪一位" in text
     assert "老師名只有" not in text

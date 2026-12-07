@@ -62,10 +62,9 @@ class Plan:
     assess_must: tuple[str, ...] = ()
     assess_not: tuple[str, ...] = ()
     seconds: float = 0.0
-    ok: bool = True
 
     @classmethod
-    def from_dict(cls, d: dict, seconds: float = 0.0, ok: bool = True) -> "Plan":
+    def from_dict(cls, d: dict, seconds: float = 0.0) -> "Plan":
         prefs = [p for p in d.get("prefs") or [] if isinstance(p, dict) and p.get("aspect") in ASPECTS
                  and p.get("want") in ("low", "high")]
         return cls(need=(d.get("need") or "").strip(), named_course=d.get("named_course") or None,
@@ -74,7 +73,7 @@ class Plan:
                                         should=sanitize(d.get("should"))),
                    prefs=prefs, intents=[i for i in d.get("intents") or [] if isinstance(i, str)],
                    assess_must=_assessment(d.get("must")), assess_not=_assessment(d.get("must_not")),
-                   seconds=seconds, ok=ok)
+                   seconds=seconds)
 
 
 def with_assessment(p: Plan, query: str) -> Plan:
