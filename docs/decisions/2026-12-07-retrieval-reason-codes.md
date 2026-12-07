@@ -1,6 +1,6 @@
 # P0-1～P0-3：檢索原因碼、前提檢查與放寬順序
 
-- 狀態：現行，之後由 #30、#32、#33 調整
+- 狀態：現行，之後由 #30、#32、#33、#37 調整
 - 日期：2026/12/07
 
 ## 背景
@@ -41,15 +41,21 @@ Brain Agent 端到端（gemma4:31b，102 次對話）：前提錯誤 16/24、條
   - 通識類別改成在時間之後才放寬，因為類別外的課不能抵那一類。
   - 只剩姓的老師名只比對姓。
   - 新增主題沒對上的提示。第一版在 114-2 發了 11 題、9 題誤發，收窄後發 3 題。
-- [#33](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/33)：老師名含 `周一` 不當星期；找不到的老師且句子沒有其他內容時不送卡片；前提行改成對學生說的話。
+- [#33](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/33)：老師名含 `周一` 不當星期；老師名去掉稱謂後只剩一個字、本學期找不到、句子沒有其他內容時不送卡片；前提行改成對學生說的話。
+- [#37](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/37)（2026/12/07 合併，b8d5966）：#33 的判斷只涵蓋單字片段。規劃器給出全名時照常搜尋，2026/12/07 21:44 部署（84abc65）後實測，找不到老師的問句仍送出 10 張無關卡片。
+  - 單字與全名兩種情況共用同一個判斷：句子除了老師以外沒有主題、課名、條件、偏好、評量要求，而且老師本學期不存在時，不搜尋、不送卡片。
+  - 句子還有其他內容時照常搜尋，不套老師過濾。
+  - 前提行改為本學期沒有找到該老師開的課。
+  - 指名多位老師而只有部分不存在時，照舊用找得到的老師過濾。
+  - 不接資料庫的測試 1205 passed、0 failed、10 skipped（PR 說明）。
 
 ## 後果與風險
 
 - 只指名課程、沒指名老師時，前提檢查要靠規劃器填課名。舊規劃器 24 題前提錯誤漏 9 題；換規劃器後的比較見[規劃器 ADR](2026-12-07-planner-single-endpoint.md)。
-- 2026/12/07 21:44 部署後實測，找不到老師的問句仍送出 10 張無關卡片，尚未修正。
+- #37 已修正找不到老師仍送卡片的問題，寫這份紀錄時還沒部署，正式環境重問未驗證。
 - 類別放寬之後，保住類別的課不一定排在前面，尚未處理。
 
 ## 相關連結
 
-- [#22](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/22)、[#30](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/30)、[#32](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/32)、[#33](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/33)
+- [#22](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/22)、[#30](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/30)、[#32](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/32)、[#33](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/33)、[#37](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/37)
 - [scheduling_test #1 失敗型題目 72 題](https://github.com/NCCU-AI-SYSTEM/scheduling_test/pull/1)
