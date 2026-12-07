@@ -136,7 +136,7 @@ def test_monday_ge_keeps_the_category():
                    ("1151000000002", "英國文學", "王小明", 1, (9, 12), 2, "")])
     # the two-course catalogue relaxes everything to reach relax_min; what matters is the order
     for q in ("星期一的外文通識", "星期一的通識"):
-        r = eng.query(q, planned=(Plan(need="", cond=extract(q)), ""))
+        r = eng.query(q, planned=Plan(need="", cond=extract(q)))
         assert r.diag.steps[0][0] == "weekday", (q, r.diag.steps)
         assert r.hits[0].course_id == "1151000000001" and r.hits[0].violated == ["must:weekday"], q
 
@@ -149,7 +149,7 @@ def test_either_category_matches():
     for q, want in (("選修或通識", {"1151000000001", "1151000000002"}),
                     ("通識或體育課", {"1151000000001", "1151000000003"}),
                     ("選修跟通識都可以", {"1151000000001", "1151000000002"})):
-        r = eng.query(q, planned=(Plan(need="", cond=extract(q)), ""))
+        r = eng.query(q, planned=Plan(need="", cond=extract(q)))
         assert {h.course_id for h in r.hits if not h.violated} == want, (q, r.hits)
 
 
@@ -196,14 +196,14 @@ def test_guessed_teacher_is_said_first():
                    ("1151000000002", "會計學", "王小明", 2, (9, 12), 2, ""),
                    ("1151000000003", "經濟學", "王大華", 3, (9, 12), 2, ""),
                    ("1151000000004", "財政學", "黃琴唐", 4, (9, 12), 2, "")])
-    r = eng.query("周老師開的課推薦嗎", planned=(Plan(named_teacher="周老師"), ""))
+    r = eng.query("周老師開的課推薦嗎", planned=Plan(named_teacher="周老師"))
     assert r.codes[0] == NAMED_TEACHER_GUESSED and [h.course_id for h in r.hits] == ["1151000000001"]
     text = format_results(r, eng, 10)
     assert "前提檢查：以下是周一騰老師的課（本學期姓「周」的老師只有這一位）" in text
-    r = eng.query("王老師的課", planned=(Plan(named_teacher="王老師"), ""))
+    r = eng.query("王老師的課", planned=Plan(named_teacher="王老師"))
     assert r.codes[0] == NAMED_TEACHER_UNCLEAR and len(r.hits) == 4     # no teacher filter
     assert "本學期姓「王」的老師有 王大華、王小明（共 2 位）" in format_results(r, eng, 10)
-    r = eng.query("周一騰老師開的課推薦嗎", planned=(Plan(named_teacher="騰"), ""))
+    r = eng.query("周一騰老師開的課推薦嗎", planned=Plan(named_teacher="騰"))
     assert NAMED_TEACHER_GUESSED not in r.codes and [h.course_id for h in r.hits] == ["1151000000001"]
 
 
@@ -220,15 +220,15 @@ def test_topic_unmatched():
     rows += [(f"11510000001{i:02d}", f"社會學{i}", "李大華", 1 + i % 5, (8, 10), 2, "") for i in range(12)]
     eng = _engine(rows)
     plan = Plan(need="統計", cond=extract("早上8點的課"))
-    r = eng.query("早上8點的統計課", planned=(plan, ""))
+    r = eng.query("早上8點的統計課", planned=plan)
     assert TOPIC_UNMATCHED in r.codes and "1151000000002" not in [h.course_id for h in r.hits]
     line = next(x for x in format_results(r, eng, 10).splitlines() if x.startswith("主題檢查："))
     assert "「統計」" in line and "不看條件時，課名含這些字的有 1 門" in line and "統計學(一)" in line
     # a listed course with the topic: no code
-    r = eng.query("統計", planned=(Plan(need="統計"), ""))
+    r = eng.query("統計", planned=Plan(need="統計"))
     assert TOPIC_UNMATCHED not in r.codes
     # no course in the catalogue has the words: wording, not a conflict with the conditions
-    r = eng.query("早上的量子力學", planned=(Plan(need="量子力學", cond=extract("早上的課")), ""))
+    r = eng.query("早上的量子力學", planned=Plan(need="量子力學", cond=extract("早上的課")))
     assert TOPIC_UNMATCHED not in r.codes
 
 
@@ -240,13 +240,13 @@ def test_topic_unmatched_misfires_from_the_r_set():
     rows = [("1151000000002", "改變世界通識講座", "王小明", 2, (13, 16), 0, "")]
     rows += [(f"11510000001{i:02d}", f"社會學{i}", "李大華", 1 + i % 5, (8, 10), 0, "") for i in range(12)]
     eng = _engine(rows)
-    r = eng.query("早上8點的通識", planned=(Plan(need="通識", cond=extract("早上8點的通識")), ""))
+    r = eng.query("早上8點的通識", planned=Plan(need="通識", cond=extract("早上8點的通識")))
     assert TOPIC_UNMATCHED not in r.codes
     eng.bundle.catalog[0].topics = ["性別議題與教育"]
-    r = eng.query("早上8點講性別議題的課", planned=(Plan(need="性別議題", cond=extract("早上8點的課")), ""))
+    r = eng.query("早上8點講性別議題的課", planned=Plan(need="性別議題", cond=extract("早上8點的課")))
     assert TOPIC_UNMATCHED not in r.codes
     # a course named with the words, outside the conditions, still fires (r122 中級法文閱讀, r160)
-    r = eng.query("早上8點的改變世界", planned=(Plan(need="改變世界 通識", cond=extract("早上8點的課")), ""))
+    r = eng.query("早上8點的改變世界", planned=Plan(need="改變世界 通識", cond=extract("早上8點的課")))
     assert TOPIC_UNMATCHED in r.codes and r.topic.terms == ["改變世界"]
 
 
@@ -262,12 +262,12 @@ def test_topic_unmatched_lows():
     for c in eng.bundle.catalog:
         c.meta["lang"] = "英文"
     # LOW-2: the planner left the language in need while the rules have it as a condition
-    r = eng.query("早上8點英文授課的課", planned=(Plan(need="英文", cond=extract("早上8點英文授課的課")), ""))
+    r = eng.query("早上8點英文授課的課", planned=Plan(need="英文", cond=extract("早上8點英文授課的課")))
     assert TOPIC_UNMATCHED not in r.codes
     # LOW-1: a course named with the topic meets every condition but is past top_k
     rows = [(f"11510000001{i:02d}", f"社會學{i}", "李大華", 1, (8, 10), 2, "") for i in range(12)]
     eng = _engine(rows + [("1151000000002", "統計學", "王小明", 1, (8, 10), 2, "")])
-    r = eng.query("早上8點的統計", top_k=3, planned=(Plan(need="統計", cond=extract("早上8點的課")), ""))
+    r = eng.query("早上8點的統計", top_k=3, planned=Plan(need="統計", cond=extract("早上8點的課")))
     assert TOPIC_UNMATCHED not in r.codes, [h.course_id for h in r.hits]
 
 

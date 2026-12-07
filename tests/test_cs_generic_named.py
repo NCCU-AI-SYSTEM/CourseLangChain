@@ -75,7 +75,7 @@ def test_no_premise_correction_for_a_subject():
     """The production question: no 統計課本學期沒有開, and the time condition applies again."""
     eng = _engine()
     plan = Plan(named_course="統計課", need="統計", cond=extract("早上8點的統計課"))
-    r = eng.query("早上8點的統計課", planned=(plan, ""))
+    r = eng.query("早上8點的統計課", planned=plan)
     assert r.plan.named_course is None and r.premise is None
     assert NAMED_COURSE_MISSING not in r.codes
     assert [h.course_id for h in r.hits][:1] == ["1151000000001"]
@@ -86,9 +86,9 @@ def test_a_named_course_the_term_lacks_still_gets_its_correction():
     eng = _engine()
     for q, named in [("民法債編總論(一) 這學期哪個老師開", "民法債編總論(一)"),
                      ("「人工智慧導論」有開嗎", "人工智慧導論"), ("電影配樂概論這堂值得修嗎", "電影配樂概論")]:
-        r = eng.query(q, planned=(Plan(named_course=named, cond=ConditionResult()), ""))
+        r = eng.query(q, planned=Plan(named_course=named, cond=ConditionResult()))
         assert r.plan.named_course == named and NAMED_COURSE_MISSING in r.codes, (q, r.codes)
-    r = eng.query("書法課有開嗎", planned=(Plan(named_course="書法課"), ""))
+    r = eng.query("書法課有開嗎", planned=Plan(named_course="書法課"))
     assert r.plan.named_course == "書法" and NAMED_COURSE_MISSING not in r.codes
 
 

@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
-import time
 from functools import cached_property
 from dataclasses import dataclass, field, replace
 
@@ -75,13 +74,13 @@ def check_semester(bundle: StructBundle, semester: str | None) -> None:
 
 
 class SearchFailed(RuntimeError):
-    """The search after the planner failed. Carries the planner's reading (plan, planner_error) so
-    the CPU engine can answer the same request without asking the planner again; the original
-    exception is __cause__ and the message is its message."""
+    """The search after the planner failed. Carries the planner's reading (plan) so the CPU engine
+    can answer the same request without asking the planner again; the original exception is
+    __cause__ and the message is its message."""
 
-    def __init__(self, plan: Plan, planner_error: str = ""):
+    def __init__(self, plan: Plan):
         super().__init__()
-        self.plan, self.planner_error = plan, planner_error
+        self.plan = plan
 
     def __str__(self) -> str:
         return str(self.__cause__) if self.__cause__ is not None else "search failed"
@@ -107,7 +106,6 @@ class Result:
     plan: Plan
     hits: list[Hit]
     notice: str          # e.g. 黃琴唐、徐漢陽 這學期沒開統計學 (named_teacher_missing)
-    planner_error: str   # the planner reply failed; the search ran on the raw query and the rules
     codes: list[str] = field(default_factory=list)     # course_search.status reason codes
     premise: Premise | None = None                     # None when nothing was named
     diag: SearchDiag | None = None                     # the relaxation ladder's counts
@@ -224,33 +222,28 @@ class CourseSearch:
         i = self.pos.get(course_id)
         return self.search_impl.assess[i] if i is not None else None
 
-    def plan(self, text: str) -> tuple[Plan, str]:
-        """The planner's reading of the sentence and, if the planner failed, why (else "")."""
-        t0 = time.monotonic()
-        plan, res = plan_open(text, self.planner_model, self.units)
-        # An endpoint that answers without JSON leaves res.error empty; it failed all the same.
-        planner_error = "" if plan.ok else (res.error or "unparseable reply")
-        if planner_error:   # the reason stays in the log; the student only sees 規劃器沒有回應
-            logger.warning("planner failed after %.1fs, searching the raw query and rules: %s",
-                           time.monotonic() - t0, planner_error)
-        return plan, planner_error
+    def plan(self, text: str) -> Plan:
+        """The planner's reading of the sentence. Raises PlannerBusy / PlannerUnavailable
+        (course_search.planner_gate) when the planner cannot give one: nothing is searched then."""
+        plan, _ = plan_open(text, self.planner_model, self.units)
+        return plan
 
     def query(self, text: str, top_k: int = 10, profile: dict | None = None,
-              planned: tuple[Plan, str] | None = None) -> Result:
+              planned: Plan | None = None) -> Result:
         """profile: CourseLangChain's de-identified session profile, or None (no identity filter).
-        planned: (plan, planner_error) from an earlier attempt at this request; skips the planner.
+        planned: the plan from an earlier attempt at this request; skips the planner.
 
-        A failure after the planner (identity, encoder, reranker: the GPU work) is raised as
-        SearchFailed with the plan attached."""
-        plan, planner_error = planned if planned is not None else self.plan(text)
+        A planner failure is raised as is (PlannerFailure). A failure after the planner (identity,
+        encoder, reranker: the GPU work) is raised as SearchFailed with the plan attached."""
+        plan = planned if planned is not None else self.plan(text)
         # 統計課 is a topic: no named lookup, no premise check (production 2026/12/07)
         plan = vet_named(plan, text, self.named_keys)
         plan, guess = resolve_teacher(plan, self.teacher_set, text)
         if guess is not None and guess.chosen is None and not guess.candidates and is_vague(plan):
             # 周一騰老師的課: no such teacher this term and nothing else to search by. Searching would
             # send cards of arbitrary courses (pF 2026/12/07: 10 Monday courses), so nothing is listed.
-            codes = reason_codes(plan, 0, [], [NAMED_TEACHER_UNCLEAR], planner_error, query=text)
-            return Result(plan, [], "", planner_error, codes, None, SearchDiag(), [], guess, None)
+            codes = reason_codes(plan, 0, [], [NAMED_TEACHER_UNCLEAR], query=text)
+            return Result(plan, [], "", codes, None, SearchDiag(), [], guess, None)
         try:
             sp = from_session_profile(profile) if profile else None
             identity = None
@@ -267,14 +260,13 @@ class CourseSearch:
                 expansions = list(getattr(self.search_impl, "last_expansions", []))
                 named_course, forms, num = self.search_impl.named_target(plan)
         except Exception as e:
-            raise SearchFailed(plan, planner_error) from e
+            raise SearchFailed(plan) from e
         premise = self._premise(plan, named_course, forms, num)
         teacher = [] if guess is None else [NAMED_TEACHER_GUESSED if guess.chosen else NAMED_TEACHER_UNCLEAR]
         topic = self._topic_check(plan, hits, expansions)
         codes = reason_codes(plan, len(hits), [d for d, _ in diag.steps],
-                             teacher + (premise.codes() if premise else []), planner_error, topic is not None,
-                             query=text)
-        return Result(plan, hits, notice, planner_error, codes, premise, diag, expansions, guess, topic)
+                             teacher + (premise.codes() if premise else []), topic is not None, query=text)
+        return Result(plan, hits, notice, codes, premise, diag, expansions, guess, topic)
 
     def _premise(self, plan: Plan, named_course, forms, num) -> Premise | None:
         """The premise check; a bug in it is logged and the search answers without it."""
