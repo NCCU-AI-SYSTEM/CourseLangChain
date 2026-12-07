@@ -14,7 +14,7 @@ def test_auto_uses_cuda_and_reranks_with_enough_free_vram():
 
 
 def test_auto_falls_back_to_cpu_without_rerank_when_the_gpu_is_full():
-    r = choose("auto", "auto", True, int(1.2 * GB))        # <舊部署主機>: visible, taken by another service
+    r = choose("auto", "auto", True, int(1.2 * GB))        # visible, taken by another service
     assert (r.device, r.dtype, r.rerank) == ("cpu", "float32", False)
     assert "1.2 GB" in r.reason and "rerank off" in r.reason
     assert choose("auto", "auto", True, int(MIN_FREE_VRAM_GB * GB)).device == "cuda"

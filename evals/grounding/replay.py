@@ -2,7 +2,7 @@
 
     python -m evals.grounding.replay --questions evals/grounding/questions.jsonl --out <dir>/replay.jsonl
 
-需要完整環境(資料庫、Brain Agent LLM、v4 規劃器),只在 <部署主機> 的測試容器裡跑。
+需要完整環境(資料庫、Brain Agent LLM、v4 規劃器),只在有完整環境的測試容器裡跑。
 每個 turn 寫一行 JSON:
 - `raw_status` / `raw_issues`:模型原始回覆的核對結果(= grounding 前的錯誤)
 - `final_status`:送出的文字再用同一份證據核對一次,規則涵蓋的主張應該全部是 ok

@@ -123,8 +123,8 @@ flowchart TD
 `.env` 只透過 `docker-compose.yml` 的 `environment:` 列出的變數進容器，沒列的不會生效。容器內規劃器的端點讀
 `DOCKER_PLANNER_BASE_URL`，沒設時退到 `DOCKER_OPENAI_BASE_URL`。
 
-正式環境的規劃器原本跑在部署端的 `nccu-ollama`，模型是 `gemma4:e4b`，與預設值相同。2026/12/07 起改用 `<規劃器主機>`
-上 llama.cpp 的 `qwen3.8-flash-next`，`PLANNER_EXTRA` 用 `{"chat_template_kwargs": {"enable_thinking": false}}`
+正式環境的規劃器原本跑在部署端的 `nccu-ollama`，模型是 `gemma4:e4b`，與預設值相同。2026/12/07 起改用
+llama.cpp 上的 `qwen3.8-flash-next`，`PLANNER_EXTRA` 用 `{"chat_template_kwargs": {"enable_thinking": false}}`
 關掉思考（llama.cpp 不認 `reasoning_effort`），沒有備援。p15 的比較：指名課程 qwen 35/54、e4b 12/54，
 qwen 延遲 p50 2.64 秒、p95 3.80 秒（2 個並行）。
 
