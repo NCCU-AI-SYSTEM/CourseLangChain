@@ -31,8 +31,31 @@ _CLAUSE = re.compile(r"[，,。；;、？?！!]")
 _CODE = r"[1-8A-HCD]{1,5}"
 _DAY_WORD = re.compile(rf"(?:週|周|星期|禮拜)([{DAYS}天])(?:(?:到|至|~|-)(?:週|周|星期|禮拜)?([{DAYS}天]))?")
 _NOT_CREDIT = r"(?!\d)(?!\s*學分)"   # 週五 2 學分 is a credit count, not period 2
-_DAY_CODE = re.compile(rf"(?<![大第])([{DAYS}])\s?({_CODE}){_NOT_CREDIT}")
-_WORD_CODE = re.compile(rf"(?:早上|中午|下午|晚上)\s?({_CODE}){_NOT_CREDIT}")
+_NOT_CLOCK = r"(?!\s*[點時:：])"     # 星期一8點, 早上8點 are clock hours, not period 8 (2026/12/07)
+_DAY_CODE = re.compile(rf"(?<![大第])([{DAYS}])\s?({_CODE}){_NOT_CREDIT}{_NOT_CLOCK}")
+_WORD_CODE = re.compile(rf"(?:早上|中午|下午|晚上)\s?({_CODE}){_NOT_CREDIT}{_NOT_CLOCK}")
+# Clock hours: 早上8點, 下午3點半, 晚上七點, 8:30, 8點到10點, 下午3到5點, 3點以後. A number before 節
+# stays a period (第8節). 第1點 / 差1點 / 2點學分 / 3時數 / 8點檔 / 點名 are not times (p16, 2026/12/07).
+_PART = r"早上|上午|中午|下午|傍晚|晚上"
+_NUM = r"(?<![\d.])\d{1,2}|[一二兩三四五六七八九十]{1,3}"
+_LINK = r"\s?(?:到|至|~|～|-|－)\s?"
+_AFTER = ("以後", "之後", "後")
+_BEFORE = ("以前", "之前", "前")
+# 前面 / 後面 / 後來 / 後悔 are not 以前 / 以後 (p16 round 2 MEDIUM-A); 3點前後 is about 3 (round 3 LOW-C)
+_REL = r"以後|之後|以前|之前|後(?!面|來|悔|方|天)|前(?!面|方|天|幾|後)"
+
+
+def _time(n: int, unit_required: bool) -> str:
+    unit = rf"(?:[點時](?P<half{n}>半)?(?!檔|名|數|學分)|[:：](?P<min{n}>[0-5]\d))"
+    return (rf"(?:(?P<part{n}>{_PART})\s?)?(?<![第差缺剩])(?P<h{n}>{_NUM})\s?"
+            rf"{unit}{'' if unit_required else '?'}")
+
+
+# 下午3到5點, 3-5點: in a range only the end needs 點 (p16 HIGH-1)
+_CLOCK_RANGE = re.compile(_time(1, False) + _LINK + _time(2, True))
+_CLOCK_ONE = re.compile(_time(1, True) + rf"(?P<rel>{_REL})?")
+_FIRST_HOUR, _LAST_HOUR = 6, 22    # period A starts 06, H ends 22 (course_search.time_parser)
+_ZH_NUM = {**{c: i for i, c in enumerate("一二三四五六七八九", 1)}, "兩": 2}
 _LETTERS = re.compile(r"(?<![A-Za-z])([A-H]{2,})(?![A-Za-z])")
 _NODE = re.compile(rf"({_CODE})\s?節")
 _POINT = re.compile(r"(?<![\d.])([1-3一二三])\s*學分")
@@ -48,6 +71,81 @@ _EN = re.compile(r"英文授課|英語授課|全英|EMI")
 
 def _day(ch: str) -> int:
     return 7 if ch == "天" else DAYS.index(ch) + 1
+
+
+def _number(text: str) -> int | None:
+    if text.isdigit():
+        return int(text)
+    if text == "十":
+        return 10
+    if text.startswith("十"):                                   # 十一, 十二
+        return 10 + _ZH_NUM.get(text[1:], 0) if len(text) == 2 else None
+    if len(text) == 1:
+        return _ZH_NUM.get(text)
+    return None
+
+
+def _clock(part: str | None, h: int) -> int | None:
+    """24-hour start hour. Without a part of day:
+    - 1-6 is afternoon or evening: no class starts at 1-6 a.m. (NCCU periods run 06-22);
+    - 7-12 is read as written. 7 could be period B (07:10) or F (19:10); it is kept as written like
+      8-11 rather than guessed, and students asking about the evening say 晚上 (p16 LOW-3, lead p8);
+    - 13-23 is already a 24-hour clock."""
+    if not 0 < h <= 23:
+        return None
+    if part in ("早上", "上午"):
+        return h if h <= 12 else None
+    if part == "中午":
+        return h if h == 12 else (h + 12 if h <= 2 else None)
+    if part in ("下午", "傍晚", "晚上"):
+        return h + 12 if h < 12 else (h if h > 12 else None)
+    return h + 12 if h <= 6 else h
+
+
+def _hour(m: re.Match, n: int, part: str | None) -> int | None:
+    h = _number(m.group(f"h{n}"))
+    return _clock(part, h) if h is not None else None
+
+
+def _start(m: re.Match, n: int, part: str | None, in_range: bool = False) -> int | None:
+    if part is None and m.group(f"h{n}") == "一" and not in_range:
+        return None          # 輕鬆一點, 少一點, 一點點 mean "a bit" (p16 LOW-4); 一點到三點 is a time
+    start = _hour(m, n, part)
+    # no class starts before 06 or at 22 or later: such a time adds no condition (p16 round 2 HIGH-A)
+    return start if start is not None and _FIRST_HOUR <= start < _LAST_HOUR else None
+
+
+def _rounds_up(m: re.Match, n: int) -> bool:
+    """半 or minutes past the hour: a range ending there runs into the next hour."""
+    return bool(m.group(f"half{n}")) or bool(m.group(f"min{n}") and int(m.group(f"min{n}")) > 0)
+
+
+def _range_hours(m: re.Match) -> tuple[int, int] | None:
+    """8點到10點 -> 8-10; 下午3到5點 -> 15-17; an end not after the start, with no part of day, is
+    the afternoon (10點到2點 -> 10-14); 11點半 as an end -> 12. Only the start must fall in class
+    hours; the end is cut to 22, where period H ends (晚上9點到11點 -> 21-22, p16 round 3 HIGH-B)."""
+    start = _start(m, 1, m.group("part1"), in_range=True)
+    end = _hour(m, 2, m.group("part2") or m.group("part1"))
+    if start is None or end is None:
+        return None
+    up = 1 if _rounds_up(m, 2) else 0
+    if end + up <= start and m.group("part2") is None and end + 12 <= 24:   # 11點到11點半 stays 11-12
+        end += 12
+    end = min(end + up, _LAST_HOUR)
+    return (start, end) if end > start else None
+
+
+def _one_hours(m: re.Match) -> tuple[int, int] | None:
+    """One time is the hour it falls in (8點半 -> 8-9); 以後 runs to the last period, 以前 from the first."""
+    start = _start(m, 1, m.group("part1"))
+    if start is None:
+        return None
+    rel = m.group("rel")
+    if rel in _AFTER and start < _LAST_HOUR:
+        return start, _LAST_HOUR
+    if rel in _BEFORE:
+        return (_FIRST_HOUR, start) if start > _FIRST_HOUR else None   # 6點以前: no class, no condition
+    return start, start + 1
 
 
 def _code_range(code: str) -> tuple[int, int] | None:
@@ -71,18 +169,32 @@ def _mentions(text: str) -> list[tuple[int, int, dict]]:
         b = _day(m.group(2)) if m.group(2) else a
         out.append((m.start(), m.end(), {"weekday": list(range(min(a, b), max(a, b) + 1))}))
     coded: list[tuple[int, int]] = []
+    # clock times first, ranges before single times: 早上8點 must not reach the period-code patterns.
+    # A clock expression outside class hours (晚上11點, 晚上10點以後) adds no condition and hides its
+    # 早上 / 晚上 too: read as the whole evening, 晚上10點以後不要排課 became "evening only" and
+    # 不要晚上11點的課 "no evening at all" (p16 round 2 HIGH-A).
+    clock_spans: list[tuple[int, int]] = []
+    for pat, hours in ((_CLOCK_RANGE, _range_hours), (_CLOCK_ONE, _one_hours)):
+        for m in pat.finditer(text):
+            if any(s < m.end() and m.start() < e for s, e in clock_spans):
+                continue
+            clock_spans.append((m.start(), m.end()))
+            rng = hours(m)
+            if rng is not None:
+                out.append((m.start(), m.end(), {"hour_range": list(rng)}))
+                coded.append((m.start(), m.end()))
     for pat, day_group, code_group in ((_DAY_CODE, 1, 2), (_WORD_CODE, None, 1), (_LETTERS, None, 1),
                                        (_NODE, None, 1)):
         for m in pat.finditer(text):
             rng = _code_range(m.group(code_group))
-            if rng is None:
+            if rng is None or any(s < m.end() and m.start() < e for s, e in clock_spans):
                 continue
             slots = {"hour_range": list(rng)}
             if day_group:
                 slots["weekday"] = [_day(m.group(day_group))]
             out.append((m.start(), m.end(), slots))
             coded.append((m.start(), m.end()))
-    taken = list(coded)
+    taken = list(coded) + clock_spans
     for word, rng in TIME_WORDS:   # 早八 before 早上; a word inside a coded span (中午 56) is not read twice
         for m in re.finditer(word, text):
             if not any(s <= m.start() < e for s, e in taken):
