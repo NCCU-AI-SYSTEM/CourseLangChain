@@ -55,6 +55,51 @@ def test_failure_is_a_result_not_an_exception():
     assert res.content == "" and "connection refused" in res.error
 
 
+def test_failure_kind_names_the_failure_without_its_text():
+    """planner_route routes and logs by kind; the error text may hold a host name."""
+    import socket
+    import urllib.error
+
+    cases = [(TimeoutError("timed out"), "timeout"), (socket.timeout("timed out"), "timeout"),
+             (urllib.error.URLError(TimeoutError("timed out")), "timeout"),
+             (urllib.error.URLError(ConnectionRefusedError(61, "refused")), "connection"),
+             (ConnectionResetError(54, "reset"), "connection"),
+             (urllib.error.URLError(socket.gaierror(8, "nodename nor servname")), "connection"),
+             (urllib.error.HTTPError("http://x", 503, "busy", {}, None), "http_503"),
+             (json.JSONDecodeError("x", "y", 0), "error")]
+    for exc, kind in cases:
+        def fail(req, timeout, exc=exc):
+            raise exc
+
+        orig = urllib.request.urlopen
+        urllib.request.urlopen = fail
+        try:
+            res = L.chat("m", [{"role": "user", "content": "q"}], retries=0)
+        finally:
+            urllib.request.urlopen = orig
+        assert res.kind == kind and res.error, (exc, res.kind)
+
+
+def test_endpoint_arguments_override_the_planner_settings():
+    sent = {}
+
+    def fake(req, timeout):
+        sent["url"], sent["body"], sent["headers"] = req.full_url, json.loads(req.data), dict(req.header_items())
+        sent["timeout"] = timeout
+        return _Resp(json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode())
+
+    orig = urllib.request.urlopen
+    urllib.request.urlopen = fake
+    try:
+        res = L.chat("qwen", [{"role": "user", "content": "q"}], timeout=8.0, base_url="http://other.local/v1",
+                     api_key="k2", extra={"chat_template_kwargs": {"enable_thinking": False}})
+    finally:
+        urllib.request.urlopen = orig
+    assert sent["url"] == "http://other.local/v1/chat/completions" and sent["headers"]["Authorization"] == "Bearer k2"
+    assert sent["body"]["chat_template_kwargs"] == {"enable_thinking": False} and "reasoning_effort" not in sent["body"]
+    assert 7 < sent["timeout"] <= 8.0 and res.kind == "" and not res.error
+
+
 def test_request_timeout_comes_from_PLANNER_TIMEOUT():
     seen = {}
 

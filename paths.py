@@ -92,8 +92,9 @@ DATABASE_URL = os.getenv(
 
 
 def _positive(name: str, default: str, cast, allow_zero: bool = False):
-    """A numeric env setting; a value that is not a number, or is out of range, refuses to start."""
-    raw = os.getenv(name, default)
+    """A numeric env setting; a value that is not a number, or is out of range, refuses to start.
+    Empty means the default: compose passes ${X:-} for a variable missing from .env."""
+    raw = os.getenv(name) or default
     try:
         value = cast(raw)
     except ValueError:
@@ -103,16 +104,47 @@ def _positive(name: str, default: str, cast, allow_zero: bool = False):
     return value
 
 
+def _json_dict(name: str, default: str) -> dict:
+    """A JSON-object env setting (extra request fields); anything else refuses to start."""
+    raw = os.getenv(name) or default
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{name}={raw!r}: not JSON ({e})") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"{name}={raw!r}: expected a JSON object")
+    return value
+
+
 # 規劃器:小模型,只填主題、指名、系所、偏好、意圖(course_search/planner_open.py)。
+# 主要端點 PLANNER_*,備援端點 PLANNER_FALLBACK_*(course_search/planner_route.py)。主要逾時、出錯或
+# 回傳沒有 JSON 時,同一個請求改送備援;PLANNER_FALLBACK_MODEL 空白就沒有備援,跟以前一樣只有一個端點。
 # 端點預設跟 Brain Agent 同一個(OpenAI 相容);LiteLLM 要多加一條這個模型的路由。
 PLANNER_MODEL = os.getenv("PLANNER_MODEL", "gemma4:e4b")
 PLANNER_BASE_URL = os.getenv("PLANNER_BASE_URL", OPENAI_BASE_URL)
 PLANNER_API_KEY = os.getenv("PLANNER_API_KEY", OPENAI_API_KEY or "")
 # 併進請求本體的欄位。預設關掉 thinking(PORTING.md §5 量過 Ollama /v1 的 reasoning_effort: none)。
-PLANNER_EXTRA: dict = json.loads(os.getenv("PLANNER_EXTRA") or '{"reasoning_effort": "none"}')
-# 規劃器一次請求最多等幾秒(含 429 重試),逾時就只用原句與規則搜尋。只管規劃器;
-# Brain Agent 走 utils/llm.py,不受影響。端點卡住(例如 docker pause)時,這就是使用者多等的時間。
+# llama.cpp(qwen)不認 reasoning_effort,要用 {"chat_template_kwargs": {"enable_thinking": false}}。
+PLANNER_EXTRA: dict = _json_dict("PLANNER_EXTRA", '{"reasoning_effort": "none"}')
+# 規劃器一次請求最多等幾秒(含 429 重試)。只管規劃器;Brain Agent 走 utils/llm.py,不受影響。
+# 沒有備援時,逾時就只用原句與規則搜尋;端點卡住(例如 docker pause)時,這就是使用者多等的時間。
+# 主要是 qwen 時建議 8(p15 量到 p95 3.8 秒),逾時後還有備援的時間。
 PLANNER_TIMEOUT: float = _positive("PLANNER_TIMEOUT", "20", float)
+
+# 備援端點。空字串等於沒設(compose 對 .env 沒寫的變數傳 ${X:-}):URL 與 key 跟 Brain Agent 同一個。
+PLANNER_FALLBACK_MODEL = (os.getenv("PLANNER_FALLBACK_MODEL") or "").strip()
+PLANNER_FALLBACK_BASE_URL = os.getenv("PLANNER_FALLBACK_BASE_URL") or OPENAI_BASE_URL
+PLANNER_FALLBACK_API_KEY = os.getenv("PLANNER_FALLBACK_API_KEY") or OPENAI_API_KEY or ""
+PLANNER_FALLBACK_EXTRA: dict = _json_dict("PLANNER_FALLBACK_EXTRA", '{"reasoning_effort": "none"}')
+PLANNER_FALLBACK_TIMEOUT: float = _positive("PLANNER_FALLBACK_TIMEOUT", "20", float)
+# 同時送給主要端點的請求上限。滿了先等 PLANNER_QUEUE_WAIT 秒,等不到空位就改送備援(沒有備援時等到
+# PLANNER_TIMEOUT)。滿載不算主要端點失敗,不會觸發冷卻。
+PLANNER_MAX_CONCURRENT: int = _positive("PLANNER_MAX_CONCURRENT", "2", int)
+PLANNER_QUEUE_WAIT: float = _positive("PLANNER_QUEUE_WAIT", "1", float, allow_zero=True)
+# 主要端點連續失敗 PLANNER_COOLDOWN_AFTER 次後,PLANNER_COOLDOWN 秒內直接走備援;冷卻結束只放一個請求
+# 去試。PLANNER_COOLDOWN=0 關掉冷卻。沒有備援時不冷卻(沒有別人能回答)。
+PLANNER_COOLDOWN_AFTER: int = _positive("PLANNER_COOLDOWN_AFTER", "3", int)
+PLANNER_COOLDOWN: float = _positive("PLANNER_COOLDOWN", "60", float, allow_zero=True)
 
 # GPU 優先、沒有可用 VRAM 才退回 CPU(course_search/device.py)。
 #   SEARCH_DEVICE  auto(預設):有 CUDA 且可用 VRAM >= 4 GB 才用 cuda;cuda / cpu 強制

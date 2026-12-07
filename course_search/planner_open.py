@@ -6,12 +6,14 @@ fields and the model no longer has to write them. Both halves of planner latency
 prefill (fewer prompt tokens) and decode (no must / must_not objects).
 
 From scheduling_test v5.0（2dd2834） src/v5/planner_open.py, unchanged except that the call goes
-through the OpenAI-compatible endpoint (course_search.llm), as every LLM call in this repo does.
+through the OpenAI-compatible endpoint (course_search.llm), as every LLM call in this repo does, and
+the primary / fallback router (course_search.planner_route) picks the endpoint.
 """
 
 from __future__ import annotations
 
-from course_search.llm import ChatResult, chat, parse_json_object
+from course_search import planner_route
+from course_search.llm import ChatResult, parse_json_object
 from course_search.condition_result import ConditionResult
 from course_search.planner import ASPECTS, Plan, grounded_prefs, with_assessment
 from course_search.slots import clean_units, extract
@@ -93,6 +95,9 @@ def to_plan(d: dict | None, query: str, units: set[str], seconds: float) -> Plan
 
 
 def plan_open(query: str, model: str, units: set[str], options: dict | None = None) -> tuple[Plan, ChatResult]:
-    res = chat(model, [{"role": "user", "content": OPEN_PROMPT.replace("{query}", query)}], fmt=OPEN_SCHEMA,
-               options=options)
+    """model is the primary endpoint's; when it cannot answer, planner_route sends the same prompt to
+    the fallback endpoint (its own model). options are Ollama-only and have no effect here."""
+    routed = planner_route.get_router().chat(
+        [{"role": "user", "content": OPEN_PROMPT.replace("{query}", query)}], fmt=OPEN_SCHEMA, model=model)
+    res = routed.result
     return to_plan(parse_json_object(res.content), query, units, res.seconds), res
