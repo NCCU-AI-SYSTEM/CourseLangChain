@@ -29,3 +29,6 @@ db/releases/
 contract.yaml.prev
 contract.yaml.tmp
 contract.yaml.rollback
+
+# 紅隊評測的實跑結果(evals/redteam/run.py 的預設輸出),只留在本機
+evals/redteam/reports/
