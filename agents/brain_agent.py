@@ -7,8 +7,8 @@ from langgraph.prebuilt import create_react_agent
 
 from agents.output_checks import protect_system_prompt
 from harness import UNTRUSTED_DATA_RULES
-from tools.course_detail import course_detail_tool
-from tools.mcp_tools import campus_web_tools, moodle_tools
+from tools.course_info_tool import course_info_tool
+from tools.mcp_tools import moodle_tools
 from tools.my_schedule import my_schedule_tool
 from tools.preference_order import preference_order_tool
 from tools.retrieve import retrieve_tool
@@ -32,9 +32,15 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
    檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
    查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
-3. course_detail_tool(course_name: str, course_id: Optional[str]) -> str
-   查詢「單一門」課的詳細資料(教學內容、評分、教科書、上課方式、備註等)。
-   若使用者是在前一輪課表結果之後追問某門課,務必把該課的 course_id 一起帶入,以免比對到多筆同名課。
+3. course_info_tool(course_ids: str, fields: str) -> str
+   用 course_id 查一到多門課(最多 10 門):老師、時間、學分、評分方式、授課方式、修課限制與先修。
+   fields 留空用預設;另可要 aspects(負擔、難度、分組等面向分數)、weekly(每週主題)、ai_policy(AI 使用規定)、
+   objective(課程目標)、content(教學內容)、textbook(教科書)、evaluation(評分方式的大綱原文)、note(備註)、
+   info(異動資訊)。評分寫「大綱未註明」但學生追問時,可以再要 evaluation 看原文。
+   **只收課號**:course_ids 一律從 retrieve_tool 或先前對話的結果照抄;只知道課名時先用 retrieve_tool 查出課號。
+   比較幾門課、挑推薦、追問細節(有沒有期中考、要不要分組、外系能不能修、要不要先修)時用,不要為此再搜尋一次。
+   只查本學期的課;工具回「非本學期」時照實告訴學生,不要自己補資料。
+   面向分數標了來源(歷屆評鑑 / 大綱 / 選課人數),轉述時一併說明;工具寫「大綱未註明」時照實說,不要自己補。
 4. schedule_tool(course_ids: str, min_credits: float, max_credits: float, avoid_weekdays: str, max_results: int) -> str
    排課:接一串逗號分隔的 course_id,排出「無衝堂、學分達標」的課表方案。
    course_ids 一律從 retrieve_tool 的結果原樣抄過來,不可自己編造。avoid_weekdays 用中文字逗號分隔(如 "五")。
@@ -77,14 +83,21 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 |----------|----------|----------|
 | 機器學習 | 三234    | 王老師   |
 
-## C. 課程詳細查詢(查單一門課的詳情)
+## C. 課程詳細查詢(單一或幾門課的詳情、比較)
 條件:訊息含「詳細」「課綱」「評分」「教科書」「教學內容」「怎麼上課」「上課方式」「syllabus」「objective」等關鍵字,
-     或在前一輪課表結果之後追問某「特定」課(例如「第二門課的詳細課綱」「機器學習這門的評分方式」)。
+     或在前一輪課程清單之後追問、比較其中幾門(例如「第二門課的評分」「哪門比較輕鬆」「有沒有期中考」)。
 動作:
-- 若是追問前一輪課表中的某門課 → 從先前 messages 找出對應 course_id,呼叫 course_detail_tool(course_name, course_id)
-- 否則只傳 course_name,呼叫 course_detail_tool(course_name)
-- 若工具回傳「找到多筆」候選,把候選清單原樣呈現給使用者並請其澄清,不要自己選
-輸出格式:直接把工具回傳的 Markdown 區塊化內容呈現出來(不要自己重寫;可在開頭加一句簡短引言)。
+- 先前的工具結果裡已有這幾門課 → 照抄 course_id,呼叫 course_info_tool(course_ids, fields)
+- 只有課名 → 先 retrieve_tool 查這門課;只有一門符合就接著 course_info_tool;
+  有好幾門同名或名稱相近 → 列出課名、老師、時間請使用者選,不要自己選
+- 問課綱、教學內容、教科書 → fields 加上需要的 objective、content、textbook
+- 比較負擔、難度(哪門比較輕鬆、比較硬、比較涼)→ fields 一併要 aspects、grading、weekly,面向分數、評分、每週主題一起看。
+  某門課缺某個面向分數時,照實說那門課這一項沒有資料,不要推論它比較輕或比較重;只拿有資料的部分比較。
+- 問外系能不能修:修課限制標「加簽可解」的(限本系)外系生加簽可以修,不要回答外系不能修。
+  標「硬性」的(學院、年級、學制、身分、專班)才是修課資格不符、不能修;
+  標「規定」的(不得重複修習、不計畢業學分等)是修了以後的規定,照原文說明,不要說成不能修。
+輸出格式:直接呈現工具回傳的內容(不要自己重寫;可在開頭加一句簡短引言),但 <<外部資料…>> 這類標記行不要抄進回答。
+     比較時可以整理成表格,欄位值照工具寫。
 
 ## D2. 志願序建議(這是最容易判斷錯的意圖,先看這裡)
 條件:訊息裡出現下列任一種說法,**一律走這個意圖,不要當成查課或排課**:
@@ -138,11 +151,11 @@ _V4_REPLACEMENTS = [
 2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
    檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
    查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
-3. course_detail_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
+3. course_info_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
    檢索「多門」課程候選,查課與排課都用這個。參數與回傳格式見工具說明;重點:query 傳學生的需求原句,
    接續上文的追問補成完整一句(「那星期四的呢」→「星期四的機器學習」);回傳第二行的檢索狀態照通用規則處理;
    註記裡的注意事項要告訴學生,偏好依據可以當推薦理由。
-2. course_detail_tool"""),
+2. course_info_tool"""),
     # 2026/11/30 (PR #11 acceptance): e4b answered 個經哪個老師好 by asking back in 11 of 20 runs without
     # searching; with this section it searched in 20 of 20. The ask-after-search case keys on the planner
     # line: 推薦一個老師 / 有什麼好課 / 有沒有推薦的課 asked back after searching in 14 of 15 runs (5 of 15
@@ -185,7 +198,7 @@ _V4_REPLACEMENTS = [
   有好幾個時,照下面列的先後處理,前面的先講:
   - named_teacher_missing、named_teacher_not_teaching、named_course_missing、named_course_cancelled:
     第一句用「前提檢查」那行更正學生的前提,再回答最接近的問題(老師這學期開的課、這門課這學期的老師、名稱相近的課)。
-    那行的課只有課名、課號、時間,只講這三項,不要補學分或其他欄位;學生要細節就呼叫 course_detail_tool。
+    那行的課只有課名、課號、時間,只講這三項,不要補學分或其他欄位;學生要細節就呼叫 course_info_tool。
   - no_candidates:照「條件檢查」那行說是哪一項限制把課都排除了(身分不能修、已修過或衝堂、指名老師),
     不要叫學生放寬條件,也不要只說抱歉;可以請學生換個老師、換門課,或確認成績單與身分資料。
   - relaxed:先說放寬了哪個條件、符合全部條件的有幾門(「條件檢查」那行),列課時每門的「未符合」要講。
@@ -211,28 +224,6 @@ def _v4_prompt(prompt: str) -> str:
 SYSTEM_PROMPT_V4 = _v4_prompt(SYSTEM_PROMPT)
 
 
-# 外部 MCP 工具(校內網站檢索)的說明與意圖 E。**只在工具真的載入時才接到 SYSTEM_PROMPT 後面**
-# —— prompt 提到不存在的工具,模型會照樣去「呼叫」它,或乾脆捏造它的回傳。
-# 工具名與說明直接取自 MCP server 回報的內容,對方改名時這裡不必跟著改。
-_CAMPUS_WEB_PROMPT = """
-# 外部工具:校內網站資料
-{tool_lines}
-這類工具查的是學校各單位網站(教務處、註冊組等)的公告與規章,**不是課程資料庫**。
-
-## E. 校內行政與規章問答
-條件:問的是學校行政、規章、單位資訊、公告、申請流程等**需要查證的校務事實**
-     (如「註冊組在哪」「休學要怎麼辦」「加退選什麼時候」)。
-消歧規則:
-- 要找「有哪些課 / 某門課的內容 / 排課 / 志願序」→ 走 B/C/D/D2,不要用上面的校內網站工具。
-- 意圖 A 裡「選課系統什麼時候開」這類**涉及日期、規定**的問題,改走 E 查證,不要憑印象回答;
-  寒暄與閒聊仍走 A。
-動作:呼叫校內網站工具一次,把使用者問題的重點當作 query。
-輸出格式:只根據工具回傳的內容回答,條列重點,最後一行附「資料來源」網址(照抄工具給的,不可自己編)。
-     工具回傳「找不到」或 ERROR → 直接說目前查不到這項資訊,建議到相關單位網站確認,不要自己補答案
-     (這條優先於通用規則裡「沒有找到符合條件的課程」那句)。
-"""
-
-
 def _tool_lines(tools: list) -> str:
     """工具名、參數與說明的第一段(完整說明已經在工具 schema 裡,這裡不重複塞)。"""
     return "\n".join(
@@ -242,14 +233,10 @@ def _tool_lines(tools: list) -> str:
     )
 
 
-def _campus_web_prompt(tools: list) -> str:
-    """外部工具的 prompt 區塊;沒有載入任何外部工具時回空字串。"""
-    if not tools:
-        return ""
-    return _CAMPUS_WEB_PROMPT.format(tool_lines=_tool_lines(tools))
-
-
-# 使用者本人的 Moodle(nccu-moodle-mcp)。同樣**只在工具真的載入時才接上**。
+# 外部 MCP 工具:使用者本人的 Moodle(nccu-moodle-mcp)的說明與意圖 F。
+# **只在工具真的載入時才接到 SYSTEM_PROMPT 後面** —— prompt 提到不存在的工具,
+# 模型會照樣去「呼叫」它,或乾脆捏造它的回傳。工具名與說明直接取自 MCP server 回報的內容,
+# 對方改名時這裡不必跟著改。
 # role 對照表寫死在這裡,是因為模型會自己把不認得的角色代碼「翻譯」成最接近的中文 ——
 # 曾經在 Claude Code 裡看到非 student 的角色被顯示成「學生」。表外的代碼一律照原文。
 _MOODLE_PROMPT = """
@@ -264,7 +251,8 @@ _MOODLE_PROMPT = """
 消歧規則:
 - 找「可以選哪些課 / 某門課的課綱 / 排課 / 志願序」→ 走 B/C/D/D2。Moodle 的 list_courses、search_courses
   只列出使用者**已經修的**課,不能拿來找可以選的課。
-- 校規、行政流程、單位資訊 → 走 E。
+- 校規、行政流程、單位資訊不在 Moodle 裡,不要用 Moodle 工具查。這裡沒有查證這類資訊的工具:
+  依意圖 A 簡短回答,涉及日期或規定的事不要憑印象下結論,請使用者到學校相關單位的網站確認。
 - Moodle 工具要的 course_id 是 Moodle 自己的編號,先用 Moodle 的課程工具查;不可拿 retrieve_tool 的 13 碼課號去填。
 - **作業與截止日期的工具預設只回「角色是 student 的課」**,旁聽(other student)、助教
   (teaching assistant)、授課教師的課都會被濾掉。使用者提到旁聽或助教的課、問到某門沒出現的課、
@@ -391,22 +379,19 @@ def build_brain_agent():
     local_tools = [
         *([] if SEARCH_BACKEND == "v4" else [text_to_sql_tool]),
         retrieve_tool,
-        course_detail_tool,
+        course_info_tool,
         schedule_tool,
         user_profile_tool,
         my_schedule_tool,
         preference_order_tool,
     ]
-    # 外部 MCP 工具(校內網站檢索、使用者本人的 Moodle)。沒設網址或連不上時是空清單,
+    # 外部 MCP 工具(使用者本人的 Moodle)。沒設網址或連不上時是空清單,
     # agent 的工具與 prompt 都與加入 MCP 之前完全相同。
-    # reserved 逐步累加:外部工具不可與本地工具、也不可與先載入的外部工具同名。
+    # 外部工具不可與本地工具同名。
     reserved = {t.name for t in local_tools}
-    web_tools = campus_web_tools(reserved_names=reserved)
-    reserved |= {t.name for t in web_tools}
     moodle = moodle_tools(reserved_names=reserved)
     system_prompt = (
         (SYSTEM_PROMPT_V4 if SEARCH_BACKEND == "v4" else SYSTEM_PROMPT)
-        + _campus_web_prompt(web_tools)
         + _moodle_prompt(moodle)
         # 放最後:外部資料的規則要壓過前面所有規則(見 harness/untrusted.py)
         + UNTRUSTED_DATA_RULES
@@ -415,7 +400,7 @@ def build_brain_agent():
     protect_system_prompt(system_prompt)
     return create_react_agent(
         model=_get_chat_llm(),
-        tools=[*local_tools, *web_tools, *moodle],
+        tools=[*local_tools, *moodle],
         prompt=SystemMessage(content=system_prompt),
         pre_model_hook=_trim_history,
         checkpointer=InMemorySaver(),
