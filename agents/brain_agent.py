@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 #   table"). My timetable, Moodle and graduation credits never called retrieve_tool (0 of 15).
 # - 檢索狀態的處理:P0-1 (2026/12/06) retrieve_tool says why it could not answer as asked; the blanket
 #   抱歉 reply hid it. One line per code (course_search.status.ALL); worked examples per code are P0-4.
+# - 不要轉述檢索工具怎麼解讀句子:pF 2026/12/07, the reply said 只識別到騰字 (#33).
 SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 
 # 可用工具
@@ -151,14 +152,16 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 - 全程繁體中文。
 - 不要在回覆中提及工具名稱或內部流程(例如「我將使用 retrieve_tool 工具」「讓我查詢一下」),
   介面會自己顯示進度。直接給結果就好。
+- 不要轉述檢索工具怎麼解讀句子(抽到哪些字、把哪個字當成老師名或星期、原因碼的名稱),只講對學生有用的結論,
+  例如「本學期沒有找到周一騰老師開的課」。
 - 查詢類(意圖 B/C)同一輪每個工具最多呼叫一次。排課(意圖 D)可先 query 再 schedule,必要時補一次 query。
 - 只能根據工具回傳的內容生成課程資訊,禁止捏造課名/時間/老師/syllabus 等任何欄位。
 - retrieve_tool 回傳的第二行是「檢索狀態」加原因碼,可能同時有幾個,依碼決定回覆怎麼開頭;
   有好幾個時,照下面列的先後處理,前面的先講:
-  - named_teacher_guessed:老師名只有姓(例如「周老師」),工具當成本學期唯一姓周的老師;
-    第一句照「前提檢查」那行說「只看到「周」,以下是周一騰老師的課」,再照常回答。
-  - named_teacher_unclear:老師名只有姓、對不到唯一一位老師;照「前提檢查」那行列出可能的老師,
-    請學生給老師全名;列出的課沒有依老師過濾,不要說成是那位老師的課。
+  - named_teacher_guessed:學生只寫了姓(例如「周老師」),本學期姓周的老師只有一位;
+    第一句照「前提檢查」那行說以下是哪位老師的課、本學期姓周的只有這一位,再照常回答。
+  - named_teacher_unclear:學生寫的老師本學期找不到,或同姓的有好幾位;照「前提檢查」那行說本學期沒有找到這位老師,
+    或列出同姓的老師請學生說是哪一位;有列課時,那些課沒有依老師過濾,不要說成是那位老師的課。
   - named_teacher_missing、named_teacher_not_teaching、named_course_missing、named_course_cancelled:
     第一句用「前提檢查」那行更正學生的前提,再回答最接近的問題(老師這學期開的課、這門課這學期的老師、名稱相近的課)。
     那行的課只有課名、課號、時間,只講這三項,不要補學分或其他欄位;學生要細節就呼叫 course_info_tool。

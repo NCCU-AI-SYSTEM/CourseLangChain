@@ -298,16 +298,19 @@ _GUESS_LIST = 8
 
 
 def _teacher_guess_sentence(g) -> str:
-    """王老師 / 騰 (P0 follow-up (4)): who the one character was taken as, or who it could be."""
+    """王老師 / 周一騰老師 (P0 follow-up (4)): said to the student, not how the sentence was read
+    (pF 2026/12/07: 老師名只有「騰」 came back in the reply as 只識別到騰字)."""
     if g is None:
         return ""
     if g.chosen:
-        return f"老師名只有「{g.fragment}」，以下是{g.chosen}老師的課"
+        return f"以下是{g.chosen}老師的課（本學期姓「{g.fragment}」的老師只有這一位）"
     if not g.candidates:
-        return f"老師名只有「{g.fragment}」，本學期沒有姓「{g.fragment}」的老師，請學生給老師全名"
+        if len(g.written) > len(g.fragment):
+            return f"本學期沒有找到「{g.written}」老師開的課，請學生確認老師的名字"
+        return f"本學期沒有姓「{g.fragment}」的老師開課，請學生確認老師的名字"
     more = "等" if len(g.candidates) > _GUESS_LIST else ""
-    return (f"老師名只有「{g.fragment}」，本學期姓「{g.fragment}」的老師有 "
-            f"{'、'.join(g.candidates[:_GUESS_LIST])}{more}（共 {len(g.candidates)} 位），請學生給老師全名")
+    return (f"本學期姓「{g.fragment}」的老師有 {'、'.join(g.candidates[:_GUESS_LIST])}{more}"
+            f"（共 {len(g.candidates)} 位），請學生說是哪一位")
 
 
 def _topic_line(t) -> str:
@@ -683,10 +686,10 @@ def retrieve_tool(query: str, top_k: int = 10, config: RunnableConfig = None) ->
     第一行是規劃器的解讀(主題、指名、偏好、意圖)。第二行是檢索狀態,逗號分隔的原因碼:
     ok、relaxed(條件放寬過)、no_candidates(沒有可列出的課)、named_teacher_missing(指名老師本學期沒課)、
     named_teacher_not_teaching(老師沒開指名的課)、named_course_missing、named_course_cancelled、
-    named_teacher_guessed(老師名只有姓,本學期只有一位,當成這位)、named_teacher_unclear(只有姓,
-    多位或沒有,列出候選)、topic_unmatched(列出的課都沒對上主題)、out_of_scope、vague(句子太空泛)、
+    named_teacher_guessed(學生只寫了姓,本學期姓這個的只有一位,當成這位)、named_teacher_unclear(老師找不到或同姓有好幾位,
+    列出候選)、topic_unmatched(列出的課都沒對上主題)、out_of_scope、vague(句子太空泛)、
     planner_failed。
-    有指名錯誤或老師名只有姓時接一行「前提檢查」(老師本學期開的課、這門課的老師、名稱相近的課、被當成哪位
+    有指名錯誤或老師名不完整時接一行「前提檢查」(老師本學期開的課、這門課的老師、名稱相近的課、被當成哪位
     老師或候選人);有放寬或沒有課時接一行「條件檢查」(符合全部條件幾門、各條件單獨幾門、依序放寬了什麼);
     topic_unmatched 時接一行「主題檢查」(不看條件時課名含主題字的課)。這幾行是回答開頭要告訴學生的事實。
     某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)、符合與未符合的條件
