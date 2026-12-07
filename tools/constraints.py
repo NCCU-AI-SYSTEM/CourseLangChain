@@ -121,6 +121,9 @@ class TimeFilter:
             self.point_min = _as_point(self.point_min, "point_min")
         if self.point_max is not None:
             self.point_max = _as_point(self.point_max, "point_max")
+        # 下限大於上限時條件恆假,只會回「找不到」;報錯讓模型重下條件(p16 LOW-3)
+        if self.point_min is not None and self.point_max is not None and self.point_min > self.point_max:
+            raise ValueError(f"point_min({self.point_min:g})不能大於 point_max({self.point_max:g})")
         if self.unit:
             if not isinstance(self.unit, str) or len(self.unit) > _UNIT_MAX_LEN:
                 raise ValueError(f"unit 必須是 {_UNIT_MAX_LEN} 字以內的字串,收到 {self.unit!r}")
@@ -169,6 +172,12 @@ def _make_exclude_sql(slot: TimeSlot) -> str | None:
     return _slot_to_exists(slot, negate=True)
 
 
+def _escape_like(value: str) -> str:
+    """LIKE 的萬用字元當普通字元:填 % 不會變成不篩,填 _ 不會對任何單位都成立(p16 LOW-4)。
+    PostgreSQL 的 LIKE 預設以反斜線跳脫,所以反斜線本身要先跳脫。"""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def constraints_to_where(tf: TimeFilter | None) -> tuple[str, dict[str, Any]]:
     """回傳 (WHERE 條件, psycopg2 參數)。
 
@@ -204,7 +213,7 @@ def constraints_to_where(tf: TimeFilter | None) -> tuple[str, dict[str, Any]]:
         clauses.append(f"point <= {tf.point_max}")
     if tf.unit:
         clauses.append("unit ILIKE %(f_unit)s")
-        params["f_unit"] = f"%{tf.unit}%"
+        params["f_unit"] = f"%{_escape_like(tf.unit)}%"
 
     return " AND ".join(clauses), params
 

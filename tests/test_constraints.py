@@ -125,6 +125,11 @@ def test_attacks() -> None:
     check(sql == "unit ILIKE %(f_unit)s", "unit 帶單引號也改不了 SQL 結構")
     check("1=1" in params["f_unit"], "惡意字串只出現在參數值裡")
 
+    # LIKE 的萬用字元要跳脫:填 % 不能變成不篩,填 _ 不能對任何單位都成立(p16 LOW-4)
+    check(_where({"unit": "%"})[1]["f_unit"] == "%\\%%", "unit 裡的 % 當普通字元")
+    check(_where({"unit": "資_科"})[1]["f_unit"] == "%資\\_科%", "unit 裡的 _ 當普通字元")
+    check(_where({"unit": "a\\b"})[1]["f_unit"] == "%a\\\\b%", "unit 裡的反斜線也跳脫")
+
 
 def test_out_of_range() -> None:
     print("[型別或範圍不對的值擋下]")
@@ -142,9 +147,11 @@ def test_out_of_range() -> None:
         "unit 過長": json.dumps({"unit": "資" * 31}),
         "頂層是陣列": "[1, 2]",
         "頂層是數字": "3",
+        "point_min 大於 point_max": '{"point_min": 4, "point_max": 2}',
     }
     for name, raw in cases.items():
         check(_rejected(raw), name)
+    check(not _rejected('{"point_min": 3, "point_max": 3}'), "point_min 等於 point_max 照常通過")
 
 
 def _issue(obj) -> str:
@@ -158,6 +165,10 @@ def test_handle() -> None:
     check(bool(_HANDLE.match(handle)), f"回傳的是代號而不是 SQL({handle})")
     check(resolve_filter(handle) == ("lang = %(f_lang)s", {"f_lang": "英文"}), "代號領得回 WHERE 與參數")
     check(resolve_filter(f"  {handle}\n") is not None, "前後多了空白也領得到")
+    # 模型偶爾把代號包在反引號或引號裡(p16 LOW-1);只去掉頭尾,比對仍是完全相同
+    check(resolve_filter(f"`{handle}`") is not None, "包在反引號裡也領得到")
+    check(resolve_filter(f'"{handle}"') is not None, "包在引號裡也領得到")
+    check(resolve_filter(f"{handle}' OR 1=1") is None, "代號後面接 SQL 仍領不到")
     check(_issue({"lang": "英文"}) != handle, "同一個條件每次發不同代號")
     check(bool(_HANDLE.match(_issue({}))), "沒有條件也發代號(領回空 WHERE)")
 
