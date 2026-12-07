@@ -128,7 +128,7 @@ def test_no_hits_names_the_hard_filter_not_a_condition():
     lines = text.split("\n")
     assert lines[1] == "檢索狀態：no_candidates"
     assert lines[2] == ("條件檢查：全部 100 門｜扣掉身分不能修的剩 40 門｜限指名老師剩 2 門"
-                        "｜扣掉已修過、衝堂或年級不符的剩 0 門")
+                        "｜扣掉已修過或本學期已選、衝堂或年級不符的剩 0 門")
     assert lines[3] == "沒有可列出的課程，原因見檢索狀態與條件檢查。"
     assert "抱歉" not in text and R.parse_formatted_docs(text) == []
 

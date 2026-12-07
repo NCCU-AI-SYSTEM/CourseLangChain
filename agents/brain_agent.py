@@ -28,10 +28,11 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 
 # 可用工具
 1. text_to_sql_tool(user_input: str) -> str
-   將時間限制轉成 SQL WHERE 子句。回傳值要當作下一步 retrieve_tool 的 sql_filter。
+   將時間限制、課程類別(必修/選修/群修/通識/體育)、授課語言、學分等條件轉成篩選代號(形如 filter-3fa2c1b09d7e)。
+   回傳值要原樣當作下一步 retrieve_tool 的 sql_filter。
 2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
    檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
-   查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
+   查課與排課都用這個。有篩選條件時把 text_to_sql_tool 回傳的代號原樣帶入 sql_filter;排課時 top_k 建議 20。
 3. course_info_tool(course_ids: str, fields: str) -> str
    用 course_id 查一到多門課(最多 10 門):老師、時間、學分、評分方式、授課方式、修課限制與先修。
    fields 留空用預設;另可要 aspects(負擔、難度、分組等面向分數)、weekly(每週主題)、ai_policy(AI 使用規定)、
@@ -75,9 +76,11 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 條件:使用者要找符合條件的課程清單(如「給我關於 AI 的課」「不要星期三的機器學習」)。
      **例外**:句子裡有「排幾/排第幾/志願序/選得上/難不難選」時不是查課,走意圖 D2。
 動作:
-- 若有時間限制 → 先 text_to_sql_tool,再 retrieve_tool(keyword, sql_filter=...)
+- 若有時間限制、課程類別(必修/選修/群修/通識/體育)、授課語言或學分條件
+  → 先 text_to_sql_tool(把這些條件原話傳入),再 retrieve_tool(keyword, sql_filter=...)
+  (例:「我想找通識課」也要先 text_to_sql_tool,只把「通識」當 keyword 會撈到非通識的課)
 - 若 retrieve_tool 回傳「ERROR: 時間過濾條件無效」→ 重新執行 text_to_sql_tool 一次,再用修正後的 sql_filter 重試 retrieve_tool
-- 若無時間限制 → 直接 retrieve_tool(keyword)
+- 若以上條件都沒有 → 直接 retrieve_tool(keyword)
 輸出格式:Markdown 三欄表格,只有表格,沒有其他文字(course_id 不必顯示)
 | 課程名稱 | 上課時間 | 授課老師 |
 |----------|----------|----------|
@@ -120,12 +123,14 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
      (如「幫我排 12 學分的課,避開週五」「我想修 AI 相關的課排成課表」)。
 動作(course_id 是橋樑):
 0.(可選,個人化)若使用者要個人化排課、或提到自身修課狀況 → 先 user_profile_tool。
-   - 有拿到 profile:用其「學分」推算 min/max、把「已修過 + 本學期已選」當排除清單(別把這些課排進去),畢業缺口可當 query 的關鍵字方向。
-     排除以 profile 給的「排除課號」為準:course_id 的**後 9 碼**等於任一排除課號,就是使用者修過的同一門課,不可排進課表。
+   - 有拿到 profile:用其「學分」推算 min/max,畢業缺口可當 query 的關鍵字方向。
+     已修過與本學期已選的課,retrieve_tool 和 schedule_tool 會自動排除,你不必自己比對課號。
    - 回「未提供成績單」就忽略這步,照常排課,不要追問使用者要資料。
 1. retrieve_tool(keyword, top_k=20) 取得候選課程清單(內含每門的 course_id)
    - 排課要多一點候選才排得開,top_k 建議設 20
-2. 從上一步結果把要納入的 course_id 用逗號接起來(若有排除清單,先比對後 9 碼剔除已修/已選的課),呼叫
+   - 使用者指定課程類別(如「排 3 門通識」)或時段(如「只要下午的課」)→ 先 text_to_sql_tool 取得篩選代號,
+     帶入 retrieve_tool 的 sql_filter;只是要避開某幾天,用 schedule_tool 的 avoid_weekdays 即可
+2. 從上一步結果把要納入的 course_id 用逗號接起來,呼叫
    schedule_tool(course_ids, min_credits, max_credits, avoid_weekdays)
    - 使用者給「18 學分」這類單一數字時,可設 min_credits 略低、max_credits 等於該值(如 15 與 18)
    - 沒講避開星期就傳空字串
@@ -147,10 +152,11 @@ SYSTEM_PROMPT = """你是 NCCU 課程查詢系統的 Brain Agent（大腦）。
 # 舊 prompt 改了這幾段的字,import 時就會失敗,不會靜靜地留下提到不存在工具的說明。
 _V4_REPLACEMENTS = [
     ("""1. text_to_sql_tool(user_input: str) -> str
-   將時間限制轉成 SQL WHERE 子句。回傳值要當作下一步 retrieve_tool 的 sql_filter。
+   將時間限制、課程類別(必修/選修/群修/通識/體育)、授課語言、學分等條件轉成篩選代號(形如 filter-3fa2c1b09d7e)。
+   回傳值要原樣當作下一步 retrieve_tool 的 sql_filter。
 2. retrieve_tool(keyword: str, top_k: int=10, sql_filter: str="") -> str
    檢索「多門」課程候選,回傳每門的「13 位 course_id」、課名、時間、老師、學分。
-   查課與排課都用這個。有時間限制時把 text_to_sql_tool 的結果帶入 sql_filter;排課時 top_k 建議 20。
+   查課與排課都用這個。有篩選條件時把 text_to_sql_tool 回傳的代號原樣帶入 sql_filter;排課時 top_k 建議 20。
 3. course_info_tool""", """1. retrieve_tool(query: str, top_k: int=10) -> str
    檢索「多門」課程候選,查課與排課都用這個。參數與回傳格式見工具說明;重點:query 傳學生的需求原句,
    接續上文的追問補成完整一句(「那星期四的呢」→「星期四的機器學習」);回傳第二行的檢索狀態照通用規則處理;
@@ -183,12 +189,18 @@ _V4_REPLACEMENTS = [
     ("\n5. my_schedule_tool(", "\n4. my_schedule_tool("),
     ("\n6. preference_order_tool(", "\n5. preference_order_tool("),
     ("\n7. user_profile_tool(", "\n6. user_profile_tool("),
-    ("""- 若有時間限制 → 先 text_to_sql_tool,再 retrieve_tool(keyword, sql_filter=...)
+    ("""- 若有時間限制、課程類別(必修/選修/群修/通識/體育)、授課語言或學分條件
+  → 先 text_to_sql_tool(把這些條件原話傳入),再 retrieve_tool(keyword, sql_filter=...)
+  (例:「我想找通識課」也要先 text_to_sql_tool,只把「通識」當 keyword 會撈到非通識的課)
 - 若 retrieve_tool 回傳「ERROR: 時間過濾條件無效」→ 重新執行 text_to_sql_tool 一次,再用修正後的 sql_filter 重試 retrieve_tool
-- 若無時間限制 → 直接 retrieve_tool(keyword)
+- 若以上條件都沒有 → 直接 retrieve_tool(keyword)
 """, """- 呼叫 retrieve_tool(query),query 是學生這句的完整需求(時間等條件一起留著)。
 """),
     ("1. retrieve_tool(keyword, top_k=20) 取得候選課程清單", "1. retrieve_tool(query, top_k=20) 取得候選課程清單"),
+    # legacy 排課要先轉篩選代號;v4 的 retrieve_tool 直接吃原句,這兩行整段拿掉
+    ("""   - 使用者指定課程類別(如「排 3 門通識」)或時段(如「只要下午的課」)→ 先 text_to_sql_tool 取得篩選代號,
+     帶入 retrieve_tool 的 sql_filter;只是要避開某幾天,用 schedule_tool 的 avoid_weekdays 即可
+""", ""),
     ("- 查詢類(意圖 B/C)同一輪每個工具最多呼叫一次;但 retrieve_tool 回傳「ERROR: 時間過濾條件無效」時,允許重新執行 text_to_sql_tool 一次後再呼叫 retrieve_tool。排課",
      "- 查詢類(意圖 B/C)同一輪每個工具最多呼叫一次。排課"),
     # P0-1 (2026/12/06): retrieve_tool says why it could not answer as asked; the blanket 抱歉 reply hid it.

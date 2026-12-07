@@ -214,23 +214,26 @@ def test_query_courses_sql_filter() -> None:
         print("    (略過:拿不到真實課程資料)")
         return
 
-    # 兩個資料源的 WHERE 方言不同:SQLite 是 GLOB 比對 time 文字欄,
-    # PostgreSQL 的欄位已改名 time_raw 且支援 LIKE
-    good = "time GLOB '*三*'" if paths.USE_SQLITE else "time_raw LIKE '%三%'"
+    # sql_filter 只收 text_to_sql_tool 發的代號。兩個資料源的 WHERE 方言不同:
+    # SQLite 是 GLOB 比對 time 文字欄(舊路徑由 LLM 直接寫),PostgreSQL 走 JSON 條件
+    if paths.USE_SQLITE:
+        from tools.text_to_sql import _issue_filter
+        good = _issue_filter("time GLOB '*三*'", {})
+    else:
+        from tools.text_to_sql import text_to_sql_tool
+        good = text_to_sql_tool.invoke(
+            {"user_input": '{"include_times": [{"weekday": 3, "start_hour": 0, "end_hour": 24}]}'}
+        )
     out = query_courses_tool.invoke({"keyword": "管理", "top_k": 3, "sql_filter": good})
     check(not out.startswith("ERROR"), "合法 sql_filter 不回 ERROR")
     check("course_id" in out, "sql_filter 分支輸出仍含 course_id")
 
-    # 壞 filter 的行為兩邊本來就不同,如實測而不是假裝一致:
-    #   SQLite —— 撈不動就退回全表(不 crash)
-    #   PostgreSQL —— 整句 SQL 無效,回 ERROR 字串讓 agent 重跑 text_to_sql
-    bad = query_courses_tool.invoke(
-        {"keyword": "管理", "top_k": 2, "sql_filter": "this is not sql"}
-    )
-    if paths.USE_SQLITE:
-        check(not bad.startswith("ERROR"), "無效 sql_filter 退回全表而非 ERROR")
-    else:
-        check(bad.startswith("ERROR"), "無效 sql_filter 回 ERROR(agent 會重跑 text_to_sql)")
+    # 不是代號的字串(包括真的 SQL)兩邊都回 ERROR,讓 agent 重跑 text_to_sql
+    for bad_filter in ("this is not sql", "1=1 OR 1=1"):
+        bad = query_courses_tool.invoke(
+            {"keyword": "管理", "top_k": 2, "sql_filter": bad_filter}
+        )
+        check(bad.startswith("ERROR: 時間過濾條件無效"), f"非代號的 sql_filter「{bad_filter}」回 ERROR")
 
 
 def test_registry() -> None:

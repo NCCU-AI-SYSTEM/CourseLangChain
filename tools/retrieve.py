@@ -43,8 +43,26 @@ from tools.course_code import is_course_id
 from utils.zh_tokenize import tokenize
 
 from .registry import register_tool
+from .session_profile import TakenCourses, taken_courses_for
+from .text_to_sql import resolve_filter
 
 logger = logging.getLogger(__name__)
+
+# 有成績單時多撈幾門:被排除的課空出來的名額要有人補上,否則 top_k=20 可能只剩十幾門
+_TAKEN_MARGIN = 20
+_TAKEN_NOTE_MAX = 10
+
+
+def _taken_note(dropped: list[str]) -> str:
+    """列出被排除的課,讓模型照實告訴使用者「這幾門你修過了」,而不是當成查不到。"""
+    counts: dict[str, int] = {}
+    for name in dropped:
+        counts[name] = counts.get(name, 0) + 1
+    parts = [f"{n}({c} 班)" if c > 1 else n for n, c in counts.items()]
+    shown = "、".join(parts[:_TAKEN_NOTE_MAX])
+    if len(parts) > _TAKEN_NOTE_MAX:
+        shown += f" 等 {len(parts)} 門"
+    return f"\n\n(已依使用者上傳的成績單排除修過或本學期已選的課:{shown})"
 
 _MISSING_ARTIFACT_HINT = (
     "請先用 course-data-prep repo 產生檢索索引(faiss_index/ 與 courses.jsonl),"
@@ -369,19 +387,28 @@ LIMIT %(top_k)s
 """
 
 
-def _pg_retrieve(keyword: str, top_k: int, sql_filter: str) -> str:
+def _pg_retrieve(
+    keyword: str,
+    top_k: int,
+    where: str,
+    filter_params: dict,
+    taken: TakenCourses | None = None,
+) -> str:
     import psycopg2
     import psycopg2.extras
 
     from paths import DATABASE_URL, RRF_CANDIDATES, RRF_K
 
-    filter_sql = f" AND {sql_filter.replace('%', '%%')}" if sql_filter else ""
+    # where 來自 constraints_to_where:字串值已是 %(f_xxx)s 佔位,不能再把 % 跳脫。
+    # 加括號讓整串條件跟前面的學期鎖是 AND 關係,不會被條件裡的 OR 拆開。
+    filter_sql = f" AND ({where})" if where else ""
 
     params = {
+        **filter_params,
         "bm25_q": keyword,
         "year": COURSE_YEAR,
         "sem": COURSE_SEMESTER,
-        "top_k": top_k,
+        "top_k": top_k + (_TAKEN_MARGIN if taken else 0),
         "cand": RRF_CANDIDATES,
         "raw": RRF_CANDIDATES * _DUP_FACTOR,
         "vec_raw": RRF_CANDIDATES * _CHUNK_FACTOR,
@@ -401,9 +428,21 @@ def _pg_retrieve(keyword: str, top_k: int, sql_filter: str) -> str:
         cur.close()
         conn.close()
 
+    # 已修 / 本學期已選的課在這裡濾掉,模型根本看不到 —— 不靠它自己比對課號
+    dropped: list[str] = []
+    if taken:
+        kept = []
+        for r in rows:
+            if taken.matches(r["id"], r["name"]):
+                dropped.append(r["name"])
+            else:
+                kept.append(r)
+        rows = kept
+    note = _taken_note(dropped) if dropped else ""
+
     if not rows:
-        return "找不到符合條件的課程。"
-    return _format_rows(rows, top_k) + _TIME_LEGEND
+        return "找不到符合條件的課程。" + note
+    return _format_rows(rows, top_k) + note + _TIME_LEGEND
 
 
 # ── v4 path (SEARCH_BACKEND=v4, course_search) ──────────────────────────────────
@@ -565,7 +604,7 @@ def _dim_want(plan, dim: str) -> str:
 
 
 _HARD_ZH = {"identity": "扣掉身分不能修的剩 {n} 門", "named_teacher": "限指名老師剩 {n} 門",
-            "eligibility": "扣掉已修過、衝堂或年級不符的剩 {n} 門"}
+            "eligibility": "扣掉已修過或本學期已選、衝堂或年級不符的剩 {n} 門"}
 
 
 def _condition_line(result) -> str:
@@ -1021,24 +1060,46 @@ def _retrieve_tool_v4(query: str, top_k: int = 10, config: RunnableConfig = None
 
 
 @tool("retrieve_tool")
-def _retrieve_tool_legacy(keyword: str, top_k: int = 10, sql_filter: str = "") -> str:
+def _retrieve_tool_legacy(
+    keyword: str,
+    top_k: int = 10,
+    sql_filter: str = "",
+    config: RunnableConfig = None,
+) -> str:
     """檢索符合條件的課程候選清單(查課與排課都用這個)。
 
     參數:
     - keyword: 想找的課程描述(如「人工智慧」「資料庫」)
     - top_k: 最多回傳幾門候選(查課用預設即可;排課建議 20)
-    - sql_filter: 可選的 SQL WHERE 子句(由 text_to_sql_tool 產生),用來過濾時段;沒有就留空
+    - sql_filter: 可選的篩選代號(text_to_sql_tool 的回傳值,形如 filter-3fa2c1b09d7e),
+      原樣填入,用來過濾時段、課程類別等;沒有篩選條件就留空
 
     回傳:編號候選清單,每門含 **course_id(13 位)**、課名、時間、老師、學分。
     要排課時,把這些 course_id 用逗號接起來傳給 schedule_tool。
+    使用者上傳過成績單時,修過或本學期已選的課會自動排除,並在清單後註明排除了哪些。
     """
+    # session_id 由框架注入,LLM 看不到也填不了(同 my_schedule_tool)
+    session_id = ((config or {}).get("configurable") or {}).get("thread_id")
     try:
         if sql_filter and sql_filter.startswith("ERROR:"):
             return f"ERROR: 時間過濾條件無效，請重新執行 text_to_sql_tool。原始錯誤: {sql_filter[len('ERROR:'):]}"
+        # 只接受 text_to_sql_tool 發出的代號,不接受 SQL —— 見 text_to_sql.py 的 _FILTER_CACHE
+        where, filter_params = "", {}
+        if sql_filter.strip():
+            resolved = resolve_filter(sql_filter)
+            if resolved is None:
+                return (
+                    "ERROR: 時間過濾條件無效，請重新執行 text_to_sql_tool。"
+                    "sql_filter 只接受 text_to_sql_tool 回傳的篩選代號,請原樣填入。"
+                )
+            where, filter_params = resolved
         if USE_SQLITE:
-            return _sqlite_retrieve(keyword, top_k, sql_filter)
+            # 已棄用的路徑不加新功能:這裡不排除已修課
+            return _sqlite_retrieve(keyword, top_k, where)
         else:
-            return _pg_retrieve(keyword, top_k, sql_filter)
+            return _pg_retrieve(
+                keyword, top_k, where, filter_params, taken=taken_courses_for(session_id)
+            )
     except FileNotFoundError as e:
         return f"ERROR: 找不到檢索索引({e.filename or e})。{_MISSING_ARTIFACT_HINT}"
     except sqlite3.Error as e:

@@ -13,9 +13,11 @@ import sqlite3
 from collections import OrderedDict
 from warnings import deprecated
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from paths import DATA_DB, DATABASE_URL, SQLITE_DEPRECATION_MSG, USE_SQLITE
+from tools.session_profile import taken_courses_for
 from tools.scheduler import (
     CourseSlot,
     find_schedules,
@@ -137,6 +139,7 @@ def schedule_tool(
     max_credits: float = 99,
     avoid_weekdays: str = "",
     max_results: int = 3,
+    config: RunnableConfig = None,
 ) -> str:
     """當已有一批候選課程 id、要從中排出無衝堂且學分達標的課表時呼叫此工具。
 
@@ -147,7 +150,10 @@ def schedule_tool(
     - max_results: 最多回傳幾組方案(預設 3)
 
     回傳:Markdown 排課方案(每組含課表與學分);排不出時回說明文字;輸入有誤回 "ERROR:..."。
+    使用者上傳過成績單時,修過或本學期已選的課會自動排除。
     """
+    # session_id 由框架注入,LLM 看不到也填不了(同 my_schedule_tool)
+    session_id = ((config or {}).get("configurable") or {}).get("thread_id")
     try:
         ids = _split_ids(course_ids)
         if not ids:
@@ -158,6 +164,18 @@ def schedule_tool(
         courses, missing = _fetch_courses(ids)
         if not courses:
             return f"ERROR: 提供的 course_id 在資料庫中都找不到:{', '.join(ids)}"
+
+        # 已修 / 本學期已選的課不排進課表。retrieve_tool 已經濾過一次,這裡是第二道:
+        # 模型可能沿用之前的候選、或自己補課號,不能假設傳進來的都乾淨。
+        taken = taken_courses_for(session_id)
+        dropped = [c for c in courses if taken and taken.matches(c.course_id, c.name)]
+        if dropped:
+            courses = [c for c in courses if c not in dropped]
+            if not courses:
+                return (
+                    "這些候選課程使用者都已修過或本學期已選(依上傳的成績單),排不出新課表。"
+                    "請用 retrieve_tool 換關鍵字找其他課。"
+                )
 
         avoid = [w for w in avoid_weekdays.replace("、", ",").split(",") if w.strip()]
 
@@ -187,6 +205,9 @@ def schedule_tool(
         result = format_schedules_markdown(ranked)
         if missing:
             result += f"\n\n> 註:以下 id 在資料庫找不到,已略過:{', '.join(missing)}"
+        if dropped:
+            names = "、".join(dict.fromkeys(c.name for c in dropped))
+            result += f"\n\n> 註:依你上傳的成績單,已排除修過或本學期已選的課:{names}"
         # 附註要先接上去:main.py 是拿「最終回傳字串」來領方案的,key 必須一模一樣
         _remember_plans(result, plans_to_dicts(ranked))
         return result
