@@ -69,6 +69,12 @@ class Hit:
     offering: Offering | None = None
     access: Access | None = None
     violated: list[str] = field(default_factory=list)  # check() keys (must:point, not:hour_range) or "assessment"
+    # Scores kept for the low-relevance judgment and the log (PR-B, 2026/12/07); score above stays
+    # the ranking key. None when the step did not run: no encoder, or the course was not reranked.
+    dense_cos: float | None = None     # e5 cosine with the query text
+    dense_rank: int | None = None      # 0-based rank in the dense run, inside the condition mask
+    rerank_prob: float | None = None   # Qwen3-Reranker yes-probability, 0..1 (rerank_k head only)
+    named_exact: bool = False          # the named course itself, put first by name, not by meaning
 
 
 @dataclass
@@ -136,6 +142,7 @@ class V4Search:
                        for c in catalog]
         self.timing: dict[str, float] = {}
         self.last_notice = ""   # what the last search could not honour, for the student (r193)
+        self.last_expansions: list[str] = []   # alias expansions of the last search's topic text
         self.last_diag = SearchDiag()
 
     def _expand(self, text: str) -> tuple[str, list[str]]:
@@ -331,11 +338,14 @@ class V4Search:
         text, self.last_expansions = self._expand(plan.need or plan.named_course or raw_query)
         t1 = time.time()
         runs = []
+        qsim = None
         if cfg.use_dense and self.encoder is not None:
             te = time.time()
             qv = self.encoder.encode_queries([text])[0]
             self.timing["encode"] = time.time() - te
-            runs.append(self._rank(self.demb @ qv, mask))
+            qsim = self.demb @ qv
+            runs.append(self._rank(qsim, mask))
+        dense_rank = {i: r for r, i in enumerate(runs[0])} if runs else {}
         fused = self._rrf(runs) if runs else [int(i) for i in np.flatnonzero(mask)][:50]
         named = self._named_forms(plan.named_course) if cfg.use_named and plan.named_course else []
         num = _numbering(plan.named_course) if named else None
@@ -346,10 +356,12 @@ class V4Search:
 
         t2 = time.time()
         scores = {i: 1.0 / (r + 1) for r, i in enumerate(fused)}
+        probs: dict[int, float] = {}
         head = fused[:cfg.rerank_k]
         if cfg.rerank and self.reranker is not None and head and (plan.need or not plan.named_course):
             rs = self.reranker.score(text, [self.texts[i] for i in head])
             for i, s in zip(head, rs):
+                probs[i] = float(s)
                 scores[i] = 1.0 + s  # reranked head stays above the unreranked tail
             for i in head:
                 if self._is_named(i, named, num):
@@ -369,7 +381,10 @@ class V4Search:
             if self.last_notice:
                 flags.append(Flag("info", "named_teacher_missing", self.last_notice))
             violated = [key for key, ok in clauses.items() if not ok[i]]
-            hits.append(Hit(cid, scores[i] + cfg.pref_weight * p, matched, relaxed, flags, p, violated=violated))
+            hits.append(Hit(cid, scores[i] + cfg.pref_weight * p, matched, relaxed, flags, p, violated=violated,
+                            dense_cos=float(qsim[i]) if qsim is not None else None,
+                            dense_rank=dense_rank.get(i), rerank_prob=probs.get(i),
+                            named_exact=bool(named) and self._is_named(i, named, num)))
         # Courses meeting every condition the student gave rank first. They differ from the
         # mask only after relaxation or a named lookup that skipped the filter: 禮拜五晚上 2 學分
         # relaxes to 3-credit courses, and the two 2-credit ones must still come first (2026/11/02).
@@ -396,8 +411,7 @@ class V4Search:
                 continue
             seen.add(off.key)
             a = access.get(off.key)
-            out.append(Hit(a.channel.course_id if a else h.course_id, h.score, h.matched, h.relaxed,
-                           h.flags, h.pref, off, a, h.violated))
+            out.append(replace(h, course_id=a.channel.course_id if a else h.course_id, offering=off, access=a))
         return out
 
     @staticmethod
