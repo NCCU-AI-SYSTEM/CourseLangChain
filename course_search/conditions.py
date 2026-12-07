@@ -26,7 +26,7 @@ def course_categories(meta: dict) -> set[str]:
         cats.discard("必修")
     return cats
 
-DIMENSIONS = ("course_lang", "weekday", "hour_range", "slot", "point", "kind", "lmt_kind", "unit")
+DIMENSIONS = ("course_lang", "weekday", "hour_range", "slot", "point", "kind", "kind_ge", "lmt_kind", "unit")
 
 CROSS_DOMAIN = "跨領域通識"
 
@@ -92,6 +92,8 @@ def _dim_match(meta: dict, dim: str, value) -> bool | None:
     if dim == "kind":
         wanted = {k for k in value if k in ("必修", "選修", "群修", "通識", "體育")}
         return bool(course_categories(meta) & wanted) if wanted else None
+    if dim == "kind_ge":   # 通識 as its own dimension (course_search.slots): any general-education course
+        return "通識" in course_categories(meta)
     if dim == "lmt_kind":
         return _ge_match(meta.get("lmt_kind") or "", value)
     if dim == "unit":

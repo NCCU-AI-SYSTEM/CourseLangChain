@@ -450,7 +450,8 @@ def _pg_retrieve(
 _engine = None
 _engine_lock = threading.Lock()
 
-_RELAX_ZH = {"unit": "系所", "kind": "課別", "point": "學分", "lmt_kind": "通識類別", "hour_range": "時段",
+_RELAX_ZH = {"unit": "系所", "kind": "課別", "kind_ge": "通識", "point": "學分", "lmt_kind": "通識類別",
+             "hour_range": "時段",
              "slot": "星期與時段", "weekday": "星期", "course_lang": "授課語言"}
 # review / syllabus aspects (1-5) the planner's prefs name; low / high as the student means them
 _ASPECT_ZH = {"workload": "負擔", "grading": "給分", "difficulty": "難度", "attendance": "點名", "group_work": "分組",
@@ -579,7 +580,7 @@ def _has(meta: dict, dim: str) -> str:
         return f"{float(meta.get('point') or 0):g} 學分"
     if dim == "course_lang":
         return f"{meta.get('lang') or '未註明語言'}授課"
-    if dim == "kind":
+    if dim in ("kind", "kind_ge"):
         return "、".join(sorted(course_categories(meta))) or "未分類"
     if dim == "lmt_kind":
         return meta.get("lmt_kind") or "不屬於通識類別"
@@ -661,6 +662,32 @@ def _premise_line(p) -> str:
     return "前提檢查：" + "。".join(out)
 
 
+_GUESS_LIST = 8
+
+
+def _teacher_guess_sentence(g) -> str:
+    """王老師 / 騰 (P0 follow-up (4)): who the one character was taken as, or who it could be."""
+    if g is None:
+        return ""
+    if g.chosen:
+        return f"老師名只有「{g.fragment}」，以下是{g.chosen}老師的課"
+    if not g.candidates:
+        return f"老師名只有「{g.fragment}」，本學期沒有名字含「{g.fragment}」的老師，請學生給老師全名"
+    more = "等" if len(g.candidates) > _GUESS_LIST else ""
+    return (f"老師名只有「{g.fragment}」，本學期名字含「{g.fragment}」的老師有 "
+            f"{'、'.join(g.candidates[:_GUESS_LIST])}{more}（共 {len(g.candidates)} 位），請學生給老師全名")
+
+
+def _topic_line(t) -> str:
+    """topic_unmatched (P0 follow-up (6)): the listed courses miss the topic; the catalogue has courses named with it."""
+    if t is None:
+        return ""
+    words = "、".join(f"「{w}」" for w in t.terms)
+    examples = "、".join(f"{n}（{tr or '時間未定'}）" for n, tr in t.examples)
+    return (f"主題檢查：符合條件的課沒有一門課名或每週主題含{words}；不看條件時，課名含這些字的有 {t.count} 門"
+            + (f"，例如 {examples}" if examples else ""))
+
+
 def _pref_note(hit, plan, aspects: dict) -> str:
     if plan is None or not plan.prefs:
         return ""
@@ -705,7 +732,10 @@ def format_v4(result, engine, top_k: int) -> str:
     premise = _premise_line(result.premise)
     if result.premise is None and result.notice:   # the check failed; keep what the search noticed
         premise = f"前提檢查：{result.notice}"
-    head += [x for x in (premise, _condition_line(result)) if x]
+    guess = _teacher_guess_sentence(getattr(result, "teacher_guess", None))
+    if guess:   # said first: the reply opens with whom 騰 was taken as
+        premise = "前提檢查：" + guess + ("。" + premise.removeprefix("前提檢查：") if premise else "")
+    head += [x for x in (premise, _condition_line(result), _topic_line(getattr(result, "topic", None))) if x]
     aspects = getattr(engine, "aspects", {}) or {}
     lows = _low_flags(result, top_k)
     lines = []

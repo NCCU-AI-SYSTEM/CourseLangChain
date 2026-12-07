@@ -21,19 +21,21 @@ import logging
 import threading
 import time
 from functools import cached_property
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from course_search.device import Runtime, runtime as choose_runtime
 from course_search.encoder import Encoder, spec_for
 from course_search.identity import from_profile
-from course_search.named_check import key as named_key, vet_named
+from course_search.catalog import teacher_names
+from course_search.named_check import TeacherGuess, is_category, key as named_key, resolve_teacher, vet_named
+from course_search.relevance import need_terms, on_topic, topic_in_name
 from course_search import premise as premise_check
 from course_search.pipeline import Config, Hit, SearchDiag, V4Search
 from course_search.planner import Plan
 from course_search.planner_open import plan_open
 from course_search.premise import Premise
 from course_search.profile import from_session_profile
-from course_search.status import reason_codes
+from course_search.status import NAMED_TEACHER_GUESSED, NAMED_TEACHER_UNCLEAR, reason_codes
 from course_search.store import StructBundle, load_struct_pg
 
 logger = logging.getLogger(__name__)
@@ -100,6 +102,16 @@ class Result:
     premise: Premise | None = None                     # None when nothing was named
     diag: SearchDiag | None = None                     # the relaxation ladder's counts
     expansions: list[str] = field(default_factory=list)  # alias expansions searched with the topic
+    teacher_guess: TeacherGuess | None = None          # 王老師 / 騰: the one-character teacher name
+    topic: TopicCheck | None = None                    # topic_unmatched: the catalogue's on-topic courses
+
+
+@dataclass(frozen=True)
+class TopicCheck:
+    """No listed course has the topic words; the catalogue has `count` courses named with them (P0 follow-up (6))."""
+    terms: list[str]
+    count: int
+    examples: list[tuple[str, str]]     # (name, time_raw) of the first few
 
 
 class CourseSearch:
@@ -155,6 +167,32 @@ class CourseSearch:
         return ({named_key(c.course.name) for c in self.bundle.catalog}
                 | {named_key(a) for a in (getattr(self.search_impl, "aliases", None) or {})})
 
+    @cached_property
+    def teacher_set(self) -> set[str]:
+        """Every teacher this term, one name each (co-taught fields split), for resolve_teacher."""
+        return {t for c in self.bundle.catalog for t in teacher_names(c.course.teacher)}
+
+    def _topic_check(self, plan: Plan, hits: list[Hit], expansions: list[str]) -> TopicCheck | None:
+        """topic_unmatched: a topic, listed courses, none of them on it (course name or weekly topic),
+        and the catalogue has courses named with it. Not said when:
+        - the topic is only a category word (通識, 體育課): the conditions already handle it;
+        - the catalogue has the words only in weekly topics or nowhere: the listed courses are often on
+          the subject in other words (公職 -> 行政學, 寫程式 -> 程式設計) and the semantic search may
+          be right. In the 114-2 run these were 9 of 11 fires, all wrong."""
+        if not plan.need or plan.named_course or not hits:
+            return None
+        terms = [t for t in need_terms(plan.need) if not is_category(t)]
+        if not terms:
+            return None
+        topical = replace(plan, need=" ".join(terms))
+        if any(on_topic(c, topical, expansions) for c in (self.course(h.course_id) for h in hits) if c is not None):
+            return None
+        on = [c for c in self.bundle.catalog
+              if not getattr(c, "cancelled", False) and topic_in_name(c, topical, expansions)]
+        if not on:
+            return None
+        return TopicCheck(terms, len(on), [(c.course.name, c.course.time_raw or "") for c in on[:3]])
+
     @property
     def aspects(self) -> dict[str, dict[str, float]]:
         return self.bundle.aspects
@@ -189,6 +227,7 @@ class CourseSearch:
         plan, planner_error = planned if planned is not None else self.plan(text)
         # 統計課 is a topic: no named lookup, no premise check (production 2026/12/07)
         plan = vet_named(plan, text, self.named_keys)
+        plan, guess = resolve_teacher(plan, self.teacher_set)
         try:
             sp = from_session_profile(profile) if profile else None
             identity = None
@@ -207,9 +246,11 @@ class CourseSearch:
         except Exception as e:
             raise SearchFailed(plan, planner_error) from e
         premise = self._premise(plan, named_course, forms, num)
-        codes = reason_codes(plan, len(hits), [d for d, _ in diag.steps], premise.codes() if premise else [],
-                             planner_error)
-        return Result(plan, hits, notice, planner_error, codes, premise, diag, expansions)
+        teacher = [] if guess is None else [NAMED_TEACHER_GUESSED if guess.chosen else NAMED_TEACHER_UNCLEAR]
+        topic = self._topic_check(plan, hits, expansions)
+        codes = reason_codes(plan, len(hits), [d for d, _ in diag.steps],
+                             teacher + (premise.codes() if premise else []), planner_error, topic is not None)
+        return Result(plan, hits, notice, planner_error, codes, premise, diag, expansions, guess, topic)
 
     def _premise(self, plan: Plan, named_course, forms, num) -> Premise | None:
         """The premise check; a bug in it is logged and the search answers without it."""
