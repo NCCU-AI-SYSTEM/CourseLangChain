@@ -44,7 +44,8 @@ services:
       # 課程檢索(paths.py、course_search/)。規劃器預設走上面同一個端點。
       PLANNER_MODEL: ${PLANNER_MODEL:-gemma4:e4b}
       PLANNER_BASE_URL: ${DOCKER_PLANNER_BASE_URL:-${DOCKER_OPENAI_BASE_URL:-http://host.docker.internal:4000/v1}}
-      PLANNER_API_KEY: ${PLANNER_API_KEY:-${OPENAI_API_KEY:-}}
+      # 空白:端點跟 Brain Agent 同一個才沿用 OPENAI_API_KEY(paths.py),不同就不送金鑰
+      PLANNER_API_KEY: ${PLANNER_API_KEY:-}
       PLANNER_EXTRA: ${PLANNER_EXTRA:-}
       PLANNER_TIMEOUT: ${PLANNER_TIMEOUT:-15}
       PLANNER_MAX_CONCURRENT: ${PLANNER_MAX_CONCURRENT:-2}
