@@ -56,7 +56,7 @@ def test_failure_is_a_result_not_an_exception():
 
 
 def test_failure_kind_names_the_failure_without_its_text():
-    """planner_route routes and logs by kind; the error text may hold a host name."""
+    """planner_gate picks the error code and logs by kind; the error text may hold a host name."""
     import socket
     import urllib.error
 
@@ -74,30 +74,10 @@ def test_failure_kind_names_the_failure_without_its_text():
         orig = urllib.request.urlopen
         urllib.request.urlopen = fail
         try:
-            res = L.chat("m", [{"role": "user", "content": "q"}], retries=0)
+            res = L.chat("m", [{"role": "user", "content": "q"}], connect_retries=0)
         finally:
             urllib.request.urlopen = orig
         assert res.kind == kind and res.error, (exc, res.kind)
-
-
-def test_endpoint_arguments_override_the_planner_settings():
-    sent = {}
-
-    def fake(req, timeout):
-        sent["url"], sent["body"], sent["headers"] = req.full_url, json.loads(req.data), dict(req.header_items())
-        sent["timeout"] = timeout
-        return _Resp(json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode())
-
-    orig = urllib.request.urlopen
-    urllib.request.urlopen = fake
-    try:
-        res = L.chat("qwen", [{"role": "user", "content": "q"}], timeout=8.0, base_url="http://other.local/v1",
-                     api_key="k2", extra={"chat_template_kwargs": {"enable_thinking": False}})
-    finally:
-        urllib.request.urlopen = orig
-    assert sent["url"] == "http://other.local/v1/chat/completions" and sent["headers"]["Authorization"] == "Bearer k2"
-    assert sent["body"]["chat_template_kwargs"] == {"enable_thinking": False} and "reasoning_effort" not in sent["body"]
-    assert 7 < sent["timeout"] <= 8.0 and res.kind == "" and not res.error
 
 
 def test_request_timeout_comes_from_PLANNER_TIMEOUT():
@@ -138,52 +118,76 @@ def test_stalled_endpoint_gives_up_after_the_planner_timeout():
     assert res.content == "" and "timed out" in res.error.lower(), res.error
 
 
-def test_429_retries_stay_within_the_planner_timeout():
-    import time
+def _with_urlopen(fake, timeout=None):
+    orig = (urllib.request.urlopen, paths.PLANNER_TIMEOUT)
+    urllib.request.urlopen = fake
+    if timeout is not None:
+        paths.PLANNER_TIMEOUT = timeout
+    try:
+        return L.chat("m", [{"role": "user", "content": "q"}])
+    finally:
+        urllib.request.urlopen, paths.PLANNER_TIMEOUT = orig
+
+
+def test_a_connection_error_is_retried_once():
     import urllib.error
 
     calls = []
 
-    def busy(req, timeout):
+    def flaky(req, timeout):
         calls.append(timeout)
-        raise urllib.error.HTTPError(req.full_url, 429, "busy", {}, None)
+        if len(calls) == 1:
+            raise urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+        return _Resp(json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode())
 
-    orig = (urllib.request.urlopen, getattr(paths, "PLANNER_TIMEOUT", None))
-    urllib.request.urlopen, paths.PLANNER_TIMEOUT = busy, 1.0
-    t0 = time.monotonic()
-    try:
-        res = L.chat("m", [{"role": "user", "content": "q"}])
-    finally:
-        urllib.request.urlopen, paths.PLANNER_TIMEOUT = orig
-    assert time.monotonic() - t0 < 1.5 and res.error == "HTTP 429", (res.error, calls)
+    res = _with_urlopen(flaky)
+    assert len(calls) == 2 and res.content == "{}" and not res.error and not res.kind
 
 
-def test_429_retries_only_with_at_least_a_second_left():
-    """timeout 5: 429, wait 2 s, retry; the next wait (4 s) would pass the budget. timeout 2.5: waiting
-    2 s would leave 0.5 s for the retry, which would almost surely time out, so it is not made."""
-    import time
+def test_a_second_connection_error_is_not_retried_again():
     import urllib.error
 
-    def run_with(budget):
+    calls = []
+
+    def down(req, timeout):
+        calls.append(timeout)
+        raise urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+
+    res = _with_urlopen(down)
+    assert len(calls) == 2 and res.kind == "connection"
+
+
+def test_timeouts_and_http_errors_are_not_retried():
+    """A timeout means qwen is busy: retrying would double the wait. 429 / 5xx are not connection errors."""
+    import urllib.error
+
+    for exc, kind in ((TimeoutError("timed out"), "timeout"),
+                      (urllib.error.HTTPError("http://x", 429, "busy", {}, None), "http_429"),
+                      (urllib.error.HTTPError("http://x", 503, "busy", {}, None), "http_503")):
         calls = []
 
-        def busy(req, timeout):
+        def fail(req, timeout, exc=exc):
             calls.append(timeout)
-            raise urllib.error.HTTPError(req.full_url, 429, "busy", {}, None)
+            raise exc
 
-        orig = (urllib.request.urlopen, getattr(paths, "PLANNER_TIMEOUT", None))
-        urllib.request.urlopen, paths.PLANNER_TIMEOUT = busy, budget
-        t0 = time.monotonic()
-        try:
-            res = L.chat("m", [{"role": "user", "content": "q"}])
-        finally:
-            urllib.request.urlopen, paths.PLANNER_TIMEOUT = orig
-        return len(calls), time.monotonic() - t0, res
+        res = _with_urlopen(fail)
+        assert len(calls) == 1 and res.kind == kind, (kind, len(calls), res.kind)
 
-    n, took, res = run_with(5.0)
-    assert n == 2 and 1.9 < took < 3 and res.error == "HTTP 429", (n, took)
-    n, took, res = run_with(2.5)
-    assert n == 1 and took < 0.5 and res.error == "HTTP 429", (n, took)
+
+def test_the_retry_shares_the_timeout():
+    """The connection retry gets what is left of PLANNER_TIMEOUT, not a fresh one."""
+    import urllib.error
+
+    calls = []
+
+    def slow_refuse(req, timeout):
+        calls.append(timeout)
+        import time
+        time.sleep(0.3)
+        raise urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+
+    _with_urlopen(slow_refuse, timeout=1.5)
+    assert len(calls) == 2 and calls[1] < calls[0] - 0.2, calls
 
 
 def test_PLANNER_TIMEOUT_env_default_and_validation():
@@ -198,7 +202,7 @@ def test_PLANNER_TIMEOUT_env_default_and_validation():
         return subprocess.run([sys.executable, "-c", "import paths; print(paths.PLANNER_TIMEOUT)"],
                               env=env, capture_output=True, text=True)
 
-    assert read(None).stdout.strip() == "20.0"
+    assert read(None).stdout.strip() == "15.0"
     assert read("45").stdout.strip() == "45.0"
     for bad in ("0", "-3", "abc", "nan", "inf"):
         r = read(bad)

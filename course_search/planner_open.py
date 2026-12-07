@@ -7,12 +7,12 @@ prefill (fewer prompt tokens) and decode (no must / must_not objects).
 
 From scheduling_test v5.0（2dd2834） src/v5/planner_open.py, unchanged except that the call goes
 through the OpenAI-compatible endpoint (course_search.llm), as every LLM call in this repo does, and
-the primary / fallback router (course_search.planner_route) picks the endpoint.
+course_search.planner_gate limits the calls and turns a failed one into a busy error.
 """
 
 from __future__ import annotations
 
-from course_search import planner_route
+from course_search import planner_gate
 from course_search.llm import ChatResult, parse_json_object
 from course_search.condition_result import ConditionResult
 from course_search.planner import ASPECTS, Plan, grounded_prefs, with_assessment
@@ -75,13 +75,10 @@ OPEN_SCHEMA = {"type": "object", "properties": {
     "required": ["need", "named_course", "named_teacher", "unit", "prefs", "intents"]}
 
 
-def to_plan(d: dict | None, query: str, units: set[str], seconds: float) -> Plan:
-    """LLM fields + rule conditions; d is None when the reply had no JSON object."""
+def to_plan(d: dict, query: str, units: set[str], seconds: float) -> Plan:
+    """LLM fields + rule conditions. planner_gate has checked that the reply holds a JSON object."""
     rules = extract(query)
     must = dict(rules.must)
-    if d is None:
-        return with_assessment(Plan(need=query, cond=ConditionResult(must=must, must_not=rules.must_not),
-                                    seconds=seconds, ok=False), query)
     unit = clean_units([str(u) for u in d.get("unit") or [] if str(u).strip()], query, units)
     if unit:
         must["unit"] = unit
@@ -95,9 +92,8 @@ def to_plan(d: dict | None, query: str, units: set[str], seconds: float) -> Plan
 
 
 def plan_open(query: str, model: str, units: set[str], options: dict | None = None) -> tuple[Plan, ChatResult]:
-    """model is the primary endpoint's; when it cannot answer, planner_route sends the same prompt to
-    the fallback endpoint (its own model). options are Ollama-only and have no effect here."""
-    routed = planner_route.get_router().chat(
-        [{"role": "user", "content": OPEN_PROMPT.replace("{query}", query)}], fmt=OPEN_SCHEMA, model=model)
-    res = routed.result
+    """The planner's reading, or PlannerBusy / PlannerUnavailable (course_search.planner_gate): there is
+    no reading of the sentence without the planner. options are Ollama-only and have no effect here."""
+    res = planner_gate.get_gate().chat([{"role": "user", "content": OPEN_PROMPT.replace("{query}", query)}],
+                                       fmt=OPEN_SCHEMA, model=model)
     return to_plan(parse_json_object(res.content), query, units, res.seconds), res

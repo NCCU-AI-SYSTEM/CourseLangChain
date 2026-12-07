@@ -2,8 +2,8 @@
 
 The Brain Agent talks through LangChain (utils/llm.py); the planner needs one plain request
 with response_format and no tool calling, so it has this small urllib client instead. Settings
-come from paths.py (PLANNER_*), defaulting to the agent's endpoint; course_search.planner_route passes
-each endpoint's own (base_url, api_key, extra, timeout) to send the request to the primary or the fallback.
+come from paths.py (PLANNER_*), defaulting to the agent's endpoint. course_search.planner_gate limits
+how many calls run at once and turns a failed one into a busy error.
 
 From scheduling_test v5.0（2dd2834） src/llm/openai_http.py, with ChatResult and
 parse_json_object from src/llm/ollama_http.py.
@@ -33,7 +33,7 @@ class ChatResult:
     error: str = ""
     prompt_seconds: float = 0.0
     # what failed, without the error text (which can hold a host name): timeout, connection, http_<code>,
-    # error; "" on success. planner_route routes, counts and logs by it.
+    # error; "" on success. planner_gate picks the error code and logs by it.
     kind: str = ""
 
 
@@ -63,33 +63,30 @@ def parse_json_object(text: str) -> dict | None:
 
 
 def chat(model: str, messages: list[dict], *, fmt: dict | str | None = None, temperature: float = 0.0,
-         timeout: float | None = None, retries: int = 2, options: dict | None = None,
-         base_url: str | None = None, api_key: str | None = None, extra: dict | None = None,
+         timeout: float | None = None, connect_retries: int = 1, options: dict | None = None,
          **_ignored) -> ChatResult:
     """options (Ollama runtime options) have no equivalent on these endpoints and are dropped.
-    base_url, api_key and extra default to PLANNER_BASE_URL, PLANNER_API_KEY and PLANNER_EXTRA.
 
-    timeout (default PLANNER_TIMEOUT) bounds the whole call, 429 retries included: each attempt
-    gets what is left of it, and a retry is made only if at least _MIN_ATTEMPT_SEC is left after
-    its back-off (a retry with less would almost surely time out).
+    timeout (default PLANNER_TIMEOUT) bounds the whole call. Only a connection error (refused, reset,
+    name not found) is retried, connect_retries times, with what is left of the timeout. A timeout is
+    not retried: the endpoint is busy and a retry would double the wait. An HTTP error is not either.
     """
     from paths import PLANNER_API_KEY, PLANNER_BASE_URL, PLANNER_EXTRA, PLANNER_TIMEOUT
 
     deadline = time.monotonic() + (PLANNER_TIMEOUT if timeout is None else timeout)
 
-    base = (PLANNER_BASE_URL if base_url is None else base_url).rstrip("/")
-    api_key = PLANNER_API_KEY if api_key is None else api_key
+    base = PLANNER_BASE_URL.rstrip("/")
     body: dict = {"model": model, "messages": messages, "stream": False, "temperature": temperature}
     if isinstance(fmt, dict):
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": fmt}}
     elif fmt == "json":
         body["response_format"] = {"type": "json_object"}
-    body |= PLANNER_EXTRA if extra is None else extra
+    body |= PLANNER_EXTRA
     headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    if PLANNER_API_KEY:
+        headers["Authorization"] = f"Bearer {PLANNER_API_KEY}"
     data = json.dumps(body).encode()
-    for attempt in range(retries + 1):
+    for attempt in range(connect_retries + 1):
         t0 = time.time()
         try:
             req = urllib.request.Request(f"{base}/chat/completions", data=data, headers=headers)
@@ -101,11 +98,10 @@ def chat(model: str, messages: list[dict], *, fmt: dict | str | None = None, tem
             return ChatResult(msg.get("content") or "", msg.get("tool_calls") or [], seconds,
                               usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), seconds)
         except urllib.error.HTTPError as e:
-            backoff = 2 * 2 ** attempt
-            if e.code == 429 and attempt < retries and deadline - (time.monotonic() + backoff) >= _MIN_ATTEMPT_SEC:
-                time.sleep(backoff)
-                continue
             return ChatResult("", [], time.time() - t0, 0, 0, 0, error=f"HTTP {e.code}", kind=failure_kind(e))
-        except Exception as e:  # noqa: BLE001 - the planner falls back to the raw query; record why
-            return ChatResult("", [], time.time() - t0, 0, 0, 0, error=repr(e)[:200], kind=failure_kind(e))
+        except Exception as e:  # noqa: BLE001 - the caller turns it into a busy error; record why
+            kind = failure_kind(e)
+            if kind == "connection" and attempt < connect_retries and deadline - time.monotonic() >= _MIN_ATTEMPT_SEC:
+                continue
+            return ChatResult("", [], time.time() - t0, 0, 0, 0, error=repr(e)[:200], kind=kind)
     return ChatResult("", [], 0, 0, 0, 0, error="retries exhausted", kind="error")

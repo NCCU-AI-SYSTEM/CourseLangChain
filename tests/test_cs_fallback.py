@@ -55,10 +55,10 @@ class Engine:
         self.calls += 1
         self.planned.append(planned)
         if self.exc is None:
-            return Result(planned[0] if planned else PLAN, [Hit(COURSE.course_id, 1.0)], "", "")
+            return Result(planned if planned else PLAN, [Hit(COURSE.course_id, 1.0)], "")
         if self.plan_on_failure is None:
             raise self.exc
-        raise SearchFailed(self.plan_on_failure, "") from self.exc
+        raise SearchFailed(self.plan_on_failure) from self.exc
 
     def cpu_twin(self):
         self.twin_loads += 1
@@ -131,7 +131,7 @@ def test_gpu_out_of_memory_is_answered_by_the_cpu_engine_with_the_same_plan():
     out, records = _run(gpu, cpu)
     assert out.split("\n")[0] == "規劃器解讀：主題=個體經濟學｜意圖=選老師", out
     assert R.parse_formatted_docs(out)[0]["course_id"] == COURSE.course_id
-    assert gpu.calls == 1 and cpu.calls == 1 and cpu.planned == [(PLAN, "")]     # no second planner call
+    assert gpu.calls == 1 and cpu.calls == 1 and cpu.planned == [PLAN]     # no second planner call
     warned = _msgs(records, logging.WARNING)
     assert len(warned) == 1 and warned[0].startswith("gpu search failed (gpu_oom") and "answering with cpu" in warned[0], warned
 
@@ -141,6 +141,22 @@ def test_a_cuda_error_falls_back_and_says_the_app_may_need_a_restart():
     out, records = _run(Engine("cuda", exc=RuntimeError("CUDA error: device-side assert triggered")), cpu)
     assert out.startswith("規劃器解讀") and cpu.calls == 1
     assert "(cuda," in _msgs(records, logging.WARNING)[0] and "restart" in _msgs(records, logging.WARNING)[0]
+
+
+def test_a_planner_failure_is_not_a_gpu_failure():
+    """PlannerBusy is not answered by the CPU engine (its planner is the same endpoint) and does not
+    count toward the GPU cooldown: it ends the answer with a busy error."""
+    from course_search.planner_gate import PlannerBusy
+
+    cpu = Engine("cpu")
+    gpu = Engine("cuda", exc=PlannerBusy("queue_full", 15.0), plan=None, twin=cpu)
+    try:
+        _run(gpu, cpu)
+    except PlannerBusy:
+        pass
+    else:
+        raise AssertionError("PlannerBusy not raised")
+    assert cpu.calls == 0 and R._gpu_cooldown.failures == 0
 
 
 def test_a_failure_before_the_planner_finished_lets_the_cpu_engine_plan():

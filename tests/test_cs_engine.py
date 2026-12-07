@@ -41,8 +41,9 @@ def test_check_release_refuses_another_model_or_text():
         check_release(b, "e5-large-instruct", HF, TEXTS)
 
 
-def _engine_with_planner(error: str, ok: bool | None = None, delay: float = 0.0):
-    """A CourseSearch whose planner reply is replaced; the search itself returns no hits."""
+def _engine_with_planner(fail: Exception | None = None):
+    """A CourseSearch whose planner is replaced (fail: raised instead of a plan); the search returns
+    no hits. Restore E.plan_open afterwards."""
     import course_search.engine as E
     from course_search.llm import ChatResult
     from course_search.planner import Plan
@@ -54,91 +55,48 @@ def _engine_with_planner(error: str, ok: bool | None = None, delay: float = 0.0)
     eng.search_impl = SimpleNamespace(search=lambda *a, **k: [], last_notice="", last_diag=SearchDiag(),
                                       named_target=lambda p: (None, [], None))
     eng.runtime = SimpleNamespace(rerank=False)
-    eng.planner_model, eng.units, eng.pos, eng.dsn = "gemma4:e4b", set(), {}, None
+    eng.planner_model, eng.units, eng.pos, eng.dsn = "qwen3.8-flash-next", set(), {}, None
     import threading
     eng._lock = threading.Lock()
-    reply = ChatResult("", [], 20.0 if delay == 0 else 0.0, 0, 0, 0, error=error)
 
     def fake_plan_open(q, m, u):
-        import time
-
-        time.sleep(delay)
-        return Plan(need=q, ok=(not error) if ok is None else ok), reply
+        if fail is not None:
+            raise fail
+        return Plan(need=q), ChatResult("{}", [], 0.1, 0, 0, 0)
 
     E.plan_open = fake_plan_open
     return eng
 
 
-def _warnings(fn) -> list[str]:
-    import logging
+def test_a_planner_failure_is_raised_and_nothing_is_searched():
+    """No search on the raw sentence and the rules (2026/12/07): the student gets a busy error."""
+    import course_search.engine as E
+    from course_search.planner_gate import PlannerBusy, PlannerUnavailable
 
-    records = []
-    handler = logging.Handler()
-    handler.emit = records.append
-    log = logging.getLogger("course_search.engine")
-    log.addHandler(handler)
+    orig = E.plan_open
     try:
-        result = fn()
+        for exc in (PlannerBusy("timeout", 15.0), PlannerUnavailable("bad_json", 1.0)):
+            eng = _engine_with_planner(exc)
+
+            def searched(*a, **k):
+                raise AssertionError("searched without a plan")
+
+            eng.search_impl.search = searched
+            with raises(type(exc)):
+                eng.query("週三下午的統計學")
     finally:
-        log.removeHandler(handler)
-    return result, [r.getMessage() for r in records if r.levelno == logging.WARNING]
+        E.plan_open = orig
 
 
-def test_planner_timeout_is_logged_once_and_the_search_still_runs():
+def test_planner_success_searches():
     import course_search.engine as E
 
     orig = E.plan_open
     try:
-        eng = _engine_with_planner("URLError(TimeoutError('timed out'))")
-        result, warned = _warnings(lambda: eng.query("週三下午的統計學"))
+        result = _engine_with_planner().query("統計學")
     finally:
         E.plan_open = orig
-    assert result.planner_error and result.hits == []
-    assert len(warned) == 1 and "timed out" in warned[0] and "planner" in warned[0], warned
-
-
-def test_planner_success_logs_nothing():
-    import course_search.engine as E
-
-    orig = E.plan_open
-    try:
-        eng = _engine_with_planner("")
-        result, warned = _warnings(lambda: eng.query("統計學"))
-    finally:
-        E.plan_open = orig
-    assert not result.planner_error and warned == []
-
-
-
-def test_unparseable_planner_reply_counts_as_a_planner_failure():
-    """The endpoint answered but not with JSON: plan.ok is False and res.error is empty. The first
-    line must still say 規劃器沒有回應, as README describes."""
-    import course_search.engine as E
-
-    orig = E.plan_open
-    try:
-        eng = _engine_with_planner("", ok=False)
-        result, warned = _warnings(lambda: eng.query("統計學"))
-    finally:
-        E.plan_open = orig
-    assert result.planner_error == "unparseable reply", result.planner_error
-    assert len(warned) == 1 and "unparseable reply" in warned[0]
-
-
-def test_planner_warning_reports_the_whole_wait():
-    """res.seconds covers only the last attempt; 429 retries make the wait longer than that."""
-    import course_search.engine as E
-
-    orig = E.plan_open
-    try:
-        eng = _engine_with_planner("HTTP 429", delay=0.3)
-        _, warned = _warnings(lambda: eng.query("統計學"))
-    finally:
-        E.plan_open = orig
-    import re
-
-    secs = float(re.search(r"after ([0-9.]+)s", warned[0]).group(1))
-    assert secs >= 0.3, warned[0]
+    assert result.plan.need == "統計學" and result.hits == [] and not hasattr(result, "planner_error")
 
 
 def test_a_search_failure_carries_the_plan_and_the_original_error():
@@ -147,7 +105,7 @@ def test_a_search_failure_carries_the_plan_and_the_original_error():
 
     orig = E.plan_open
     try:
-        eng = _engine_with_planner("")
+        eng = _engine_with_planner()
 
         def oom(*a, **k):
             raise MemoryError("encoder")
@@ -157,7 +115,7 @@ def test_a_search_failure_carries_the_plan_and_the_original_error():
             eng.query("個經哪個老師好")
         except E.SearchFailed as e:
             assert e.plan.need == "個經哪個老師好" and isinstance(e.__cause__, MemoryError)
-            assert str(e) == "encoder" and e.planner_error == ""
+            assert str(e) == "encoder"
         else:
             raise AssertionError("SearchFailed not raised")
     finally:
@@ -169,13 +127,12 @@ def test_plan_reads_the_sentence_without_searching():
 
     orig = E.plan_open
     try:
-        eng = _engine_with_planner("HTTP 500")
+        eng = _engine_with_planner()
         eng.search_impl.search = None                      # must not be touched
-        plan, error = eng.plan("統計學")
+        plan = eng.plan("統計學")
     finally:
         E.plan_open = orig
-    assert plan.need == "統計學" and error == "HTTP 500"
-
+    assert plan.need == "統計學"
 
 
 def test_query_can_reuse_the_plan_of_an_earlier_attempt():
@@ -185,16 +142,16 @@ def test_query_can_reuse_the_plan_of_an_earlier_attempt():
 
     orig = E.plan_open
     try:
-        eng = _engine_with_planner("")
+        eng = _engine_with_planner()
 
         def no_planner(*a, **k):
             raise AssertionError("planner called again")
 
         E.plan_open = no_planner
-        result = eng.query("個經哪個老師好", planned=(Plan(need="個體經濟學"), "HTTP 500"))
+        result = eng.query("個經哪個老師好", planned=Plan(need="個體經濟學"))
     finally:
         E.plan_open = orig
-    assert result.plan.need == "個體經濟學" and result.planner_error == "HTTP 500"
+    assert result.plan.need == "個體經濟學"
 
 
 def test_cpu_twin_shares_the_release_runs_on_cpu_and_does_not_rerank():

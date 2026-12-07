@@ -62,6 +62,11 @@ def describe_failure(exc: BaseException) -> tuple[str, str]:
     錯誤代碼給 log / telemetry 用;訊息不含例外內容 —— 例外字串可能帶著
     內部網址、SQL、檔案路徑,不該出現在使用者畫面上。
     """
+    # 自己帶錯誤代碼與訊息的例外(規劃器忙碌 planner_busy、planner_unavailable,見
+    # course_search/planner_gate.py):訊息是寫好給學生看的,不含例外內容
+    code, message = getattr(exc, "failure_code", None), getattr(exc, "user_message", None)
+    if isinstance(code, str) and isinstance(message, str):
+        return message, code
     # GraphRecursionError(步數超限)給「把問題拆小」的建議,而不是一般錯誤
     if "Recursion" in type(exc).__name__:
         return RECURSION_MESSAGE, "recursion_limit"

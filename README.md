@@ -43,17 +43,19 @@ CLI 模式:`uv run python main.py`;用 Docker 跑 app:`docker compose --profile 
 - `retrieve_tool(query, top_k)` 吃學生的原句。規劃器(`PLANNER_MODEL`,預設 `gemma4:e4b`,走
   OpenAI 相容端點)只填主題、指名課程與老師、系所、偏好、意圖;星期、時段、語言、學分、課別、
   通識類別由規則(`course_search/slots.py`)抽。
-- 規劃器一次請求最多等 `PLANNER_TIMEOUT` 秒(預設 20,含 429 重試)。端點停掉、卡住或回傳壞掉時,
-  只用原句與規則搜尋,log 記一行 warning,回傳第一行寫「規劃器沒有回應」。這個上限只管規劃器;
-  Brain Agent 的 LLM 呼叫走 `utils/llm.py`,不受影響。
-- 規劃器可以有備援端點(`course_search/planner_route.py`)。`PLANNER_*` 是主要,`PLANNER_FALLBACK_*` 是備援,
-  `PLANNER_FALLBACK_MODEL` 空白就沒有備援。主要逾時、HTTP 錯誤、連不上或回傳沒有 JSON 時,同一個請求改送
-  備援;兩個都失敗才算規劃器失敗。主要連續失敗 `PLANNER_COOLDOWN_AFTER` 次(預設 3)後,`PLANNER_COOLDOWN`
-  秒內(預設 60,0 = 不冷卻)直接走備援,冷卻結束只放一個請求去試。同時送主要的請求最多
-  `PLANNER_MAX_CONCURRENT` 個(預設 2);滿了先等 `PLANNER_QUEUE_WAIT` 秒(預設 1),等不到空位就走備援。
-  滿載不算失敗,不會觸發冷卻。沒有備援時不冷卻,滿載就等到 `PLANNER_TIMEOUT`。
-  log 只記走哪條路、原因(`cooldown`、`busy`、`timeout`、`http_<code>`、`connection`、`bad_json`)與耗時,
-  不記提問與主機名稱;每一筆 log 與錯誤回報也帶 `planner_route`、`planner_reason` 兩個欄位。
+- 規劃器只有一個端點(正式環境是 `<cslab>` 上 llama.cpp 的 `qwen3.8-flash-next`),沒有備援,也不能關。
+  它讀不出句子時什麼都不搜,這一題回忙碌錯誤(`course_search/planner_gate.py`):
+  - 同時最多 `PLANNER_MAX_CONCURRENT` 個請求(預設 2),其他的排隊,最多等 `PLANNER_QUEUE_WAIT` 秒(預設 15)。
+    等不到位子:`planner_busy`。
+  - 一次呼叫最多等 `PLANNER_TIMEOUT` 秒(預設 15;p95 量到 3.8 秒)。逾時:`planner_busy`,不重試。
+  - 連線錯誤(連不上、被重設、名稱查不到)重試 1 次,共用同一個逾時;再失敗,或 HTTP 錯誤、回傳沒有 JSON:
+    `planner_unavailable`。
+  - 學生看到「系統忙碌中，請稍後再試。」或「課程查詢暫時無法使用，請稍後再試。」與錯誤編號(SSE 錯誤事件帶
+    `error` 與 `request_id`,和其他 Agent 失敗同一條路)。log 記一行 warning:錯誤碼、原因、耗時,不記提問與
+    主機名稱。最久等 `PLANNER_QUEUE_WAIT` + `PLANNER_TIMEOUT` 秒。
+  - 這些上限只管規劃器;Brain Agent 的 LLM 呼叫走 `utils/llm.py`,不受影響。
+  - 2026/12/07 以前規劃器失敗時改用原句與規則搜尋(回傳第一行寫「規劃器沒有回應」,原因碼 `planner_failed`),
+    -all 也能用 `PLANNER=off` 不起規劃器。兩者都拿掉了;環境裡還有 `PLANNER` 時拒絕啟動。
 - 只用 e5 向量(`v4_embed_model`),不跑字元 BM25;前 20 名在 GPU 上用 Qwen3-Reranker-0.6B 重排。
 - 有上傳成績單時,從 session profile 組出學生身分,過濾修不了的班別並標註限本系、必修灌檔等。
 - GPU 優先:`SEARCH_DEVICE=auto` 在有 CUDA 且可用 VRAM >= 4 GB 時用 cuda(e5 用 fp16、開重排),
@@ -72,9 +74,9 @@ CLI 模式:`uv run python main.py`;用 Docker 跑 app:`docker compose --profile 
   `cooldown started`),冷卻結束與恢復各一行 info;冷卻中跳過的請求只記 debug。
 - `GET /api/health` 的 `fallback.route` 是下一個請求會走的路:`gpu`、`cpu`(GPU 冷卻中)或
   `unavailable`;另有 `gpu`、`cpu` 兩層各自的冷卻狀態與最近一次失敗的種類和時間、各路徑服務過的請求數
-  (`served`)、CPU 引擎是否已載入。不含提問內容與例外訊息。`fallback.planner` 是規劃器的狀態:`route`
-  (下一個請求先試 `primary`,主要冷卻中為 `fallback`)、兩端的模型名稱、主要端點的冷卻狀態、進行中的請求數、
-  各路徑回答過的請求數與最近一次改走備援的原因和時間。不含端點網址與主機名稱。
+  (`served`)、CPU 引擎是否已載入。不含提問內容與例外訊息。
+- `GET /api/health` 的 `planner`:模型名稱、同時請求上限、進行中(`in_flight`)與排隊中(`waiting`)的請求數、
+  最近一次失敗(`last_failure`:錯誤碼、原因、時間)。不含端點網址與主機名稱。
 - 編號的課程行由 `parse_formatted_docs` 解析,送前端畫卡片。第一行是規劃器的解讀,每門課下一行
   縮排的是註記(注意事項、符合與未符合的條件、偏好依據),再下一行是命中依據(課名含、每週主題有、大綱寫),
   解析時都會略過。低相關的判斷在 `course_search/relevance.py`,門檻目前沒有設,不會有課被標成低相關;

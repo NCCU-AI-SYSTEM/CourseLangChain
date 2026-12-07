@@ -16,7 +16,7 @@ from tests._runner import raises, run
 def _import_paths(**env) -> subprocess.CompletedProcess:
     """A clean interpreter: paths checks at import time, after load_dotenv."""
     base = {k: v for k, v in os.environ.items()
-            if not k.startswith(("V4_", "DOCKER_V4_")) and k not in ("SEARCH_BACKEND", *paths.IGNORED_SETTINGS)}
+            if not k.startswith(("V4_", "DOCKER_V4_")) and k not in ("SEARCH_BACKEND", "PLANNER", *paths.IGNORED_SETTINGS)}
     return subprocess.run([sys.executable, "-c", "import paths; print('started')"],
                           env=base | env, capture_output=True, text=True)
 
@@ -39,6 +39,15 @@ def test_search_backend_and_unknown_v4_names_refuse():
     assert r.returncode != 0 and "SEARCH_BACKEND 已移除" in r.stderr, r.stderr[-300:]
     with raises(ValueError, match="V4_SOMETHING 已移除"):
         paths.check_removed_settings({"V4_SOMETHING": "1"})
+
+
+def test_planner_off_refuses():
+    """PLANNER=off (-all: no nccu-ollama, the search ran on the raw sentence) is gone: the planner is
+    always called, and a failed planner is a busy error (2026/12/07)."""
+    for value in ("off", "on", ""):
+        r = _import_paths(PLANNER=value)
+        assert r.returncode != 0 and "PLANNER 已移除" in r.stderr and "PLANNER_BASE_URL" in r.stderr, \
+            (value, r.stderr[-300:])
 
 
 def test_every_problem_is_listed_at_once():

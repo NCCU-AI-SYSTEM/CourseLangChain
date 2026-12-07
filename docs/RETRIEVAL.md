@@ -66,8 +66,8 @@ flowchart TD
 1. 規劃。規則（`course_search/slots.py`）抽星期、時段、授課語言、學分、課別、通識類別，否定詞依子句判斷；
    規劃器（`PLANNER_MODEL`，預設 `gemma4:e4b`，走 OpenAI 相容端點）只填主題、指名課程與老師、系所、偏好、意圖。
    研究時發現小模型的提示詞每多一條規則，其他欄位就可能變差，所以封閉詞彙全交給規則（REPORT §1）。
-   規劃器逾時（`PLANNER_TIMEOUT`，預設 20 秒）或回傳壞掉時，有備援端點（`PLANNER_FALLBACK_*`）就改送備援，
-   沒有或備援也失敗時，只用原句與規則搜尋。
+   規劃器排不到位子、逾時、出錯或回傳壞掉時什麼都不搜，這一題回忙碌錯誤（`planner_busy`、`planner_unavailable`，
+   見根目錄 README）。2026/12/07 以前是改用原句與規則搜尋。
 2. 硬條件當遮罩。符合的課太少時依 `RELAX_ORDER` 逐維放寬：系所、課別（體育、選修等）、學分、評量、星期與時段、時段、
    星期、通識類別、通識、授課語言。放寬了哪些會寫在回傳的條件檢查那一行。
    - 通識類別（人文通識等）和「通識」排在時間之後（2026/12/07）：放掉類別後列出的課不算進那一類，換一天仍然可以修。
@@ -84,7 +84,7 @@ flowchart TD
 
 ### 回傳格式
 
-第一行是規劃器的解讀，例如 `規劃器解讀：主題=人工智慧｜意圖=search`，有放寬條件或規劃器沒有回應時也寫在這行。
+第一行是規劃器的解讀，例如 `規劃器解讀：主題=人工智慧｜意圖=search`，有放寬條件時也寫在這行。
 之後每門課一行；每門課下面縮排的幾行是註記（限本系、大綱未註明評分方式、符合與未符合的條件、
 偏好依據）與命中依據，`parse_formatted_docs` 解析時會略過。程式在 `tools/retrieve.py` 的 `format_results`。
 
@@ -108,13 +108,9 @@ flowchart TD
 | `PLANNER_MODEL` | `gemma4:e4b` | 規劃器 |
 | `PLANNER_BASE_URL`、`PLANNER_API_KEY` | 同 `OPENAI_BASE_URL`、`OPENAI_API_KEY` | 規劃器端點 |
 | `PLANNER_EXTRA` | `{"reasoning_effort": "none"}` | 規劃器請求多帶的欄位 |
-| `PLANNER_TIMEOUT` | 20 | 規劃器一次最多等幾秒，含 429 重試 |
-| `PLANNER_FALLBACK_MODEL` | 空白（沒有備援） | 備援規劃器 |
-| `PLANNER_FALLBACK_BASE_URL`、`PLANNER_FALLBACK_API_KEY` | 同 `OPENAI_BASE_URL`、`OPENAI_API_KEY` | 備援端點 |
-| `PLANNER_FALLBACK_EXTRA` | `{"reasoning_effort": "none"}` | 備援請求多帶的欄位 |
-| `PLANNER_FALLBACK_TIMEOUT` | 20 | 備援一次最多等幾秒 |
-| `PLANNER_MAX_CONCURRENT`、`PLANNER_QUEUE_WAIT` | 2、1 | 同時送主要端點的上限；滿了等幾秒再改走備援 |
-| `PLANNER_COOLDOWN_AFTER`、`PLANNER_COOLDOWN` | 3、60 | 主要連續失敗幾次後冷卻幾秒，冷卻中直接走備援 |
+| `PLANNER_TIMEOUT` | 15 | 規劃器一次最多等幾秒；逾時不重試，連線錯誤重試 1 次 |
+| `PLANNER_MAX_CONCURRENT` | 2 | 同時送給規劃器的請求上限 |
+| `PLANNER_QUEUE_WAIT` | 15 | 滿了排隊最多等幾秒，等不到回 `planner_busy` |
 | `SEARCH_DEVICE`、`SEARCH_RERANK` | `auto` | 裝置與重排 |
 | `SEARCH_CPU_FALLBACK` | `preload` | GPU 失敗時的 CPU 引擎 |
 | `SEARCH_FALLBACK_AFTER`、`SEARCH_FALLBACK_COOLDOWN` | 3、300 | 連續失敗幾次後冷卻幾秒 |
@@ -126,10 +122,10 @@ flowchart TD
 `.env` 只透過 `docker-compose.yml` 的 `environment:` 列出的變數進容器，沒列的不會生效。容器內規劃器的端點讀
 `DOCKER_PLANNER_BASE_URL`，沒設時退到 `DOCKER_OPENAI_BASE_URL`。
 
-正式環境原本的規劃器跑在部署端的 `nccu-ollama`，模型是 `gemma4:e4b`，與預設值相同。2026/12/07 起改成
-主要用 `<cslab>` 上的 qwen（llama.cpp，`qwen3.8-flash-next`，`PLANNER_TIMEOUT=8`，`PLANNER_EXTRA`
-用 `{"chat_template_kwargs": {"enable_thinking": false}}` 關掉思考），`nccu-ollama` 的 e4b 留作備援。
-比較見 p15 的規劃器比較報告：指名課程 qwen 35/54、e4b 12/54，qwen 延遲 p50 2.64 秒、p95 3.80 秒。
+正式環境的規劃器原本跑在部署端的 `nccu-ollama`，模型是 `gemma4:e4b`，與預設值相同。2026/12/07 起改用 `<cslab>`
+上 llama.cpp 的 `qwen3.8-flash-next`，`PLANNER_EXTRA` 用 `{"chat_template_kwargs": {"enable_thinking": false}}`
+關掉思考（llama.cpp 不認 `reasoning_effort`），沒有備援。p15 的比較：指名課程 qwen 35/54、e4b 12/54，
+qwen 延遲 p50 2.64 秒、p95 3.80 秒（2 個並行）。
 
 ### 測試
 

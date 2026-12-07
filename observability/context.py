@@ -23,10 +23,6 @@ request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 _secrets: ContextVar[tuple[str, ...]] = ContextVar("secrets", default=())
 session_hash: ContextVar[str | None] = ContextVar("session_hash", default=None)
 route: ContextVar[str | None] = ContextVar("route", default=None)
-# Which planner endpoint answered this request (primary, fallback, failed) and why not the primary
-# (ok, cooldown, busy, timeout, http_<code>, ...). Set by course_search.planner_route; no host name.
-planner_route: ContextVar[str | None] = ContextVar("planner_route", default=None)
-planner_reason: ContextVar[str | None] = ContextVar("planner_reason", default=None)
 
 # What we accept from X-Request-ID (nginx sends its own $request_id, 32 hex characters).
 # Anything else is replaced, so a client cannot write arbitrary text into the logs.
@@ -131,6 +127,5 @@ def redact_obj(value):
 
 def current() -> dict:
     """The context fields that are set, for log records and error reports."""
-    fields = {"request_id": request_id.get(), "session_hash": session_hash.get(), "route": route.get(),
-              "planner_route": planner_route.get(), "planner_reason": planner_reason.get()}
+    fields = {"request_id": request_id.get(), "session_hash": session_hash.get(), "route": route.get()}
     return {k: v for k, v in fields.items() if v}

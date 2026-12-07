@@ -13,7 +13,6 @@ from course_search.status import (
     NO_CANDIDATES,
     OK,
     OUT_OF_SCOPE,
-    PLANNER_FAILED,
     RELAXED,
     VAGUE,
     is_vague,
@@ -24,8 +23,8 @@ from course_search.status import (
 from tests._runner import run
 
 
-def _codes(plan=None, n_hits=5, relaxed=(), premise=(), planner_error=""):
-    return reason_codes(plan or Plan(need="統計"), n_hits, list(relaxed), list(premise), planner_error)
+def _codes(plan=None, n_hits=5, relaxed=(), premise=()):
+    return reason_codes(plan or Plan(need="統計"), n_hits, list(relaxed), list(premise))
 
 
 def test_plain_search_is_ok():
@@ -85,11 +84,6 @@ def test_courses_using_a_textbook_are_still_a_search():
         assert OUT_OF_SCOPE not in reason_codes(plan, 5, [], [], query=q), q
     # without the tag nothing changes: the rule only reads sentences the planner called out_of_scope
     assert reason_codes(Plan(need="生物"), 5, [], [], query="用 Campbell 課本的生物課") == [OK]
-
-
-def test_planner_failure_is_not_vague():
-    """With the planner down the plan is the raw sentence and the rules; that is not a vague question."""
-    assert _codes(Plan(ok=False), planner_error="HTTP 500") == [PLANNER_FAILED]
 
 
 def test_status_line_round_trip():
