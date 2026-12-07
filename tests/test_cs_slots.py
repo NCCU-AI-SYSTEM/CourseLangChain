@@ -39,9 +39,12 @@ GOLD = [
 
 
 def flat(d: dict) -> dict:
-    """A bound slot projected back onto weekday + hour_range. The gold and the clock-time tests below
-    predate binding a day to a time; the binding itself is pinned in tests/test_cs_bound_slot.py."""
-    out = {k: v for k, v in d.items() if k != "slot"}
+    """A bound slot projected back onto weekday + hour_range, and kind_ge back into kind. The gold and
+    the clock-time tests below predate both; they are pinned in tests/test_cs_bound_slot.py and
+    tests/test_cs_p0_followups.py."""
+    out = {k: v for k, v in d.items() if k not in ("slot", "kind_ge")}
+    if "kind_ge" in d:   # 通識 as its own dimension (P0 follow-up (3)); the gold keeps it in kind, first
+        out["kind"] = d["kind_ge"] + d.get("kind", [])
     for x in d.get("slot", []):
         out["weekday"] = sorted(set(out.get("weekday", [])) | set(x["weekday"]))
         lo, hi = x["hour_range"]

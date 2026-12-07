@@ -450,7 +450,8 @@ def _pg_retrieve(
 _engine = None
 _engine_lock = threading.Lock()
 
-_RELAX_ZH = {"unit": "系所", "kind": "課別", "point": "學分", "lmt_kind": "通識類別", "hour_range": "時段",
+_RELAX_ZH = {"unit": "系所", "kind": "課別", "kind_ge": "通識", "point": "學分", "lmt_kind": "通識類別",
+             "hour_range": "時段",
              "slot": "星期與時段", "weekday": "星期", "course_lang": "授課語言"}
 # review / syllabus aspects (1-5) the planner's prefs name; low / high as the student means them
 _ASPECT_ZH = {"workload": "負擔", "grading": "給分", "difficulty": "難度", "attendance": "點名", "group_work": "分組",
@@ -579,7 +580,7 @@ def _has(meta: dict, dim: str) -> str:
         return f"{float(meta.get('point') or 0):g} 學分"
     if dim == "course_lang":
         return f"{meta.get('lang') or '未註明語言'}授課"
-    if dim == "kind":
+    if dim in ("kind", "kind_ge"):
         return "、".join(sorted(course_categories(meta))) or "未分類"
     if dim == "lmt_kind":
         return meta.get("lmt_kind") or "不屬於通識類別"
@@ -661,6 +662,32 @@ def _premise_line(p) -> str:
     return "前提檢查：" + "。".join(out)
 
 
+_GUESS_LIST = 8
+
+
+def _teacher_guess_sentence(g) -> str:
+    """王老師 / 騰 (P0 follow-up (4)): who the one character was taken as, or who it could be."""
+    if g is None:
+        return ""
+    if g.chosen:
+        return f"老師名只有「{g.fragment}」，以下是{g.chosen}老師的課"
+    if not g.candidates:
+        return f"老師名只有「{g.fragment}」，本學期沒有姓「{g.fragment}」的老師，請學生給老師全名"
+    more = "等" if len(g.candidates) > _GUESS_LIST else ""
+    return (f"老師名只有「{g.fragment}」，本學期姓「{g.fragment}」的老師有 "
+            f"{'、'.join(g.candidates[:_GUESS_LIST])}{more}（共 {len(g.candidates)} 位），請學生給老師全名")
+
+
+def _topic_line(t) -> str:
+    """topic_unmatched (P0 follow-up (6)): the listed courses miss the topic; the catalogue has courses named with it."""
+    if t is None:
+        return ""
+    words = "、".join(f"「{w}」" for w in t.terms)
+    examples = "、".join(f"{n}（{tr or '時間未定'}）" for n, tr in t.examples)
+    return (f"主題檢查：符合條件的課沒有一門課名或每週主題含{words}；不看條件時，課名含這些字的有 {t.count} 門"
+            + (f"，例如 {examples}" if examples else ""))
+
+
 def _pref_note(hit, plan, aspects: dict) -> str:
     if plan is None or not plan.prefs:
         return ""
@@ -705,7 +732,10 @@ def format_v4(result, engine, top_k: int) -> str:
     premise = _premise_line(result.premise)
     if result.premise is None and result.notice:   # the check failed; keep what the search noticed
         premise = f"前提檢查：{result.notice}"
-    head += [x for x in (premise, _condition_line(result)) if x]
+    guess = _teacher_guess_sentence(getattr(result, "teacher_guess", None))
+    if guess:   # said first: the reply opens with whom 騰 was taken as
+        premise = "前提檢查：" + guess + ("。" + premise.removeprefix("前提檢查：") if premise else "")
+    head += [x for x in (premise, _condition_line(result), _topic_line(getattr(result, "topic", None))) if x]
     aspects = getattr(engine, "aspects", {}) or {}
     lows = _low_flags(result, top_k)
     lines = []
@@ -1021,9 +1051,12 @@ def _retrieve_tool_v4(query: str, top_k: int = 10, config: RunnableConfig = None
     第一行是規劃器的解讀(主題、指名、偏好、意圖)。第二行是檢索狀態,逗號分隔的原因碼:
     ok、relaxed(條件放寬過)、no_candidates(沒有可列出的課)、named_teacher_missing(指名老師本學期沒課)、
     named_teacher_not_teaching(老師沒開指名的課)、named_course_missing、named_course_cancelled、
-    out_of_scope、vague(句子太空泛)、planner_failed。
-    有指名錯誤時接一行「前提檢查」(老師本學期開的課、這門課的老師、名稱相近的課);有放寬或沒有課時接一行
-    「條件檢查」(符合全部條件幾門、各條件單獨幾門、依序放寬了什麼)。這兩行是回答開頭要告訴學生的事實。
+    named_teacher_guessed(老師名只有姓,本學期只有一位,當成這位)、named_teacher_unclear(只有姓,
+    多位或沒有,列出候選)、topic_unmatched(列出的課都沒對上主題)、out_of_scope、vague(句子太空泛)、
+    planner_failed。
+    有指名錯誤或老師名只有姓時接一行「前提檢查」(老師本學期開的課、這門課的老師、名稱相近的課、被當成哪位
+    老師或候選人);有放寬或沒有課時接一行「條件檢查」(符合全部條件幾門、各條件單獨幾門、依序放寬了什麼);
+    topic_unmatched 時接一行「主題檢查」(不看條件時課名含主題字的課)。這幾行是回答開頭要告訴學生的事實。
     某門課下一行開頭空兩格的是註記:注意事項(限本系、必修灌檔、大綱未註明評分方式等)、符合與未符合的條件
     (未符合附要求的值與這門課的值)、偏好依據(評鑑面向分數)。注意事項要一併告訴學生。
     註記之後的「命中依據」說明這門課為什麼列出來(指名的課、課名含、每週主題有、大綱寫)。

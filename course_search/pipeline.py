@@ -33,14 +33,18 @@ from course_search.search_text import doc_text
 
 # The relaxation ladder (P0-3, user 2026/12/06). unit is the one filter the LLM extracts (the
 # planner's prefs only re-score and never empty a list), so it goes first; the rule-extracted
-# conditions follow. Among those, kind/lmt_kind before time and language, which students notice
-# when violated. Credits go before the GE category: 中文通識 2 學分 with only 3-credit 中文通識
+# conditions follow. Credits go before the GE category: 中文通識 2 學分 with only 3-credit 中文通識
 # courses must keep 中文通識 and give up the credit count (2026/11/30, r136 / r224). The assessment
 # item (不要期中考) goes before the time of day and the weekday: a course with a midterm can still be
-# attended, one at another time may clash. Hard filters (identity exclusion, eligibility blocks) and
-# the named teacher are not on the ladder and are never relaxed. A weekday bound to a time (slot:
-# 週五下午3點以後沒課) gives up the time first and keeps the day, which the rules also put in weekday.
-RELAX_ORDER = ["unit", "kind", "point", "lmt_kind", "assessment", "slot", "hour_range", "weekday", "course_lang"]
+# attended, one at another time may clash. A weekday bound to a time (slot: 週五下午3點以後沒課)
+# gives up the time first and keeps the day, which the rules also put in weekday.
+# The GE category (lmt_kind, and kind 通識 as kind_ge) goes after the time and the day (lead p8,
+# 2026/12/07, P0 follow-up (3)): 星期一的外文通識 relaxed the category first and listed no 外文通識;
+# a course outside the category does not count toward it, one on another day can still be taken.
+# kind 體育 / 選修 / 必修 / 群修 keep their place before the credits. Hard filters (identity
+# exclusion, eligibility blocks) and the named teacher are not on the ladder and are never relaxed.
+RELAX_ORDER = ["unit", "kind", "point", "assessment", "slot", "hour_range", "weekday", "lmt_kind", "kind_ge",
+               "course_lang"]
 ASSESSMENT = "assessment"
 
 
