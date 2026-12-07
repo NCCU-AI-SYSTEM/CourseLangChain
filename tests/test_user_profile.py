@@ -14,10 +14,12 @@ from pathlib import Path
 
 import yaml
 
+from tests._helpers import DB_SKIP_REASON, db_available
 from tools.transcript_parser import parse_transcript
 
 _PASS = 0
 _FAIL = 0
+_SKIP = 0
 
 
 def check(cond: bool, msg: str) -> None:
@@ -28,6 +30,12 @@ def check(cond: bool, msg: str) -> None:
     else:
         _FAIL += 1
         print(f"  ✗ FAIL: {msg}")
+
+
+def skip(msg: str) -> None:
+    global _SKIP
+    _SKIP += 1
+    print(f"  ⊘ SKIP: {msg}")
 
 
 # 去識別化假成績單;PII 欄位放假值,用來確認 parser 會丟掉它們
@@ -344,7 +352,8 @@ def test_tool_happy_and_privacy() -> None:
     check("範例停修課" not in out, "停修課不出現在輸出")
     check("703901001" in out and "703022001" in out, "輸出含已修課的課號")
     check("703025001" in out, "輸出含本學期已選的課號")
-    check("後 9 碼" in out, "輸出說明課號與 course_id 的比對方式")
+    check("自動排除" in out, "輸出說明已修課由系統排除")
+    check("後 9 碼" not in out, "不再叫模型自己比對課號")
     check("000000001" not in out, "停修課的課號也不出現在輸出")
     for pii in ("王小明", "000000000", "WANG, FAKE"):
         check(pii not in out, f"工具輸出不含 PII「{pii}」")
@@ -439,6 +448,89 @@ def test_tool_bad_json() -> None:
     check(out.startswith("ERROR"), "壞 JSON 回 ERROR 字串(不 raise)")
 
 
+def test_taken_matcher() -> None:
+    print("[已修課比對:課號後 9 碼,或課名完全相同]")
+    from tools.session_profile import taken_courses
+
+    taken = taken_courses(parse_transcript(FAKE, current_term="1142"))
+    check(taken is not None, "有修課紀錄就建出比對器")
+    check(taken.matches("1151703901001", "機器學習概論"), "已修課的當期班(後 9 碼相同)")
+    # 115-1 的「機器學習概論」另有研究所開的 753934001、971879001,課號不同
+    check(taken.matches("1151753934001", "機器學習概論"), "研究所同名班:課號不同、課名相同也排除")
+    check(taken.matches("1151703025001", "資料庫系統"), "本學期已選的課也排除")
+    check(taken.matches("1151703022001", ""), "只有課號也比對得到")
+    check(taken.matches("1151999999001", " 機器學習 概論 "), "課名裡的空白不影響")
+    check(not taken.matches("1151703055001", "人機互動"), "沒修過的課不排除")
+    check(not taken.matches("1151703999001", "機器學習"), "課名只是被包含(機器學習 ⊂ 機器學習概論)不算")
+    check(not taken.matches("1151000000002", "範例當掉課"), "不及格的課不排除(可以重修)")
+    check(not taken.matches("1151000000001", "範例停修課"), "停修的課不排除")
+
+    fullwidth = taken_courses({"completed_courses": [{"code": "", "name": "大學英文（一）"}]})
+    check(fullwidth.matches("1151000000003", "大學英文(一)"), "全形半形括號視為相同")
+
+    check(taken_courses(None) is None, "沒上傳成績單 → 不排除")
+    check(
+        taken_courses({"completed_courses": [], "in_progress_courses": []}) is None,
+        "成績單沒有修課紀錄 → 不排除",
+    )
+
+
+def test_tools_exclude_taken() -> None:
+    print("[查課與排課工具依 session 成績單排除已修課(需要 PostgreSQL)]")
+    if not db_available():
+        skip(DB_SKIP_REASON)
+        return
+    import re
+
+    from tools import session_profile as sp
+    from tools.retrieve import parse_formatted_docs, retrieve_tool
+    from tools.schedule_tool import schedule_tool
+
+    sid = "test-taken-session"
+    cfg = {"configurable": {"thread_id": sid}}
+    sp.set_profile(sid, FAKE, current_term="1142")
+    try:
+        plain = retrieve_tool.invoke({"keyword": "機器學習", "top_k": 10})
+        check("機器學習概論" in plain, "對照組:沒有成績單時機器學習概論照常出現")
+
+        out = retrieve_tool.invoke({"keyword": "機器學習", "top_k": 10}, config=cfg)
+        listed = [line for line in out.splitlines() if "course_id:" in line]
+        check(
+            bool(listed) and not any("機器學習概論" in line for line in listed),
+            "有成績單:三個班的機器學習概論都不在候選裡",
+        )
+        check("已依使用者上傳的成績單排除" in out and "機器學習概論(3 班)" in out, "清單後註明排除了哪些課")
+        check(len(listed) == 10, f"排除後仍補滿 top_k(實際 {len(listed)})")
+        check(
+            all(c["name"] != "機器學習概論" for c in parse_formatted_docs(out)),
+            "給前端的候選卡片也不含已修課",
+        )
+
+        # 第二道:模型沿用舊候選、或自己補了已修課的課號,排課時照樣濾掉
+        others = re.findall(r"course_id: (\d{13})", out)[:5]
+        sched = schedule_tool.invoke(
+            {"course_ids": ",".join(["1151703901001", *others]), "min_credits": 0, "max_credits": 30},
+            config=cfg,
+        )
+        table_rows = [line for line in sched.splitlines() if line.startswith("|")]
+        check(
+            bool(table_rows) and not any("機器學習概論" in line for line in table_rows),
+            "排課方案不含模型傳進來的已修課",
+        )
+        check("已排除修過或本學期已選的課:機器學習概論" in sched, "排課結果註明排除了哪些課")
+
+        only_taken = schedule_tool.invoke(
+            {"course_ids": "1151703901001,1151753934001", "min_credits": 0, "max_credits": 30},
+            config=cfg,
+        )
+        check(
+            not only_taken.startswith("ERROR") and "都已修過" in only_taken,
+            "候選全是已修課 → 說明原因,不排課",
+        )
+    finally:
+        sp.clear_profile(sid)
+
+
 if __name__ == "__main__":
     test_parser_core()
     test_parser_dedups_by_course_code()
@@ -452,5 +544,7 @@ if __name__ == "__main__":
     test_session_profile_rejects_garbage()
     test_tool_prefers_session_over_file()
     test_tool_bad_json()
-    print(f"\n結果:{_PASS} passed, {_FAIL} failed")
+    test_taken_matcher()
+    test_tools_exclude_taken()
+    print(f"\n結果:{_PASS} passed, {_FAIL} failed, {_SKIP} skipped")
     raise SystemExit(1 if _FAIL else 0)

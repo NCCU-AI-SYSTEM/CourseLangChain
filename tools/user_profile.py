@@ -20,6 +20,7 @@ import re
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
+from course_search.taken import REPEATABLE_SUBJECT_CODES
 from paths import COURSE_SEMESTER, COURSE_YEAR, USER_RECORD_JSON
 
 from . import session_profile
@@ -66,9 +67,10 @@ def _format_profile(p: dict) -> str:
         credit_line = f"已修 {earned:g}"
 
     grade = p.get("grade_label") or p.get("department") or "(未知)"
-    exclude = completed + in_prog
-    exclude_codes = [c["code"] for c in exclude if c.get("code")]
-    exclude_names = [c["name"] for c in exclude if c.get("name")]
+    # 適應體育每學期同一個課號,工具不排除它(course_search/taken.py);這裡也要說,
+    # 否則模型看到「勿重複推薦」會自己把它擋掉
+    repeatable = [c["name"] for c in completed
+                  if c.get("name") and (c.get("code") or "") in REPEATABLE_SUBJECT_CODES]
 
     return "\n".join(
         [
@@ -77,14 +79,13 @@ def _format_profile(p: dict) -> str:
             f"- 學分:{credit_line}",
             f"- 已修過(勿重複推薦):{_join_courses(completed)}",
             f"- 本學期({CURRENT_TERM})已選:{_join_courses(in_prog)}",
+            *([f"- {'、'.join(dict.fromkeys(repeatable))} 可以重複修,照常推薦與排課"] if repeatable else []),
             f"- 畢業尚缺:{('、'.join(gaps)) if gaps else '(成績單未提供或已滿足)'}",
             "",
             "## 排課建議",
-            "- 排課 / 查課時請排除下列「已修過 + 本學期已選」的課,不要放進 schedule_tool",
-            f"- 排除課號(主要依據):{_join(exclude_codes)}",
-            "- 比對方式:retrieve_tool 回傳的 course_id 是 13 碼(學年+學期+課號),"
-            "**後 9 碼**等於上面任一課號就是同一門課,必須排除",
-            f"- 排除課名(輔助,防止課號缺漏):{_join(exclude_names)}",
+            # 排除由 retrieve_tool / schedule_tool 依 session 成績單直接做(見 session_profile.TakenCourses)。
+            # 以前在這裡列出排除課號、請模型比對 course_id 後 9 碼 —— 小模型做不到,還會宣稱做到了。
+            "- 已修過與本學期已選的課,查課與排課時系統會自動排除,不需要自己比對課號",
             "- 若畢業尚缺某類別,優先往該類別補課",
         ]
     )

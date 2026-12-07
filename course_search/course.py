@@ -22,7 +22,7 @@ class Course:
     name_en: str
     teacher: str
     teacher_en: str
-    kind: int  # 必修=1 選修=2 通識=3 體育=4 其他=0
+    kind: int  # 1 必修(體育課也是 1) 2 選修 3 群修 4 通識 0 跨領域通識;見 conditions.course_categories
     lmt_kind: str
     core: int
     lang: str

@@ -14,8 +14,10 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import dataclass
 from typing import Any
 
+from course_search.taken import is_taken, norm_name
 from tools.transcript_parser import parse_transcript
 
 # session_id -> 去識別化 profile(**不含**原始 JSON)
@@ -49,6 +51,48 @@ def clear_profile(session_id: str) -> bool:
     """移除這個 session 的修課資料。回傳原本是否存在。"""
     with _LOCK:
         return _STORE.pop(session_id, None) is not None
+
+
+@dataclass(frozen=True)
+class TakenCourses:
+    """使用者修過(及格)或本學期已選的課,給查課 / 排課工具做確定性排除。
+
+    以前是 prompt 叫模型「比對 course_id 後 9 碼」自己剔除 —— 小模型實測 2/2 照樣
+    推薦已修過的課,還宣稱「已排除」。現在由工具直接濾掉,模型看不到這些課。
+
+    兩種比對,任一成立就算修過:
+    - 課號:13 碼 course_id 的後 9 碼 = 成績單課號(= subnum,115-1 資料 3650/3650 成立)
+    - 課名:完全相同(正規化後)。為了抓研究所另開的同名班 —— 「機器學習概論」
+      除了 703901001,還有 753934001、971879001 兩個課號不同的班。
+      用「完全相同」而不是「包含」:修過「機器學習」不代表修過「機器學習概論」。
+    代價:通用課名(如「專題研究」)會連別系的同名課一起排除;工具會列出排除了哪些,
+    模型可以照實告訴使用者。
+    比對規則與放行清單(適應體育)在 course_search/taken.py,v4 的 eligibility 用同一份。
+    """
+
+    codes: frozenset[str]
+    names: frozenset[str]
+
+    def matches(self, course_id: str, name: str) -> bool:
+        cid = str(course_id or "").strip()
+        return is_taken(cid[-9:] if len(cid) >= 9 else "", name, self.codes, self.names)
+
+
+def taken_courses(profile: dict | None) -> TakenCourses | None:
+    """profile → TakenCourses;沒有 profile 或沒有任何修課紀錄時回 None(不排除)。"""
+    if not profile:
+        return None
+    courses = (profile.get("completed_courses") or []) + (profile.get("in_progress_courses") or [])
+    codes = frozenset(c["code"].strip() for c in courses if (c.get("code") or "").strip())
+    names = frozenset(n for n in (norm_name(c.get("name") or "") for c in courses) if n)
+    if not (codes or names):
+        return None
+    return TakenCourses(codes=codes, names=names)
+
+
+def taken_courses_for(session_id: str | None) -> TakenCourses | None:
+    """這個 session 上傳的成績單裡修過 / 已選的課;沒上傳回 None。"""
+    return taken_courses(get_profile(session_id)) if session_id else None
 
 
 def summary(profile: dict | None) -> dict:
