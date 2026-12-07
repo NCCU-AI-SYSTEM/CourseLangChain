@@ -1,56 +1,42 @@
-# 規劃器改用外部的 qwen 端點，不留備援
+# 規劃器改用外部的 qwen，失敗回忙碌
 
-- 狀態：現行，2026/12/07 21:44 上線
+- 狀態：現行
 - 日期：2026/12/07
 
 ## 背景
 
-規劃器（把學生句子轉成檢索條件的小模型）原本是部署主機上的 gemma4:e4b。它常把課名放進主題欄、沒填指名課程，前提檢查因此抓不到。指導老師同意把學生提問送到 `<規劃器主機>` 上 llama.cpp 服務的 qwen3.8-flash-next。
+規劃器把學生句子轉成檢索條件。原本的小模型 gemma4:e4b 常把課名放進主題欄、沒填指名課程，前提檢查因此抓不到。
 
 ## 考慮過的選項
 
-- 維持 e4b。
-- 換成 qwen，e4b 當備援（比較報告的建議）。
-- 換成 qwen，不留備援，失敗回忙碌訊息。
-- 換成 `<Brain 主機>` 上的 gemma4:31b。
-- Brain Agent 和規劃器都用 qwen。
-- 保留 `PLANNER=off`，用原句加規則搜尋。
+總控（協調工作的 AI 助理）比較三種配置，建議先做 A：
+
+- A：規劃器用 qwen，Brain Agent 用 31b。
+- B：Brain Agent 用 qwen，規劃器用 31b。
+- C：兩個都用 qwen。
+
+另外考慮過 e4b 是否留作備援，以及 `PLANNER=off`（原句加規則搜尋）是否保留。
 
 ## 決定
 
-使用者決定：
+使用者確認指導老師同意之後選了 A。之後使用者又決定拿掉 e4b 備援，也刪掉 `PLANNER=off`。
 
-- 規劃器只用 qwen 一個端點，關閉思考模式。e4b 備援、原句加規則的搜尋、`PLANNER=off` 全部刪除。
+- 規劃器只用一個外部的 qwen 端點，關閉思考模式。失敗時不改用原句加規則搜尋。
 - 同時最多 2 個請求，排隊最多 15 秒、最多 20 個；逾時 15 秒。
 - 排不到、逾時、429、503 回 `planner_busy`；連線錯誤重試 1 次後仍失敗、其他 HTTP 錯誤或壞 JSON 回 `planner_unavailable`。錯誤事件帶 `request_id`。
 - 規劃器和 Brain Agent 端點不同時，Brain 的金鑰不送給規劃器。
-- 不選 gemma4:31b，因為它和 Brain Agent 共用一張 GPU。
 
-## 理由與依據
+不用 31b 當規劃器是總控的建議，理由是它會和 Brain Agent 搶同一套運算資源。Brain Agent 現行維持 31b，之後的評估結果支持維持。
 
-比較用同一份提示詞與規則（[規劃器比較](https://github.com/NCCU-AI-SYSTEM/scheduling_test/blob/main/docs/experiments/2026-12-07-planner-model-comparison.md)）：
+理由摘要：qwen 抽指名課程與前提明顯比 e4b 準，延遲略高。不留備援之後，學生看到的是明確的忙碌訊息，不是品質降低的結果。
 
-| 指標 | e4b | qwen |
-|---|---|---|
-| 指名課程填對（金標 54 題） | 12 | 35 |
-| 前提原因碼（24 題） | 15 | 20 |
-| 延遲 p50 / p95 | 1.75 / 2.41 秒 | 2.64 / 3.80 秒 |
-| JSON 失敗 | 0 | 0 |
+## 功能上的後果
 
-e4b 的延遲是較早在 CPU 上量的，時段與負載不同，只能粗略參考。80 題子集上指名課程填對，e4b 1/12、qwen 10/12、31b 11/12。
-
-不留備援符合使用者對重複路徑的一貫偏好，也寧可給學生明確的忙碌訊息，不給品質降低的結果。
-
-實作驗證（[#35](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/35)、[#36](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/36)）：真端點 10 題全部成功，p50 1.46 秒；錯誤位址、卡住的端點、排隊逾時都回對應錯誤。#35 由整理過 commit 的 #36 取代。部署後原本放 e4b 的容器已移除。
-
-## 後果與風險
-
+- 學生提問會送到外部的模型服務。
 - 外部端點故障時課程搜尋停擺，只回忙碌訊息。
-- 端點是共用機器，並行上限 2。老師同意的用量是否涵蓋尖峰流量，未驗證。
 - qwen 有新的錯誤型態，例如把 `營養學分` 讀成營養學。
-- 規劃器位址只放在部署端的 `.env`，不進 repo。
+- 比較結果詳見本地紀錄。
 
 ## 相關連結
 
-- [#36](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/36)、[CourseLangChain-all #12](https://github.com/NCCU-AI-SYSTEM/CourseLangChain-all/pull/12)
-- [Brain 維持 31b](2026-12-07-brain-stays-31b.md)
+- [#35](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/35)、[#36](https://github.com/NCCU-AI-SYSTEM/CourseLangChain/pull/36)
