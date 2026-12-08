@@ -1,9 +1,9 @@
-"""What the v4 search indexes per course: the document text and its character n-grams.
+"""What the course search indexes per course: the document text and its character n-grams.
 
 From scheduling_test v5.0（2dd2834）: doc_text from src/v4/pipeline.py, _char12 from
 src/retrievers/sparse.py. The embedding and the pg_search tokens are computed from this
 text, so the query side (CourseLangChain) must keep the same functions; contract.yaml's
-v4_bm25_tokens (char12) names the tokenizer.
+bm25_tokens (char12) names the tokenizer.
 """
 
 from __future__ import annotations

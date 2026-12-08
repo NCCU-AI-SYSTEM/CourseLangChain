@@ -12,8 +12,8 @@ Channel facts, structured fields first:
   note        X學院修讀, 僑生／外國學生修讀, 專班, 此科目代碼為大學部選課用 ...
 
 From scheduling_test v5.0（2dd2834） src/v4/offering.py. The offering builder (dept_registry,
-group_offerings) is build-time code in CourseDataPrep prep.v4; at runtime the offerings and
-channels come from the v4 schema (course_search.store).
+group_offerings) is build-time code in CourseDataPrep prep.struct; at runtime the offerings and
+channels come from the course_struct schema (course_search.store).
 """
 
 from __future__ import annotations

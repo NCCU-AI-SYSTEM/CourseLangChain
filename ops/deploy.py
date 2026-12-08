@@ -9,7 +9,7 @@
   1. 讀來源的 manifest.json;版本名稱和線上資料庫 deploy_info 記的一樣就結束
   2. 把 data.sql.gz、contract.yaml 複製或下載到暫存區,比對 manifest 的 sha256
   3. 建空的 academic_next 並匯入;線上服務照常
-  4. 檢查 academic_next:schema_meta 和成品附的 contract.yaml 一致、有該學期的課、有 v4.doc
+  4. 檢查 academic_next:schema_meta 和成品附的 contract.yaml 一致、有該學期的課、有 course_struct.doc
   5. 改名切換(見 ops/pg_swap.py),換上新的 contract.yaml,重啟 app
   6. 打健康檢查網址;失敗就把資料庫和 contract.yaml 換回去、再重啟一次
 
@@ -193,7 +193,17 @@ def _stamp_live(cfg: Config) -> None:
     db = S.database_name(cfg.database_url)
     if S.exists(cfg.database_url, db) and not S.deploy_info(cfg.database_url, db):
         text = cfg.contract_path.read_text(encoding="utf-8") if cfg.contract_path.exists() else ""
-        S.write_deploy_info(cfg.database_url, UNRECORDED, text)
+        S.write_deploy_info(cfg.database_url, UNRECORDED, _contract_of(S.schema_meta(cfg.database_url), text))
+
+
+def _contract_of(meta: dict, file_text: str) -> str:
+    """要記在資料庫上的 contract。contract.yaml 和資料庫自己的 schema_meta 一致就用原文;不一致
+    (先更新了程式,檔案已是新版)就照 schema_meta 寫一份,回滾到這個庫時才起得來。"""
+    contract = (yaml.safe_load(file_text) or {}) if file_text else {}
+    if all(str(contract.get(k)) == v for k, v in meta.items()):
+        return file_text
+    numbers = {"schema_version", "embed_dim", "v4_embed_dim"}
+    return yaml.safe_dump({k: int(v) if k in numbers else v for k, v in meta.items()}, allow_unicode=True)
 
 
 def restart(cmd: str) -> None:

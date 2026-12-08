@@ -1,8 +1,8 @@
 """The catalogue record of one course and the teacher-name helpers the search uses.
 
 From scheduling_test v5.0（2dd2834） src/v4/catalog.py. The SQLite catalogue builder
-(load_catalog, review history, enrollment) is build-time code in CourseDataPrep prep.v4;
-at runtime course_search.store builds these records from the v4 schema.
+(load_catalog, review history, enrollment) is build-time code in CourseDataPrep prep.struct;
+at runtime course_search.store builds these records from the course_struct schema.
 """
 
 from __future__ import annotations

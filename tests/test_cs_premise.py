@@ -4,7 +4,7 @@
     P0_PG_TEST=1 DATABASE_URL=... uv run python -m tests.test_cs_premise   # also the SQL against a v4 release
 
 The judgement is a pure function over rows, tested here with made-up rows. The rows come from SQL
-(v4.course, which also has cancelled courses) or, when the database cannot answer, from the catalogue
+(course_struct.course, which also has cancelled courses) or, when the database cannot answer, from the catalogue
 in memory, which has no cancelled courses. The SQL test runs only with P0_PG_TEST=1, so a plain run
 never connects to a database.
 """
@@ -141,7 +141,7 @@ def test_wrong_semester_in_the_database_falls_back_to_memory():
 
     def fake(dsn, teachers, forms, semester):
         calls.append(semester)
-        raise LookupError("v4.meta semester 115-2, expected 115-1")
+        raise LookupError("course_struct.meta semester 115-2, expected 115-1")
 
     old, P.rows_from_sql = P.rows_from_sql, fake
     P._db_down_until = 0.0
@@ -218,7 +218,7 @@ def test_sql_against_a_release():
     con = psycopg2.connect(DATABASE_URL)
     try:
         cur = con.cursor()
-        cur.execute("SELECT name, teacher_raw FROM v4.course WHERE cancelled = 0 AND teacher_raw <> '' "
+        cur.execute("SELECT name, teacher_raw FROM course_struct.course WHERE cancelled = 0 AND teacher_raw <> '' "
                     "ORDER BY course_id LIMIT 1")
         name, teachers = cur.fetchone()
     finally:
@@ -247,7 +247,7 @@ def test_sql_name_normalisation_matches_python():
     con = psycopg2.connect(DATABASE_URL)
     try:
         cur = con.cursor()
-        cur.execute(f"SELECT name, {P.SQL_NORM} FROM v4.course")
+        cur.execute(f"SELECT name, {P.SQL_NORM} FROM course_struct.course")
         bad = [(n, s) for n, s in cur.fetchall() if P.norm(n) != s]
     finally:
         con.close()

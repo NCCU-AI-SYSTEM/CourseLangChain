@@ -128,7 +128,7 @@ class V4Search:
                  offerings: list[Offering] | None = None,
                  doc_emb: np.ndarray | None = None, aliases: dict[str, tuple[str, ...]] | None = None,
                  assess: dict[str, AssessmentProfile] | None = None):
-        """doc_emb, aliases and assess come from the v4 schema (course_search.store); without
+        """doc_emb, aliases and assess come from the course_struct schema (course_search.store); without
         doc_emb the documents are encoded here and without assess the assessment falls back to
         the keyword scan."""
         self.cat = catalog

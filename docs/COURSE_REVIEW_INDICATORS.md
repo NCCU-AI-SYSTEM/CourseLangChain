@@ -11,12 +11,12 @@
 
 ## 現有資料：教學評鑑短評的面向分數
 
-CourseDataPrep 的 `prep.v4.extract_aspects` 已經在做類似的事。它讀 NCCUCourse `--rate` 抓到的教學評鑑短評
+CourseDataPrep 的 `prep.struct.extract_aspects` 已經在做類似的事。它讀 NCCUCourse `--rate` 抓到的教學評鑑短評
 （`RATE` 表裡有的學期全部都讀，範圍由爬蟲的 `crawl.semesters` 決定；114-2 建置時是 101-1 到 114-1），
 依科目代號，或課名加教師，連到每門課。4 字以下的短評，以及只寫一個「無」的短評，先丟掉；少於 3 則的課不抽；
 每門課取最近的 40 則、每則前 150 字，同課名同教師的各班共用一份。LLM 對七個面向打 1–5 分，
-評論沒提到的面向填 null，另寫一段 30 字以內的摘要，沒有逐面向的依據句。`prep.v4.aspects` 再把可信的面向和大綱、選課結果推出的分數合併，
-寫進 `v4` schema 的 `aspect` 表；後端 v4 檢索（`course_search/pipeline.py`）在問句提到相關字詞時用它調整排序。
+評論沒提到的面向填 null，另寫一段 30 字以內的摘要，沒有逐面向的依據句。`prep.struct.aspects` 再把可信的面向和大綱、選課結果推出的分數合併，
+寫進 `course_struct` schema 的 `aspect` 表；後端檢索（`course_search/pipeline.py`）在問句提到相關字詞時用它調整排序。
 
 | 面向 | 1 | 5 | 進 `aspect` 表的來源 | 對應本文件 |
 |---|---|---|---|---|
@@ -29,7 +29,7 @@ CourseDataPrep 的 `prep.v4.extract_aspects` 已經在做類似的事。它讀 N
 | `grading` | 很嚴 | 很甜 | 不採用 | 給分甜度 |
 
 `grading` 與 `attendance` 雖然有抽，但 2026/10/18 人工抽查 12 組課時，評論支持的比例分別是 0/3 與 1/3，
-模型會編出分數，所以不從評論取（`prep.v4.aspects` 的 `REVIEW_TRUSTED`，紀錄在 scheduling_test 的 `docs/v4/LAB_NOTEBOOK.md`）。
+模型會編出分數，所以不從評論取（`prep.struct.aspects` 的 `REVIEW_TRUSTED`，紀錄在 scheduling_test 的 `docs/v4/LAB_NOTEBOOK.md`）。
 目前系統沒有給分甜度的資料：學生問甜不甜時，檢索端的規劃器會認出給分偏好（`course_search/planner.py`
 的 `PREF_EVIDENCE`），但沒有分數可用，排序不變。另外 `interaction` 由大綱的討論與分組活動比例推算，`popularity` 由選課結果的額滿比例推算。
 

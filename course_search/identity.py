@@ -5,7 +5,7 @@
   3. student number  entry year + department code only; a last resort, not collected here
 
 Department names become codes through the course system's unit tree, which CourseDataPrep
-merges into the `unit` table of the v4 schema; UnitTable.from_rows reads it at startup.
+merges into the `unit` table of the course_struct schema; UnitTable.from_rows reads it at startup.
 From scheduling_test v5.0（2dd2834） src/v4/identity.py without the build-time file reader.
 """
 

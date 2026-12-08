@@ -1,10 +1,10 @@
 """The search service: load one release once, then plan and search each query.
 
 Startup refuses to serve when the release cannot be searched correctly:
-- the stored documents (v4.doc.doc, the texts the vectors were built from, in catalogue order)
-  do not hash to v4.meta embedding_text_hash: the catalogue loaded here is not the one the
+- the stored documents (course_struct.doc.doc, the texts the vectors were built from, in catalogue order)
+  do not hash to course_struct.meta embedding_text_hash: the catalogue loaded here is not the one the
   vectors are aligned with;
-- the vectors' model (v4.meta embedding_hf_id) is not contract.yaml's v4_embed_model.
+- the vectors' model (course_struct.meta embedding_hf_id) is not contract.yaml's embed_model.
 
 The reranker reads the stored texts too, not doc_text() recomputed from the rows: rows that tie
 on week come back from PostgreSQL in another order than at build time, so the recomputed text
@@ -43,11 +43,11 @@ logger = logging.getLogger(__name__)
 
 
 class ReleaseMismatch(RuntimeError):
-    """The loaded v4 schema does not match this code or contract.yaml; refuse to serve."""
+    """The loaded course_struct schema does not match this code or contract.yaml; refuse to serve."""
 
 
 def text_hash(texts: list[str]) -> str:
-    """Same as CourseDataPrep prep.v4.build_runtime.text_hash."""
+    """Same as CourseDataPrep prep.struct.build_runtime.text_hash."""
     h = hashlib.sha256()
     for t in texts:
         h.update(t.encode("utf-8", "replace"))
@@ -58,20 +58,20 @@ def check_release(bundle: StructBundle, model_name: str, hf_id: str, texts: list
     meta = bundle.meta
     stored_id = meta.get(f"embedding_hf_id:{model_name}")
     if stored_id != hf_id:
-        raise ReleaseMismatch(f"v4 vectors are {stored_id!r}, contract.yaml v4_embed_model is {hf_id!r}")
+        raise ReleaseMismatch(f"release vectors are {stored_id!r}, contract.yaml embed_model is {hf_id!r}")
     stored, here = meta.get(f"embedding_text_hash:{model_name}"), text_hash(texts)
     if stored != here:
         raise ReleaseMismatch(
-            f"v4 document text hash {stored!r} differs from the loaded documents ({here!r}): the catalogue "
+            f"document text hash {stored!r} differs from the loaded documents ({here!r}): the catalogue "
             "here is not the one the vectors were built for")
 
 
 def check_semester(bundle: StructBundle, semester: str | None) -> None:
-    """The release's semester (v4.meta) must be contract.yaml's: the premise check reads v4.course by
+    """The release's semester (course_struct.meta) must be contract.yaml's: the premise check reads course_struct.course by
     SQL and has no semester column to filter on (pY 2026/12/06). semester None: not checked."""
     stored = bundle.meta.get("semester")
     if semester and stored != semester:
-        raise ReleaseMismatch(f"v4 holds semester {stored!r}, contract.yaml says {semester!r}")
+        raise ReleaseMismatch(f"the release holds semester {stored!r}, contract.yaml says {semester!r}")
 
 
 class SearchFailed(RuntimeError):
@@ -153,7 +153,7 @@ class CourseSearch:
         bundle = load_struct_pg(dsn, embedding_models=(spec.name,))
         missing = [c.course_id for c in bundle.catalog if c.course_id not in bundle.doc_texts]
         if missing:
-            raise ReleaseMismatch(f"{len(missing)} courses have no v4.doc row, e.g. {missing[:3]}")
+            raise ReleaseMismatch(f"{len(missing)} courses have no course_struct.doc row, e.g. {missing[:3]}")
         texts = [bundle.doc_texts[c.course_id] for c in bundle.catalog]
         check_release(bundle, spec.name, hf_id, texts)
         check_semester(bundle, semester)

@@ -1,4 +1,4 @@
-"""Load everything the search needs from one release's v4 schema (CourseDataPrep prep.load_v4).
+"""Load everything the search needs from one release's course_struct schema (CourseDataPrep prep.load_struct).
 
 The objects are the ones the pipeline uses (CatalogCourse, Offering, Dept), built once at
 startup. From scheduling_test v5.0（2dd2834） src/v4/struct_store.py: load_struct_pg and the
@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from course_search import SCHEMA
 from course_search.meta import _course_metadata
 from course_search.conditions import course_categories
 from course_search.course import Course
@@ -26,7 +27,7 @@ from course_search.semester import Semester, parse as parse_semester
 
 TRUSTED_ALIAS_SOURCES = ("rate", "seed")   # jieba-generated aliases were 27/33 correct (user: do not use)
 _ITEM_NAMES = {k for k, _ in FORMAT_KEYS}
-# grading["by_cat"] keys the rest of the code reads (the aspects built in CourseDataPrep prep.v4)
+# grading["by_cat"] keys the rest of the code reads (the aspects built in CourseDataPrep prep.struct)
 _BY_CAT_KEY = {"期中考": "exam", "期末考": "exam", "小考": "exam", "考試": "exam", "書面報告": "report",
                "口頭報告": "presentation", "作業": "homework", "專題實作": "project",
                "出席參與": "participation", "分組": "group"}
@@ -48,7 +49,7 @@ class StructBundle:
     embeddings: dict[str, np.ndarray] = field(default_factory=dict)   # model -> (n, d) aligned with catalog
     meta: dict[str, str] = field(default_factory=dict)
     units: "UnitTable | None" = None               # names <-> codes for identity resolution
-    doc_texts: dict[str, str] = field(default_factory=dict)  # v4.doc.doc: the text each vector was built from
+    doc_texts: dict[str, str] = field(default_factory=dict)  # doc.doc: the text each vector was built from
 
 
 def _hour(hhmm: str, end: bool) -> int:
@@ -63,7 +64,7 @@ def _lmt_kind(cat: str | None, detail: str | None) -> str:
 
 
 def _pg_sql(sql: str) -> str:
-    """The queries below in PostgreSQL's dialect. ctid is rowid's counterpart: load_v4 inserts
+    """The queries below in PostgreSQL's dialect. ctid is rowid's counterpart: load_struct inserts
     rows in rowid order and pg_dump preserves it, which is what channel order relies on."""
     return re.sub(r"\browid\b", "ctid", sql.replace("?", "%s"))
 
@@ -73,7 +74,7 @@ def _vector(text: str) -> np.ndarray:
 
 
 class _PgCon:
-    """The small part of sqlite3.Connection the loader uses, over one release's v4 schema."""
+    """The small part of sqlite3.Connection the loader uses, over one release's course_struct schema."""
 
     def __init__(self, dsn: str):
         import psycopg2
@@ -93,7 +94,7 @@ class _PgCon:
 
 def _tables(con) -> set[str]:
     if isinstance(con, _PgCon):
-        return {r[0] for r in con.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'v4'")}
+        return {r[0] for r in con.execute(f"SELECT tablename FROM pg_tables WHERE schemaname = '{SCHEMA}'")}
     return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
@@ -204,15 +205,16 @@ def _aliases(con: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
 
 
 def load_struct_pg(dsn: str, include_cancelled: bool = False, embedding_models: tuple[str, ...] = ()) -> StructBundle:
-    """The same bundle from a release's v4 schema (CourseDataPrep prep.load_v4). The schema holds
-    one encoder's vectors in v4.doc; pass embedding_models only when ranking in memory, since
+    """The same bundle from a release's course_struct schema (CourseDataPrep prep.load_struct). The
+    schema holds one encoder's vectors in its doc table; pass embedding_models only when ranking in memory, since
     PgRanker uses pgvector and does not need them."""
     con = _PgCon(dsn)
-    (exists,) = con.execute("SELECT to_regclass('v4.course')").fetchone()
+    (exists,) = con.execute(f"SELECT to_regclass('{SCHEMA}.course')").fetchone()
     if exists is None:
         con.close()
-        raise FileNotFoundError("no v4 schema in this database: run CourseDataPrep's prep.load_v4 or restore a release")
-    con.execute("SET search_path = v4, public")
+        raise FileNotFoundError(f"no {SCHEMA} schema in this database: run CourseDataPrep's prep.load_struct "
+                                "or restore a release")
+    con.execute(f"SET search_path = {SCHEMA}, public")
     # The documents exactly as the vectors were built from them. Recomputing doc_text() here would
     # not give the same text: rows that tie on week come back from PostgreSQL in another order
     # than the build's rowid order (ctid does not follow it), which reorders 週次主題 (115-1: 4

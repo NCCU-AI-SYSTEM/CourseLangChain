@@ -1,4 +1,4 @@
-"""course_search/search_text.py must stay the same as CourseDataPrep's src/prep/v4/search_text.py.
+"""course_search/search_text.py must stay the same as CourseDataPrep's src/prep/struct/search_text.py.
 
     uv run python -m tests.test_cs_search_text
 
@@ -12,15 +12,15 @@ from course_search.search_text import _char12
 from tests._runner import run
 
 ROOT = Path(__file__).resolve().parents[1]
-PREP = ROOT.parent / "CourseDataPrep" / "src" / "prep" / "v4" / "search_text.py"
+PREP = ROOT.parent / "CourseDataPrep" / "src" / "prep" / "struct" / "search_text.py"
 
 
 def test_same_as_course_data_prep():
     if not PREP.exists():
         return f"skipped: no CourseDataPrep checkout at {PREP.parent.parent.parent.parent}"
     ours = (ROOT / "course_search" / "search_text.py").read_text(encoding="utf-8")
-    theirs = PREP.read_text(encoding="utf-8").replace("from prep.v4.catalog import", "from course_search.catalog import")
-    assert ours == theirs, "course_search/search_text.py differs from CourseDataPrep src/prep/v4/search_text.py"
+    theirs = PREP.read_text(encoding="utf-8").replace("from prep.struct.catalog import", "from course_search.catalog import")
+    assert ours == theirs, "course_search/search_text.py differs from CourseDataPrep src/prep/struct/search_text.py"
     return None
 
 
