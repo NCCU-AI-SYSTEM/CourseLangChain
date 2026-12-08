@@ -131,6 +131,23 @@ docker compose exec postgres psql -U postgres -d academic -c \
 
 檢索讀的是 `course_struct` schema,`course_struct.doc` 是每門課一列的文件與 e5 向量。`course_struct.doc` 是空的資料包,`ops.deploy` 會拒絕切換。
 
+### contract 第 9 版升到第 10 版,以及退回
+
+第 10 版改了 PostgreSQL schema 與契約鍵名,舊程式讀不了新資料包,新程式也讀不了舊的,所以程式和資料要一起換、一起退。
+
+升級:
+
+1. 取得新程式(`git pull`)。伺服器上的 `contract.yaml` 若被 `ops.deploy` 改過而擋住 pull,先 `git checkout contract.yaml`。
+2. `uv sync`,`DEPLOY_SOURCE` 指到第 10 版資料包,跑 `uv run python -m ops.deploy deploy`。它換資料庫時一起換上 `contract.yaml`,再重啟 app。
+3. 健康檢查沒過時,`ops.deploy` 會把資料庫和 `contract.yaml` 換回第 9 版,但磁碟上的程式還是新版、起不來:把程式切回舊版再重啟 app。
+
+退回第 9 版時,順序要看 `contract.yaml` 放在哪裡。原因是舊程式讀到第 10 版的檔案會啟動失敗。
+
+- 用 repo 內的 `contract.yaml`(預設):**先**把程式切回舊版(`git checkout <舊 commit>`,檔案跟著回到第 9 版)並 `uv sync`,**再**跑 `uv run python -m ops.deploy rollback`。
+- 用 `CONTRACT_PATH` 指到 repo 外的檔案:**先**用新程式跑 `DEPLOY_RESTART_CMD= DEPLOY_HEALTH_URL= uv run python -m ops.deploy rollback`(只退資料庫和 contract,不重啟),**再**把程式切回舊版並重啟 app。
+
+線上資料庫如果是 `db/init/` 首次還原來的(沒有 `deploy_info`),`ops.deploy` 切換前會替它補記 contract;`contract.yaml` 已經是新版時,照那個資料庫自己的 `schema_meta` 記,退回時才起得來。
+
 ## 2-4. 跑 app —— 兩種方式擇一
 
 ### (A) 用 uv 在 host 上跑(預設)
