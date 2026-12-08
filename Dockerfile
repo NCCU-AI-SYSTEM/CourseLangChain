@@ -102,6 +102,9 @@ WORKDIR ${PROJECT_PATH}
 #     --mount=type=bind,source=environment.yml,target=${PROJECT_PATH}/environment.yml \
 #     mamba env create -p ${VENV_PATH} -f ${PROJECT_PATH}/environment.yml --no-pin
 
+# The dependency layers below depend only on pyproject.toml, uv.lock and TORCH_CUDA: nothing from
+# the build context is copied into this stage, so editing any other file keeps the venv cached.
+# The project is not a package (no build-system), so there is no second sync to install it.
     # uv itself
 RUN --mount=from=ghcr.io/astral-sh/uv:latest,source=/uv,target=/bin/uv \
     # Project files
@@ -111,19 +114,7 @@ RUN --mount=from=ghcr.io/astral-sh/uv:latest,source=/uv,target=/bin/uv \
     --mount=type=cache,target=${UV_CACHE_DIR},uid=${APP_UID},gid=${APP_UID} \
     # If there are projects need ssh access
     # --mount=type=ssh \
-    uv sync --frozen --no-install-project --no-install-workspace --no-dev
-
-# install runtime deps - with project itself
-COPY --exclude=**/*.py --chown=${NONROOT_USERNAME}:${NONROOT_USERNAME} . ${PROJECT_PATH}
-    # uv download cache
-    # uv itself
-RUN --mount=from=ghcr.io/astral-sh/uv:latest,source=/uv,target=/bin/uv \
-    # Project files
-    --mount=type=bind,source=pyproject.toml,target=${PROJECT_PATH}/pyproject.toml \
-    --mount=type=bind,source=uv.lock,target=${PROJECT_PATH}/uv.lock \
-    # uv download cache (shared with the step above)
-    --mount=type=cache,target=${UV_CACHE_DIR},uid=${APP_UID},gid=${APP_UID} \
-    uv sync --locked --no-dev
+    uv sync --locked --no-install-project --no-install-workspace --no-dev
 
 # Optional CUDA build of torch. Empty TORCH_CUDA keeps the torch that uv.lock resolves.
 # TORCH_CUDA=cu130 reinstalls the same torch/torchvision version from PyTorch's cu130 index

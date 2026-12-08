@@ -12,7 +12,7 @@ observability.setup()
 import asyncio  # noqa: E402
 from contextlib import asynccontextmanager  # noqa: E402
 
-from fastapi import Body, FastAPI, HTTPException  # noqa: E402
+from fastapi import Body, FastAPI, HTTPException, Query  # noqa: E402
 from fastapi.responses import StreamingResponse  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
@@ -213,11 +213,12 @@ async def generate_non_streaming(question: str, session_id: str | None = None):
 
 
 @app.get("/api/ask")
-async def main(question: str = "你好", stream: bool = True, session_id: str | None = None):
+async def main(question: str = Query(..., pattern=r"\S"), stream: bool = True,
+               session_id: str | None = None):
     """Chat endpoint supporting both streaming and non-streaming.
 
     Args:
-        question: The user's question
+        question: The user's question. Missing, empty or blank is a 422: nothing reaches the LLM.
         stream: If True, returns streaming SSE response. If False, returns single response.
         session_id: 對話識別碼。同一個 session_id 的多輪會共用上下文
             (追問「那第二門課的課綱?」要靠它)。不帶則視為一次性提問、無記憶。
