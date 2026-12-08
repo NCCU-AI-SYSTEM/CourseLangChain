@@ -62,7 +62,7 @@ def check_release(bundle: StructBundle, model_name: str, hf_id: str, texts: list
     stored, here = meta.get(f"embedding_text_hash:{model_name}"), text_hash(texts)
     if stored != here:
         raise ReleaseMismatch(
-            f"v4 document text hash {stored!r} differs from the loaded documents ({here!r}): the catalogue "
+            f"document text hash {stored!r} differs from the loaded documents ({here!r}): the catalogue "
             "here is not the one the vectors were built for")
 
 
@@ -71,7 +71,7 @@ def check_semester(bundle: StructBundle, semester: str | None) -> None:
     SQL and has no semester column to filter on (pY 2026/12/06). semester None: not checked."""
     stored = bundle.meta.get("semester")
     if semester and stored != semester:
-        raise ReleaseMismatch(f"v4 holds semester {stored!r}, contract.yaml says {semester!r}")
+        raise ReleaseMismatch(f"the release holds semester {stored!r}, contract.yaml says {semester!r}")
 
 
 class SearchFailed(RuntimeError):

@@ -113,6 +113,40 @@ def test_contract_comparison() -> None:
         {k: v for k, v in meta.items() if k != "bm25_tokens"}, CONTRACT)), "contract 有、資料庫沒有的鍵也算差異")
 
 
+def test_stamp_live_records_what_the_database_was_built_with() -> None:
+    """db/init 起的線上庫沒有 deploy_info;若 contract 檔已經是新版,不能把新版記到舊庫上。"""
+    import yaml
+
+    print("[補記線上庫的 contract]")
+    v9_meta = {"schema_version": "9", "embed_model": "BAAI/bge-base-zh-v1.5", "embed_dim": "768",
+               "course_year": "114", "course_semester": "2",
+               "v4_embed_model": "intfloat/multilingual-e5-large-instruct", "v4_embed_dim": "1024",
+               "v4_bm25_tokens": "char12"}
+
+    def stamped(file_text: str, meta: dict) -> str:
+        seen = {}
+        originals = S.exists, S.deploy_info, S.write_deploy_info, S.schema_meta
+        S.exists, S.deploy_info = (lambda url, name: True), (lambda url, name: {})
+        S.write_deploy_info = lambda url, release, text: seen.update(text=text)
+        S.schema_meta = lambda url: meta
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                live = Path(d) / "contract.yaml"
+                live.write_text(file_text, encoding="utf-8")
+                D._stamp_live(D.Config(source="", stage=Path(d), database_url="postgresql://x:x@127.0.0.1:1/academic",
+                                       psql="", restart_cmd="", health_url="", contract_path=live))
+        finally:
+            S.exists, S.deploy_info, S.write_deploy_info, S.schema_meta = originals
+        return seen["text"]
+
+    v9_file = yaml.safe_dump(dict(v9_meta, sqlite_embed_model="BAAI/bge-m3"))
+    check(stamped(v9_file, v9_meta) == v9_file, "檔案和資料庫一致 → 照記檔案原文")
+    got = yaml.safe_load(stamped(yaml.safe_dump(CONTRACT), v9_meta))
+    check(got["schema_version"] == 9 and got["v4_embed_dim"] == 1024 and "bm25_tokens" not in got,
+          "檔案已是第 10 版、資料庫是第 9 版 → 記資料庫自己的值")
+    check(stamped(v9_file, {}) == v9_file, "沒有 schema_meta 的資料庫 → 照記檔案原文")
+
+
 def test_verify_needs_the_course_struct_docs() -> None:
     print("[新資料庫一定要有 course_struct.doc]")
     meta = [(k, str(v)) for k, v in CONTRACT.items()]

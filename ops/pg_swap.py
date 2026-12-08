@@ -110,6 +110,13 @@ def restore(psql: str, db: str, gz: Path, cwd: str) -> None:
         raise SystemExit(f"[deploy] 匯入 {db} 失敗(psql exit {p.returncode}):\n{tail}")
 
 
+def schema_meta(url: str) -> dict:
+    """資料庫自己記的 contract 值;沒有 schema_meta 表(不是資料成品)回傳空的。"""
+    if _query(url, "SELECT to_regclass('public.schema_meta')")[0][0] is None:
+        return {}
+    return dict(_query(url, "SELECT key, value FROM public.schema_meta"))
+
+
 def contract_diffs(meta: dict, contract: dict) -> list[str]:
     return [
         f"{k}: 資料庫是 {meta.get(k)!r},contract.yaml 是 {str(v)!r}"

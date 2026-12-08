@@ -193,7 +193,17 @@ def _stamp_live(cfg: Config) -> None:
     db = S.database_name(cfg.database_url)
     if S.exists(cfg.database_url, db) and not S.deploy_info(cfg.database_url, db):
         text = cfg.contract_path.read_text(encoding="utf-8") if cfg.contract_path.exists() else ""
-        S.write_deploy_info(cfg.database_url, UNRECORDED, text)
+        S.write_deploy_info(cfg.database_url, UNRECORDED, _contract_of(S.schema_meta(cfg.database_url), text))
+
+
+def _contract_of(meta: dict, file_text: str) -> str:
+    """要記在資料庫上的 contract。contract.yaml 和資料庫自己的 schema_meta 一致就用原文;不一致
+    (先更新了程式,檔案已是新版)就照 schema_meta 寫一份,回滾到這個庫時才起得來。"""
+    contract = (yaml.safe_load(file_text) or {}) if file_text else {}
+    if all(str(contract.get(k)) == v for k, v in meta.items()):
+        return file_text
+    numbers = {"schema_version", "embed_dim", "v4_embed_dim"}
+    return yaml.safe_dump({k: int(v) if k in numbers else v for k, v in meta.items()}, allow_unicode=True)
 
 
 def restart(cmd: str) -> None:

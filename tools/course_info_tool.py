@@ -70,7 +70,7 @@ class CourseStructMissing(Exception):
 
 
 _NO_STRUCT = ("ERROR: 資料庫裡沒有課程結構化資料(course_struct.course)。"
-          "請用 ops.deploy 換上 contract 第 9 版以後的資料包。")
+          "請用 ops.deploy 換上 contract 第 10 版以後的資料包。")
 _NAME_HINT = ("ERROR: course_info_tool 只收 13 碼課號,收到「{got}」。"
               "課名請先用 retrieve_tool 查,再把結果裡的 course_id 傳進來。")
 

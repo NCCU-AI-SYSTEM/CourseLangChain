@@ -92,12 +92,10 @@ SCHEMA_VERSION: int = CONTRACT["schema_version"]
 COURSE_YEAR: str = str(CONTRACT["course_year"])
 COURSE_SEMESTER: str = str(CONTRACT["course_semester"])
 
-# The release's course_struct schema, which course_search reads. Queries are encoded with this
-# model and tokenised like the documents; a mismatch ranks nonsense without erroring, so
-# check_contract compares these too.
-EMBED_MODEL: str = CONTRACT["embed_model"]
-EMBED_DIM: int = int(CONTRACT["embed_dim"])
-BM25_TOKENS: str = CONTRACT["bm25_tokens"]
+# The contract version this code reads (the release's course_struct schema). Keys that exist only
+# in this version are read through require_contract(), never at import: ops.deploy must still start
+# while the live file is the previous version, because it is what replaces that file.
+REQUIRED_SCHEMA_VERSION = 10
 
 # ── LLM (env) ────────────────────────────────────────────────────────────────
 
@@ -249,15 +247,31 @@ def _compare(actual: dict, expected: dict, source: str) -> None:
         )
 
 
+def require_contract() -> dict:
+    """The contract, once it is known to be the version this code reads; ContractMismatch if not.
+    Comparing the file with the database is not enough: an old file matches an old database."""
+    wanted = ("embed_model", "embed_dim", "bm25_tokens")
+    missing = [k for k in wanted if k not in CONTRACT]
+    if str(SCHEMA_VERSION) != str(REQUIRED_SCHEMA_VERSION) or missing:
+        raise ContractMismatch(
+            f"{CONTRACT_PATH} 是第 {SCHEMA_VERSION} 版 contract,這版程式需要第 {REQUIRED_SCHEMA_VERSION} 版"
+            + (f"(缺 {'、'.join(missing)})" if missing else "")
+            + "。\n請換上第 10 版的資料包(ops.deploy 會連 contract.yaml 一起換),或改回舊版程式。\n"
+            f"{_PREP_HINT}"
+        )
+    return CONTRACT
+
+
 def expected_schema_meta() -> dict:
     """The schema_meta values this code needs: every key of contract.yaml."""
+    contract = require_contract()
     return {
         "schema_version": SCHEMA_VERSION,
         "course_year": COURSE_YEAR,
         "course_semester": COURSE_SEMESTER,
-        "embed_model": EMBED_MODEL,
-        "embed_dim": EMBED_DIM,
-        "bm25_tokens": BM25_TOKENS,
+        "embed_model": contract["embed_model"],
+        "embed_dim": int(contract["embed_dim"]),
+        "bm25_tokens": contract["bm25_tokens"],
     }
 
 
@@ -306,5 +320,6 @@ def check_contract(force: bool = False) -> None:
     global _checked
     if _checked and not force:
         return
+    require_contract()          # a wrong version is refused before the database is asked
     _check_pg_contract()
     _checked = True
