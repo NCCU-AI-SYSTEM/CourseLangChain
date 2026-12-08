@@ -130,7 +130,8 @@ def _has_summary(lines: list[str]) -> bool:
 def _render_fallback(recent: tuple[CourseFact, ...]) -> str:
     seen: dict[str, CourseFact] = {}
     for f in recent:
-        if f.course_id and f.course_id not in seen:
+        # 只列 13 碼課號:9 碼的是往年班次或已修的課,不是這次查到的本學期課程
+        if f.course_id and len(f.course_id) == 13 and f.course_id not in seen:
             seen[f.course_id] = f
     rows = list(seen.values())[:FALLBACK_MAX_ROWS]
     if not rows:

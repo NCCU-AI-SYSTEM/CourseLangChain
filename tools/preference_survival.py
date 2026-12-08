@@ -33,6 +33,7 @@
 - 沒有官方資料的課(必修、選修、通識與體育以外的課):只有學生在 Dcard 的自述,樣本少、可能記錯,
   而且上榜與落榜的回報要用區間設限的方法才能合併,還沒有做。照實說「資料不足」。
 - 有官方資料但這個時段的班次從沒出現過:班次之間差異太大,全體平均預測不了個別班次(驗證 Brier 0.215)。
+- 班次額滿過,但額滿的學期官方都沒列最後分發志願序(大學英文):只剩未額滿的學期可算,結果會偏高。
 """
 from __future__ import annotations
 
@@ -41,6 +42,8 @@ import re
 from dataclasses import dataclass
 from itertools import combinations, permutations
 from pathlib import Path
+
+from . import course_code
 
 TIE = 0.5  # 排第 L 志願(最後分發志願序)算多少個上榜
 M = 1.0  # 收縮強度:全體平均相當於幾個學期
@@ -87,10 +90,10 @@ def credit(t: TermResult, r: int, tie: float = TIE) -> float:
 
 def section_key(course_id: str | None, time: str | None) -> tuple[str, str] | None:
     """班次識別:9 碼科目代號 + 時段。13 碼課號去掉 4 碼學期;空白一律去掉(PDF 換行會插入空白)。"""
-    code = re.sub(r"\s", "", course_id or "")
-    if len(code) == 13:
+    code = course_code.clean(course_id)
+    if course_code.is_course_id(code):
         code = code[4:]
-    if len(code) != 9:
+    if not course_code.is_subject_code(code):
         return None
     return code, re.sub(r"\s", "", time or "")
 
@@ -115,17 +118,27 @@ class ChanceModel:
         self._history: dict[tuple[str, str], list[TermResult]] = {}
         self._names: dict[tuple[str, str], str] = {}
         self._all: list[TermResult] = []
+        full_known: set[tuple[str, str]] = set()
+        full_unknown: set[tuple[str, str]] = set()  # 額滿,但官方沒列最後分發志願序
         for row in rows:
-            if row.get("last_choice") is None:  # 沒人選或無資料
-                continue
             key = section_key(row.get("course_id"), row.get("time"))
             if key is None:
                 continue
+            if row.get("last_choice") is None:  # 沒人選,或額滿但沒有門檻
+                if row.get("is_full"):
+                    full_unknown.add(key)
+                continue
+            if row["is_full"]:
+                full_known.add(key)
             t = TermResult(str(row["term"]), bool(row["is_full"]), int(row["last_choice"]))
             self._history.setdefault(key, []).append(t)
             self._all.append(t)
             # 課名去掉 PDF 換行插入的空白;只用來判斷是不是體育
             self._names[key] = re.sub(r"\s", "", row.get("course_name") or "")
+        # 額滿過、卻一次門檻都不知道的班次:剩下的只有「未額滿」的學期,算出來會偏高,不預測。
+        # 這些學期仍留在全體平均裡。
+        for key in full_unknown - full_known:
+            self._history.pop(key, None)
         for terms in self._history.values():
             terms.sort(key=lambda t: t.term)
         self._pooled: dict[int, float] = {}

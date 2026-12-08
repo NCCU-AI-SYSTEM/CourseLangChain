@@ -135,7 +135,8 @@ def match(fields: Fields, facts: tuple[CourseFact, ...]) -> tuple[Group | None, 
     if fields.course_id:
         by_id = [f for f in facts if _id_matches(f, fields.course_id)]
         if by_id:
-            return group_facts(by_id)[0], None
+            # 同 _by_name:只有課名的證據(志願序的 9 碼班次等)不能蓋過有屬性的證據
+            return group_facts([f for f in by_id if _has_attrs(f)] or by_id)[0], None
         # 課名要能唯一指到一班才綁:同名多班時不能替寫錯的課號挑一班改過去
         group, code = _by_name(fields, facts, unique=True)
         if group is not None and any(f.course_id for f in group):

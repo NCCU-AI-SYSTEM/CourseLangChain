@@ -50,6 +50,7 @@ def test_section_key() -> None:
     check(section_key("1151002012011", "五34") == ("002012011", "五34"), "13 碼去掉學期")
     check(section_key("1131 002012011", "五 34") == ("002012011", "五34"), "空白一律去掉(PDF 換行)")
     check(section_key("002012011", "五34") == ("002012011", "五34"), "9 碼直接用")
+    check(section_key("1151044m01001", "一12") == ("044M01001", "一12"), "科目代號含字母,小寫視同大寫")
     check(section_key("abc", "五34") is None and section_key(None, None) is None, "格式不對回 None")
 
 
@@ -155,6 +156,69 @@ def test_tool() -> None:
           "rank 超出 1~100 時忽略那個志願,仍給機率表、不報錯")
 
 
+def test_slot_without_history() -> None:
+    print("[指定的時段沒有紀錄:不能拿別的時段代替]")
+    from tools.preference_order import preference_order_tool as tool
+
+    out = tool.invoke({"course_name": "羽球初級", "time": "日12", "rank": 1})
+    check("沒有「日12」這個時段" in out and "不提供預測" in out, "官方有這門課但沒有這個時段:明講,不給機率")
+    check("### 選上機率" not in out and "最後分發志願序 |" not in out, "不列其他時段的門檻表與機率")
+    week = tool.invoke({"course_name": "羽球初級", "time": "週五34", "rank": 3})
+    check("排第 3 志願：約" in week, "「週五34」「星期五34」視同「五34」")
+
+
+def test_full_without_threshold() -> None:
+    print("[額滿但官方未列最後分發志願序(大學英文)]")
+    from tools.preference_order import _render_official, _verdict
+
+    unknown = [row("1131", "000000009", "一12", True, None), row("1132", "000000009", "一12", False, 20)]
+    known = [row("1131", "000000008", "二34", True, 3), row("1132", "000000008", "二34", True, None)]
+    m = ChanceModel(unknown + known)
+    check(m.chance("1151000000009", "一12", 1) is None, "只知道未額滿的學期、額滿那次沒有門檻:不預測")
+    check(m.chance("1151000000008", "二34", 1) is not None, "有已知門檻的班次照舊預測")
+    check("沒人選" not in _verdict(True, None), "額滿的列不說「可能沒人選」")
+    full = [{**r, "capacity": 38, "enrolled": 40 if r["is_full"] else 33} for r in unknown]
+    one = "\n".join(_render_official(full))
+    check("未列最後分發志願序" in one and "不提供預測" in one, "單一班次:說明額滿學期沒有門檻、不提供預測")
+    other = [{**r, "capacity": 38, "enrolled": 20, "course_id": r["term"] + "000000007", "time": "三56"}
+             for r in unknown[1:]]
+    many = "\n".join(_render_official(full + other))
+    line = next(x for x in many.splitlines() if x.startswith("- **") and "一12" in x)
+    check("從沒額滿" not in line and "額滿過" in line, "多班次清單不說「從沒額滿過」")
+    check("%" not in line, "多班次清單裡不預測的班次不給百分比")
+
+
+def test_dcard_wording() -> None:
+    print("[Dcard 結果欄用詞統一]")
+    from tools.preference_order import DCARD_JSONL, _load
+
+    results = {r["result"] for r in _load(DCARD_JSONL)}
+    check(not results & {"有上", "未上"} and {"上", "沒上"} <= results, "「有上」併入「上」、「未上」併入「沒上」")
+
+
+def test_grounding_subject_code() -> None:
+    print("[回覆照抄科目代號不會被核對擋下]")
+    from harness.grounding import build_evidence, ground_answer
+    from tools.preference_order import preference_order_tool as tool
+
+    out = tool.invoke({"course_name": "羽球初級"})
+    bullets = "\n".join(x for x in out.splitlines() if x.startswith("- **") and "科目代號" in x)
+    ev = build_evidence([(tool.name, out)], [(tool.name, out)])
+    check(bool(bullets) and ground_answer(bullets, ev).status == "ok", "班次清單原樣轉述 status=ok")
+    fake = ground_answer("羽球初級（科目代號 002999999）", ev)
+    check(fake.status == "replaced", "工具沒回過的科目代號照舊擋下")
+    check("002012" not in fake.output and "體育" not in fake.output, "往年班次不會出現在保守回覆的表格")
+
+    code = next(x for x in bullets.splitlines()).split("科目代號 ")[1][:9]
+    now = "1. 羽球初級｜course_id: 1151" + code + "｜時間: 三12｜老師: 王小明｜學分: 0"
+    from tools.retrieve import retrieve_tool
+
+    outs = [(tool.name, out), (retrieve_tool.name, now)]  # 先查志願序,再查本學期課程
+    table = f"| 課名 | 上課時間 |\n|---|---|\n| 羽球初級（{code}） | 四56 |"
+    r = ground_answer(table, build_evidence(outs, outs))
+    check(r.status == "corrected" and "三12" in r.output, "只有課名的志願序證據不蓋過本學期的上課時間")
+
+
 def test_api() -> None:
     print("[POST /api/preference/chances]")
     from fastapi.testclient import TestClient
@@ -185,10 +249,18 @@ def test_api() -> None:
     check(body["changed"] and body["after"] > body["before"] and body["exact"], "示範清單:建議排法的期望值較高")
     check(client.post("/api/preference/optimize", json={"items": []}).status_code == 400, "空清單回 400")
 
+    huge = client.post("/api/preference/chances", content='{"items":[{"course_id":"x","rank":1e999}]}',
+                       headers={"content-type": "application/json"})
+    check(huge.status_code == 400, "rank 是無限大回 400,不是 500")
+    odd = client.post("/api/preference/chances", json={"items": [{"course_id": "1151002012011", "time": 34,
+                                                                 "rank": 1}]})
+    check(odd.status_code == 200 and odd.json()["items"][0]["available"] is False, "time 不是字串不會 500")
+
 
 if __name__ == "__main__":
     for fn in (test_credit, test_section_key, test_model, test_optimize, test_describe, test_real_data,
-               test_tool, test_api):
+               test_tool, test_slot_without_history, test_full_without_threshold, test_dcard_wording,
+               test_grounding_subject_code, test_api):
         fn()
     print(f"\n結果:{_PASS} passed, {_FAIL} failed")
     sys.exit(1 if _FAIL else 0)

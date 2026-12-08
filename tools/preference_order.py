@@ -53,6 +53,10 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 OFFICIAL_JSONL = DATA_DIR / "preference_official.jsonl"
 DCARD_JSONL = DATA_DIR / "preference_dcard.jsonl"
 
+# 學生回報的結果欄用詞不一,讀檔時併成「上」「沒上」
+_RESULT_ALIAS = {"有上": "上", "未上": "沒上"}
+_GOT_RESULTS = ("上", "一階未滿", "二階未滿")
+
 # 官方文件自己的免責聲明,轉述時必須一併帶上
 OFFICIAL_DISCLAIMER = (
     "官方聲明:本資料僅供學生設定科目志願序之參考,並不表示學生依此志願序設定,"
@@ -74,8 +78,18 @@ def _load(path: Path) -> list[dict]:
             _cache[key] = []
         else:
             with path.open(encoding="utf-8") as f:
-                _cache[key] = [json.loads(line) for line in f if line.strip()]
+                _cache[key] = [_normalize_result(json.loads(line)) for line in f if line.strip()]
     return _cache[key]
+
+
+def _normalize_result(row: dict) -> dict:
+    alias = _RESULT_ALIAS.get(row.get("result"))
+    return {**row, "result": alias} if alias else row
+
+
+def _slot(time: str | None) -> str:
+    """時段的比對形式:去掉空白與「週」「星期」「禮拜」「節」,「週五34」即「五34」。"""
+    return re.sub(r"\s|週|星期|禮拜|節", "", time or "")
 
 
 def _verdict(is_full: bool, last_choice: int | None) -> str:
@@ -87,7 +101,7 @@ def _verdict(is_full: bool, last_choice: int | None) -> str:
     結論與事實完全相反 —— 那不是模型笨,是我們給了它需要二階推理的原始數字。
     """
     if last_choice is None:
-        return "無分發資料（可能沒人選）"
+        return "額滿，官方未列最後分發志願序" if is_full else "無分發資料（可能沒人選）"
     if not is_full:
         return f"未招滿，排第 {last_choice} 志願的人也上了，通常不必排前面"
     # 最後分發志願序 L:第 L − 1 以前必上,第 L 不一定上
@@ -209,13 +223,18 @@ def _render_official(rows: list[dict], rank: int = 0) -> list[str]:
     # 會得出「排 1 ~ 27」這種等於沒說的結論 —— 各班次的難度本來就天差地別。
     # 班次以「9 碼科目代號 + 時段」識別,與 preference_survival 相同(課名會被 PDF 換行插入空白)。
     groups: dict[tuple, list[dict]] = defaultdict(list)
+    no_threshold: dict[tuple, int] = defaultdict(int)  # 額滿但官方沒列門檻的學期數
     for r in rows:
         key = section_key(r.get("course_id"), r.get("time"))
         if key and r["last_choice"] is not None:
             groups[key].append(r)
+        elif key and r["is_full"]:
+            no_threshold[key] += 1
 
-    if len(groups) == 1:
-        g = next(iter(groups.values()))
+    if not groups:
+        out += ["", _NO_THRESHOLD]
+    elif len(groups) == 1:
+        key, g = next(iter(groups.items()))
         full = sorted(r["last_choice"] for r in g if r["is_full"])
         n_unfull = sum(1 for r in g if not r["is_full"])
 
@@ -229,23 +248,29 @@ def _render_official(rows: list[dict], rank: int = 0) -> list[str]:
                 out.append(f"- 最寬鬆的一次：{_verdict(True, hi)}，但不能指望每年都這樣")
         if n_unfull:
             out.append(f"- {n_unfull} 個學期未招滿，那些年排幾都上")
-        chance = _render_chance(g, rank)
-        if chance:
-            out += [""] + chance
+        if no_threshold[key]:
+            out.append(f"- {no_threshold[key]} 個學期額滿但官方未列最後分發志願序，那些年的門檻不明")
+        out += [""] + (_render_chance(g, rank) or [_NO_THRESHOLD])
     elif len(groups) > 1:
         model = get_model(OFFICIAL_JSONL)
         at = rank or 3  # 沒指定志願序時,用第 3 志願比較各班次的難度
         scored = []
-        for g in groups.values():
+        for key, g in groups.items():
             c = model.chance(g[0].get("course_id"), g[0].get("time"), at)
-            scored.append((c.probability if c else 1.0, g))
-        scored.sort(key=lambda x: x[0])  # 最難上的排前面
+            scored.append((c.probability if c else None, key, g))
+        scored.sort(key=lambda x: (x[0] is None, x[0] or 0.0))  # 最難上的排前面,不預測的排最後
         out += ["", f"**比對到 {len(groups)} 個不同班次，難度差異很大**"
                     f"（依「排第 {at} 志願的選上機率」由難到易）：", ""]
-        for p, g in scored[:8]:
+        for p, key, g in scored[:8]:
             full = [r["last_choice"] for r in g if r["is_full"]]
-            fact = _verdict(True, min(full)) if full else "從沒額滿過，排幾都上"
-            out.append(f"- **{_section_label(g)}**：排第 {at} 志願約 {p:.0%}；最嚴的一次：{fact}")
+            if full:
+                fact = _verdict(True, min(full))
+            elif no_threshold[key]:
+                fact = "額滿過，但官方未列最後分發志願序"
+            else:
+                fact = "從沒額滿過，排幾都上"
+            chance = "資料不足，不提供機率" if p is None else f"排第 {at} 志願約 {p:.0%}"
+            out.append(f"- **{_section_label(g)}**：{chance}；最嚴的一次：{fact}")
         if len(scored) > 8:
             out.append(f"- （另有 {len(scored) - 8} 個班次，指定時段可查得更準）")
         out += ["", "**請指定時段**才能得到這個班次完整的機率表 —— "
@@ -256,8 +281,8 @@ def _render_official(rows: list[dict], rank: int = 0) -> list[str]:
 
 def _render_dcard(rows: list[dict]) -> list[str]:
     out = ["### 學生回報（Dcard，自述資料）", ""]
-    got = [r for r in rows if r["result"] in ("上", "有上", "一階未滿", "二階未滿")]
-    lost = [r for r in rows if r["result"] in ("沒上", "未上")]
+    got = [r for r in rows if r["result"] in _GOT_RESULTS]
+    lost = [r for r in rows if r["result"] == "沒上"]
 
     if got:
         mx = max(r["choice"] for r in got if r["choice"])
@@ -290,13 +315,15 @@ def _dcard_is_redundant(official: list[dict], dcard: list[dict]) -> bool:
     本來就會上,拿它當獨立證據會讓結論失準(實測模型犯過這個錯)。
     """
     full = [r["last_choice"] for r in official if r["is_full"] and r["last_choice"]]
-    got = [r["choice"] for r in dcard
-           if r["choice"] and r["result"] in ("上", "有上", "一階未滿", "二階未滿")]
+    got = [r["choice"] for r in dcard if r["choice"] and r["result"] in _GOT_RESULTS]
     return bool(full and got and min(full) <= min(got))
 
 
 _NO_CHANCE = ("**選上機率：資料不足，不提供預測。** 官方分發結果只涵蓋通識與體育；"
               "這門課只有學生自述的回報，樣本少、可能記錯，估出來的數字沒有根據。")
+
+
+_NO_THRESHOLD = "**選上機率：資料不足，不提供預測。** 額滿的學期官方沒有列最後分發志願序。"
 
 
 @tool
@@ -335,14 +362,19 @@ def preference_order_tool(
         has_official_course = bool(official)  # 時段過濾之前:官方資料裡有沒有這門課
         dcard = _match_dcard(name, (teacher or "").strip())
         # 時段是最有效的收斂條件:同一門課不同時段門檻可以差到 26 個志願序
-        slot = (time or "").strip()
+        slot = _slot(time)
+        dcard_any_slot = False  # 學生回報沒有這個時段的列,照列全部並註明
         if slot:
-            o2 = [r for r in official if slot in (r.get("time") or "")]
-            d2 = [r for r in dcard if slot in (r.get("time") or "")]
+            o2 = [r for r in official if slot in _slot(r.get("time"))]
+            d2 = [r for r in dcard if slot in _slot(r.get("time"))]
+            # 官方資料不退回其他時段:班次之間的門檻天差地別
+            official = o2
             if o2 or d2:
-                official, dcard = o2, d2
+                dcard = d2
+            else:
+                dcard_any_slot = bool(dcard)
 
-        if not official and not dcard:
+        if not has_official_course and not dcard:
             return (
                 f"查無「{name}」的志願序歷史資料。\n\n"
                 "可能原因:官方資料只涵蓋**通識與體育**(113-1 ~ 114-2),"
@@ -367,6 +399,8 @@ def preference_order_tool(
             if official and _dcard_is_redundant(official, dcard):
                 parts += ["> 註:官方門檻比所有學生回報都嚴格，以下僅供佐證，"
                           "**請以官方數字為準**。", ""]
+            if dcard_any_slot:
+                parts += [f"> 註:沒有「{slot}」時段的學生回報,以下不限時段。", ""]
             parts += _render_dcard(dcard)
         else:
             parts += ["### 學生回報（Dcard）", "", "查無學生回報。"]
@@ -381,12 +415,20 @@ register_tool(preference_order_tool)
 # ---- P0-6 回覆核對的證據來源:只有課名 ----
 # 志願序表格是往年的課,時段、老師不能拿來核對本學期的回覆;只提供課名,
 # 讓模型把這裡的課名寫進表格時不會被當成捏造。同名而有屬性的證據仍然優先。
+# 班次清單另外提供 9 碼科目代號(不是 13 碼課號,不代表本學期有開)。
+_SECTION_LINE = re.compile(r"^- \*\*(?P<label>.+?)（科目代號 (?P<code>[0-9A-Z]{9})）\*\*")
+
+
 def _grounding_facts(text: str) -> list:
     from harness.grounding import CourseFact
 
     facts, col = [], None
     for line in text.splitlines():
         s = line.strip()
+        # 班次清單的「（科目代號 …）」:回覆照抄時要在證據裡,否則整段被當成捏造換掉
+        section = _SECTION_LINE.match(s)
+        if section:
+            facts.append(CourseFact(name=section["label"].split(" ")[0], course_id=section["code"], rank=9))
         if not (s.startswith("|") and s.endswith("|")):
             col = None
             continue

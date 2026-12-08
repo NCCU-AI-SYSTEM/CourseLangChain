@@ -357,9 +357,9 @@ async def preference_chances(payload: dict = Body(...)):
         course_id = str(item.get("course_id") or "")
         try:
             rank = int(item.get("rank"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # OverflowError:JSON 的 1e999
             raise HTTPException(status_code=400, detail="rank 必須是整數") from None
-        chance = model.chance(course_id, item.get("time"), rank)
+        chance = model.chance(course_id, str(item.get("time") or ""), rank)
         if chance is None:
             results.append({"course_id": course_id, "rank": rank, "available": False})
             continue
