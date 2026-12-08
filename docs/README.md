@@ -114,8 +114,7 @@ contract.yaml  資料契約（從 CourseDataPrep 原樣複製，不要在這裡�
 | `GET` / `POST` / `DELETE /api/profile` | 成績單（只存在記憶體） |
 | `GET` / `POST` / `DELETE /api/moodle` | Moodle 登入狀態 |
 
-前端的志願序清單會呼叫 `POST /api/preference/chances`、`/api/preference/optimize`，這兩個路由只在
-`feat/survival-chances` 分支，`main` 沒有。
+前端的志願序清單用上面兩個 `/api/preference/*` 路由。資料範圍的限制見「已知問題」。
 
 SSE 的 `data` 有兩種：`{"data": "文字"}` 是回答（最後一則是 `SPECIAL_END_TOKEN`）；
 `{"type": "status" | "courses" | "plans", …}` 是側通道。每 15 秒送一行 `: keepalive`（`app.py` 的 `_HEARTBEAT_SEC`），
@@ -165,7 +164,13 @@ CI 沒有資料庫，也不下載 embedding 模型。
 
 - 排課方案的上課日以 Unicode 排序，會顯示成一三二四（`tools/scheduler.py` 的 `format_schedules_markdown` 與
   `plans_to_dicts`，兩處要一起改）。
-- 前端呼叫的 `/api/preference/*` 在 `main` 沒有路由，見上方 API 一節。
+- 志願序資料（`data/preference_*.jsonl`）：
+  - 停在 114-2，之後學期的分發結果與學生回報還沒補。
+  - 這個 repo 沒有產生兩個 JSONL 的腳本，更新要從 CoursePreferenceData 複製過來。
+  - Dcard 有解析錯誤，部分列的課名與老師欄切錯位置，用課名或老師查會漏掉或對錯。
+  - 官方資料只涵蓋通識與體育，其他課程只列學生回報，不給機率。
+  - 大學英文有些學期額滿但官方沒列最後分發志願序。完全沒有門檻的班次不預測；
+    有其他學期門檻的班次略過那些學期照算，估計可能偏高。
 
 ### 外部 MCP 工具白名單
 

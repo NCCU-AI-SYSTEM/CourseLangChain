@@ -52,6 +52,11 @@ from .registry import register_tool
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 OFFICIAL_JSONL = DATA_DIR / "preference_official.jsonl"
 DCARD_JSONL = DATA_DIR / "preference_dcard.jsonl"
+# TODO(志願序資料,已知限制見 docs/README.md):
+# - 兩份資料都停在 114-2,115-1 以後的分發結果與回報還沒補。
+# - 這個 repo 沒有產生這兩個 JSONL 的腳本,更新要從 CoursePreferenceData 複製過來。
+# - Dcard 有解析錯誤:部分列的課名與老師欄切錯位置,用課名或老師比對會漏掉或對錯。
+# - 官方資料只涵蓋通識與體育,其他課程沒有機率。
 
 # 學生回報的結果欄用詞不一,讀檔時併成「上」「沒上」
 _RESULT_ALIAS = {"有上": "上", "未上": "沒上"}
