@@ -164,7 +164,7 @@ def test_course_info_wiring() -> None:
 
         conn = psycopg2.connect(DATABASE_URL, connect_timeout=3)
         cur = conn.cursor()
-        cur.execute("SELECT c.id FROM public.course c JOIN v4.course v ON v.course_id = c.id "
+        cur.execute("SELECT c.id FROM public.course c JOIN course_struct.course v ON v.course_id = c.id "
                     "WHERE c.objective <> '' ORDER BY c.id LIMIT 1")
         cid = cur.fetchone()[0]
         conn.close()

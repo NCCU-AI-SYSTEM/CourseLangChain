@@ -10,13 +10,13 @@
 - 其餘欄位都來自教師撰寫的大綱(原文,或 v4 從原文抽出的評分、限制、每週主題),
   整段包進外部資料標記(harness/untrusted.py);基本資料是資料庫欄位,放在標記外。
 
-欄位的語意來自 CourseDataPrep 建的 v4 schema(來源 scheduling_test v5.0,2dd2834):
-- v4.course        大綱結構化後的一列一課
-- v4.eval_item     評分項目與比例
-- v4.restriction   修課限制(type 的定義見 CourseDataPrep src/prep/v4/structured/prompts.py)
-- v4.prereq        先修課名
-- v4.aspect        面向分數 1–5(來源見 scheduling_test src/v4/aspects.py)
-- v4.weekly        每週主題
+欄位的語意來自 CourseDataPrep 建的 course_struct schema(來源 scheduling_test v5.0,2dd2834):
+- course_struct.course        大綱結構化後的一列一課
+- course_struct.eval_item     評分項目與比例
+- course_struct.restriction   修課限制(type 的定義見 CourseDataPrep src/prep/struct/structured/prompts.py)
+- course_struct.prereq        先修課名
+- course_struct.aspect        面向分數 1–5(來源見 scheduling_test src/v4/aspects.py)
+- course_struct.weekly        每週主題
 - public.course    大綱原文(objective、syllabus、textbook、evaluation、note、info)
 """
 from __future__ import annotations
@@ -165,7 +165,7 @@ def _one_line(value: object, empty: str = "－") -> str:
 
 
 def _teachers(raw: object) -> str:
-    """v4.course.teachers 是 JSON 陣列文字(["林基煌", "屠美亞"]),寫成 林基煌、屠美亞。"""
+    """course_struct.course.teachers 是 JSON 陣列文字(["林基煌", "屠美亞"]),寫成 林基煌、屠美亞。"""
     text = str(raw or "").strip()
     if text.startswith("["):
         try:

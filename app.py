@@ -44,7 +44,7 @@ os.environ.setdefault("LANGFUSE_SECRET_KEY", os.getenv("LANGFUSE_SECRET_KEY") or
 async def lifespan(_: FastAPI):
     """開機就驗資料契約 —— 讓它在啟動時大聲失敗,而不是等到第一個查詢才炸。
 
-    也在這裡載入 course_search(v4 schema、e5、GPU 上的重排):
+    也在這裡載入 course_search(course_struct schema、e5、GPU 上的重排):
     成品與這份程式的文件文字或向量模型對不上就拒絕啟動,裝置選擇與原因寫進 log。
     主引擎在 GPU 而且 SEARCH_CPU_FALLBACK=preload 時,接著載入 GPU 失敗時用的 CPU 引擎;
     它載入失敗只記 log,不擋啟動。

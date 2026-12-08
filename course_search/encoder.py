@@ -1,6 +1,6 @@
-"""The query encoder: contract.yaml's v4_embed_model, with the prefix the documents were not given.
+"""The query encoder: contract.yaml's embed_model, with the prefix the documents were not given.
 
-CourseDataPrep (prep.v4.encoder) encodes the documents of the same model without a prefix;
+CourseDataPrep (prep.struct.encoder) encodes the documents of the same model without a prefix;
 queries get the e5 Instruct prefix. Device and precision come from course_search.device
 (float16 on cuda, float32 on cpu).
 
@@ -31,7 +31,7 @@ SPECS: dict[str, EncoderSpec] = {s.hf_id: s for s in [
 
 def spec_for(hf_id: str) -> EncoderSpec:
     if hf_id not in SPECS:
-        raise ValueError(f"contract.yaml v4_embed_model {hf_id!r} has no query encoder spec in "
+        raise ValueError(f"contract.yaml embed_model {hf_id!r} has no query encoder spec in "
                          "course_search.encoder; add its query prefix together with the contract change")
     return SPECS[hf_id]
 

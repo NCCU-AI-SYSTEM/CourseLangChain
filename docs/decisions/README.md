@@ -18,6 +18,7 @@
 | 2026/12/07 | [接手 #26](2026-12-07-takeover-pr26.md) | #26、#31 |
 | 2026/12/07 | [移除舊檢索與版本號名稱](2026-12-07-remove-legacy-search.md) | #34 |
 | 2026/12/07 | [規劃器改用外部 qwen，失敗回忙碌](2026-12-07-planner-single-endpoint.md) | #35、#36 |
+| 2026/12/08 | [後端改讀 contract 第 10 版與 course_struct schema](2026-12-08-contract-10.md) | #41 |
 
 ## 之後的做法
 

@@ -2,8 +2,8 @@
 
 A wrong premise (黃琴唐的統計學 when 黃琴唐 does not teach 統計學) needs a correction from facts, not a
 search result: the teacher's own courses this term and who teaches the course. Both come from
-v4.course, the release's semester only, with fixed parameterised SQL on a read-only connection.
-v4.course also holds cancelled courses, which the catalogue in memory leaves out, so only SQL can
+course_struct.course, the release's semester only, with fixed parameterised SQL on a read-only connection.
+course_struct.course also holds cancelled courses, which the catalogue in memory leaves out, so only SQL can
 tell 本學期停開 from 本學期沒開. When the database does not answer, the catalogue in memory answers
 instead (no cancelled courses); the check never stops a search.
 
@@ -20,6 +20,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from course_search import SCHEMA
 from course_search.catalog import _teacher_list, clean_teacher, offering_teachers
 from course_search.status import (
     NAMED_COURSE_CANCELLED,
@@ -40,18 +41,18 @@ SIMILAR_LIMIT = 5
 # in a PostgreSQL regex with | the whole expression is greedy, so .*? would swallow the text between
 # two bracket pairs (pY 2026/12/06). tests.test_cs_premise compares it with norm() on a release.
 SQL_NORM = r"regexp_replace(name, '[（(][^)）]*[)）]|[[:space:]]', '', 'g')"
-_SEMESTER_SQL = "SELECT value FROM v4.meta WHERE key = 'semester'"
-# No LIMIT: v4.course has a few thousand rows, and a limit applied before the numbering check could
+_SEMESTER_SQL = f"SELECT value FROM {SCHEMA}.meta WHERE key = 'semester'"
+# No LIMIT: course_struct.course has a few thousand rows, and a limit applied before the numbering check could
 # cut off the class asked for and report the course as not offered.
-_TEACHER_SQL = """
+_TEACHER_SQL = f"""
 SELECT course_id, name, teacher_raw, time_raw, cancelled
-FROM v4.course
+FROM {SCHEMA}.course
 WHERE strpos(teacher_raw, %s) > 0
 ORDER BY cancelled, name, course_id
 """
 _COURSE_SQL = f"""
 SELECT course_id, name, teacher_raw, time_raw, cancelled
-FROM v4.course
+FROM {SCHEMA}.course
 WHERE EXISTS (SELECT 1 FROM unnest(%s::text[]) AS f WHERE strpos({SQL_NORM}, f) > 0)
 ORDER BY cancelled, name, course_id
 """
@@ -121,7 +122,7 @@ def _is_named(o: Offered, forms: list[str], num: str | None) -> bool:
 
 def judge(named_course: str | None, named_teacher: str | None, forms: list[str], num: str | None,
           teacher_rows: dict[str, list[Offered]], course_rows: list[Offered]) -> Premise:
-    """Pure: the rows are every v4.course row matching each teacher, and every row whose name may be
+    """Pure: the rows are every course_struct.course row matching each teacher, and every row whose name may be
     the named course (before the numbering check)."""
     teachers = _teachers(named_teacher)
     p = Premise(named_course, teachers)
@@ -174,7 +175,7 @@ def release_semester(dsn: str) -> str:
 
 def rows_from_sql(dsn: str, teachers: list[str], forms: list[str],
                   semester: str | None) -> tuple[dict[str, list[Offered]], list[Offered]]:
-    """semester: contract.yaml's, e.g. 115-1. v4.course has no semester column; v4.meta says which
+    """semester: contract.yaml's, e.g. 115-1. course_struct.course has no semester column; course_struct.meta says which
     semester the release holds, and another one raises LookupError (pY 2026/12/06)."""
     import psycopg2
 
@@ -186,7 +187,7 @@ def rows_from_sql(dsn: str, teachers: list[str], forms: list[str],
         cur.execute(_SEMESTER_SQL)
         row = cur.fetchone()
         if semester and (row is None or row[0] != semester):
-            raise LookupError(f"v4.meta semester {row[0] if row else None!r}, expected {semester!r}")
+            raise LookupError(f"course_struct.meta semester {row[0] if row else None!r}, expected {semester!r}")
         teacher_rows = {}
         for t in teachers:
             cur.execute(_TEACHER_SQL, (t,))

@@ -31,9 +31,11 @@ def check(cond: bool, msg: str) -> None:
 
 def test_contract_loaded() -> None:
     print("[contract.yaml 載入]")
-    check(paths.SCHEMA_VERSION >= 1, "schema_version 有值")
-    check(bool(paths.V4_EMBED_MODEL), "v4_embed_model 有值")
-    check(paths.V4_EMBED_DIM > 0, "v4_embed_dim 為正整數")
+    check(paths.SCHEMA_VERSION == 10, "契約第 10 版")
+    contract = paths.require_contract()
+    check(contract["embed_model"] == "intfloat/multilingual-e5-large-instruct", "embed_model 是檢索實際用的 e5")
+    check(contract["embed_dim"] == 1024 and contract["bm25_tokens"] == "char12", "embed_dim 與 bm25_tokens")
+    check(set(paths.CONTRACT) == set(paths.expected_schema_meta()), "contract.yaml 的每個鍵都和資料庫比對")
     check(paths.COURSE_YEAR.isdigit(), "course_year 是數字字串")
     check(paths.COURSE_SEMESTER.isdigit(), "course_semester 是數字字串")
 
@@ -60,9 +62,9 @@ def test_each_mismatch_is_caught() -> None:
         "schema_version": 999,
         "course_year": "999",
         "course_semester": "9",
-        "v4_embed_model": "some/other-model",
-        "v4_embed_dim": 7,
-        "v4_bm25_tokens": "jieba",
+        "embed_model": "some/other-model",
+        "embed_dim": 7,
+        "bm25_tokens": "jieba",
     }
     check(set(cases) == set(paths.expected_schema_meta()), "每個比對欄位都有案例")
     for field, bad_value in cases.items():
@@ -112,7 +114,62 @@ def test_contract_path_from_env() -> None:
     check(out[0] == os.path.join(root, "contract.yaml"), "沒設 CONTRACT_PATH 時讀 repo 內的 contract.yaml")
 
 
+_V9 = """schema_version: 9
+embed_model: BAAI/bge-base-zh-v1.5
+embed_dim: 768
+sqlite_embed_model: BAAI/bge-m3
+course_year: "115"
+course_semester: "1"
+v4_embed_model: intfloat/multilingual-e5-large-instruct
+v4_embed_dim: 1024
+v4_bm25_tokens: char12
+"""
+
+
+def test_version_9_live_contract_imports_but_is_refused() -> None:
+    """A deployment still holds the version 9 file when the new image first runs: ops.deploy must
+    import (it is what replaces the file), and the app must refuse with a message saying why."""
+    import subprocess
+    import sys
+
+    print("[線上還是第 9 版 contract]")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    probe = ("import paths, ops.deploy\n"
+             "print('imported')\n"
+             "try:\n"
+             "    paths.check_contract()\n"
+             "except paths.ContractMismatch as e:\n"
+             "    print(e)\n")
+    with tempfile.TemporaryDirectory() as d:
+        live = os.path.join(d, "contract.yaml")
+        with open(live, "w", encoding="utf-8") as f:
+            f.write(_V9)
+        env = {**os.environ, "CONTRACT_PATH": live, "DATABASE_URL": "postgresql://ci:ci@127.0.0.1:1/ci"}
+        r = subprocess.run([sys.executable, "-c", probe], cwd=root, env=env, capture_output=True, text=True)
+    check(r.returncode == 0 and r.stdout.startswith("imported"), "paths 與 ops.deploy 匯得進來")
+    check("第 10 版" in r.stdout and "第 9 版" in r.stdout and live in r.stdout,
+          "check_contract 拒絕,訊息寫出版本與檔案位置")
+    check("PostgreSQL" not in r.stdout.split("\n")[1], "版本不對就不必先連資料庫")
+
+
+def test_version_9_is_refused_even_when_the_database_agrees() -> None:
+    print("[第 9 版 contract 配第 9 版資料庫也拒絕]")
+    original, version = paths.CONTRACT, paths.SCHEMA_VERSION
+    paths.CONTRACT = {**original, "schema_version": 9}     # every other key is there
+    paths.SCHEMA_VERSION = 9
+    try:
+        paths.expected_schema_meta()
+        refused = False
+    except paths.ContractMismatch:
+        refused = True
+    finally:
+        paths.CONTRACT, paths.SCHEMA_VERSION = original, version
+    check(refused, "版本號不是 10 → raise ContractMismatch")
+
+
 if __name__ == "__main__":
+    test_version_9_live_contract_imports_but_is_refused()
+    test_version_9_is_refused_even_when_the_database_agrees()
     test_contract_path_from_env()
     test_contract_loaded()
     test_matching_meta_passes()

@@ -16,7 +16,7 @@ from course_search.profile import StudentProfile, parse_exempt, parse_statuses
 
 
 def _units() -> UnitTable:
-    """The v4 schema's unit table, as rows (tests/data/unit_rows.json)."""
+    """The course_struct schema's unit table, as rows (tests/data/unit_rows.json)."""
     data = json.loads((Path(__file__).parent / "data" / "unit_rows.json").read_text(encoding="utf-8"))
     return UnitTable.from_rows(tuple(r) for r in data["rows"])
 
