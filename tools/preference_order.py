@@ -127,6 +127,8 @@ def _verdict(is_full: bool, last_choice: int | None) -> str:
     實測 qwen2:7b 會把「額滿、最後分發志願序 27」讀成「需要較高的志願序才有機會」,
     結論與事實完全相反 —— 那不是模型笨,是我們給了它需要二階推理的原始數字。
     """
+    # TODO: 官方資料有 36 筆「未額滿、有人選上、沒列最後分發志願序」,目前也寫成「可能沒人選」,
+    # 這些學期也沒有計入選上機率。
     if last_choice is None:
         return "額滿，官方未列最後分發志願序" if is_full else "無分發資料（可能沒人選）"
     if not is_full:
@@ -277,6 +279,7 @@ def _render_official(rows: list[dict], rank: int = 0) -> list[str]:
             out.append(f"- {n_unfull} 個學期未招滿，那些年排幾都上")
         if no_threshold[key]:
             out.append(f"- {no_threshold[key]} 個學期額滿但官方未列最後分發志願序，那些年的門檻不明")
+        # TODO: 沒指定時段、只有一班可預測時,機率表沒有標是哪一班。
         out += [""] + (_render_chance(g, rank) or [_NO_THRESHOLD])
     elif len(groups) > 1:
         model = get_model(OFFICIAL_JSONL)
