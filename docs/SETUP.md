@@ -126,10 +126,10 @@ PATH=/usr/local/bin:/usr/bin:/bin:/home/<user>/.local/bin
 ```sh
 docker compose exec postgres psql -U postgres -d academic -c \
   "SELECT (SELECT COUNT(DISTINCT id) FROM course) courses,
-          (SELECT COUNT(*) FROM v4.doc) docs;"
+          (SELECT COUNT(*) FROM course_struct.doc) docs;"
 ```
 
-檢索讀的是 `v4` schema,`v4.doc` 是每門課一列的文件與 e5 向量。`v4.doc` 是空的資料包,`ops.deploy` 會拒絕切換。
+檢索讀的是 `course_struct` schema,`course_struct.doc` 是每門課一列的文件與 e5 向量。`course_struct.doc` 是空的資料包,`ops.deploy` 會拒絕切換。
 
 ## 2-4. 跑 app —— 兩種方式擇一
 

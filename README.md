@@ -38,7 +38,7 @@ CLI 模式:`uv run python main.py`;用 Docker 跑 app:`docker compose --profile 
 ## 檢索怎麼做的
 
 `retrieve_tool` 用 `course_search/`,程式來自 scheduling_test v5.0(`2dd2834`)的查詢端,資料是成品裡的
-`v4` schema(CourseDataPrep 建的)。設計與量測見 [docs/RETRIEVAL.md](docs/RETRIEVAL.md)。
+`course_struct` schema(CourseDataPrep 建的)。設計與量測見 [docs/RETRIEVAL.md](docs/RETRIEVAL.md)。
 
 - `retrieve_tool(query, top_k)` 吃學生的原句。規劃器(`PLANNER_MODEL`,預設 `gemma4:e4b`,走
   OpenAI 相容端點)只填主題、指名課程與老師、系所、偏好、意圖;星期、時段、語言、學分、課別、
@@ -59,7 +59,7 @@ CLI 模式:`uv run python main.py`;用 Docker 跑 app:`docker compose --profile 
   - 這些上限只管規劃器;Brain Agent 的 LLM 呼叫走 `utils/llm.py`,不受影響。
   - 2026/12/07 以前規劃器失敗時改用原句與規則搜尋(回傳第一行寫「規劃器沒有回應」,原因碼 `planner_failed`),
     -all 也能用 `PLANNER=off` 不起規劃器。兩者都拿掉了;環境裡還有 `PLANNER` 時拒絕啟動。
-- 只用 e5 向量(`v4_embed_model`),不跑字元 BM25;前 20 名在 GPU 上用 Qwen3-Reranker-0.6B 重排。
+- 只用 e5 向量(`embed_model`),不跑字元 BM25;前 20 名在 GPU 上用 Qwen3-Reranker-0.6B 重排。
 - 有上傳成績單時,從 session profile 組出學生身分,過濾修不了的班別並標註限本系、必修灌檔等。
 - GPU 優先:`SEARCH_DEVICE=auto` 在有 CUDA 且可用 VRAM >= 4 GB 時用 cuda(e5 用 fp16、開重排),
   否則 cpu(fp32、不重排);`SEARCH_DEVICE` / `SEARCH_RERANK` 可強制。選擇與原因寫進 log,也在

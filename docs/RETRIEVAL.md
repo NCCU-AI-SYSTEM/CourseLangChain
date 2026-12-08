@@ -1,7 +1,7 @@
 # 課程檢索
 
 > 最後確認：2026/12/07。對照程式：CourseLangChain `refactor/remove-legacy-search`（移除舊檢索之後）；
-> 對照資料：115-1 學期、`contract.yaml` 第 9 版。
+> 對照資料：115-1 學期、`contract.yaml` 第 10 版。
 > 文件與程式不一致時，以程式為準，並請更新本文件。
 
 `retrieve_tool` 只有一種實作：
@@ -9,7 +9,7 @@
 | | |
 |---|---|
 | 程式 | `course_search/`，來自 scheduling_test tag `v5.0`（`2dd2834`）的查詢端 |
-| 資料 | 資料包裡的 `v4` schema（CourseDataPrep `prep.v4`） |
+| 資料 | 資料包裡的 `course_struct` schema（CourseDataPrep `prep.struct`） |
 | 條件 | 規則抽封閉條件，小模型規劃器填開放欄位，直接讀學生原句 |
 | 主題比對 | e5 向量（`intfloat/multilingual-e5-large-instruct`），GPU 上再用 Qwen3-Reranker-0.6B 重排前 20 名 |
 | 偏好 | 依評鑑與大綱的面向分數重新加分 |
@@ -79,8 +79,8 @@ flowchart TD
    指名老師也是遮罩，指名課程是精確課名加分。
 4. 主題。在遮罩內用 e5 向量排序；`SEARCH_RERANK` 開時用 Qwen3-Reranker-0.6B 重排前 20 名。字元 BM25 不跑，
    v5 研究拿掉它反而比較好（ROADMAP §7）。
-5. 偏好。問句提到負擔、難度、點名、分組等字詞時，依 `v4.aspect` 的 1–5 分重新加分（`planner.py` 的 `PREF_EVIDENCE`
-   先確認問句裡真的有相關字詞）。面向分數的來源見 CourseDataPrep 的 `prep.v4.aspects`；
+5. 偏好。問句提到負擔、難度、點名、分組等字詞時，依 `course_struct.aspect` 的 1–5 分重新加分（`planner.py` 的 `PREF_EVIDENCE`
+   先確認問句裡真的有相關字詞）。面向分數的來源見 CourseDataPrep 的 `prep.struct.aspects`；
    評論抽出的給分與點名分數經人工抽查不可靠，沒有採用，所以 `aspect` 表沒有 `grading` 分數。規劃器仍會從甜、給分等字詞
    產生給分偏好，但這類偏好不改變排序，回傳的註記會寫偏好依據：沒有這些面向的資料。
 
@@ -97,8 +97,8 @@ flowchart TD
 
 ### 啟動檢查與 GPU、CPU
 
-- 啟動時載入一次（`course_search/engine.py`）。資料包裡的文件文字雜湊對不上 `v4.meta.embedding_text_hash`，
-  或向量模型不是 `contract.yaml` 的 `v4_embed_model`，就拒絕啟動。
+- 啟動時載入一次（`course_search/engine.py`）。資料包裡的文件文字雜湊對不上 `course_struct.meta.embedding_text_hash`，
+  或向量模型不是 `contract.yaml` 的 `embed_model`，就拒絕啟動。
 - `SEARCH_DEVICE=auto`：有 CUDA 且可用 VRAM 至少 4 GB 才用 cuda（e5 用 fp16、開重排），否則 cpu（fp32、不重排）。
 - GPU 上出 GPU 類錯誤時，同一個請求改由 CPU 上的同一套檢索回答（PR #13）；兩層都失敗時 Agent 收到通用錯誤訊息。
   冷卻、`SEARCH_CPU_FALLBACK`、`GET /api/health` 回傳的欄位，見根目錄 [README](../README.md) 的「檢索怎麼做的」一節。
@@ -121,7 +121,7 @@ flowchart TD
 舊名稱（`V4_*`、`DOCKER_V4_PLANNER_BASE_URL`、`SEARCH_BACKEND`）留在 `.env` 或 compose 時，`paths.py` 拒絕啟動並列出新名稱；
 `USE_SQLITE`、`EMBED_DEVICE`、`RRF_K`、`RRF_CANDIDATES` 已經沒有作用，只記一行 warning。
 
-向量模型與維度不是環境變數，寫在 `contract.yaml` 的 `v4_embed_model`、`v4_embed_dim`。
+向量模型與維度不是環境變數，寫在 `contract.yaml` 的 `embed_model`、`embed_dim`。
 `.env` 只透過 `docker-compose.yml` 的 `environment:` 列出的變數進容器，沒列的不會生效。容器內規劃器的端點讀
 `DOCKER_PLANNER_BASE_URL`，沒設時退到 `DOCKER_OPENAI_BASE_URL`。
 
@@ -142,7 +142,7 @@ for t in tests/test_cs_*.py; do uv run python -m tests.$(basename $t .py); done
 
 - 查詢端從 scheduling_test 移植過來，研究的決策與理由在那邊的 `docs/v4/LAB_NOTEBOOK.md`、`docs/v5/LAB_NOTEBOOK.md`。
   改排序或條件之前，先在 scheduling_test 用同一份評估集量過。
-- 資料端（結構化欄位、面向分數、e5 文件向量）在 CourseDataPrep 的 `prep.v4`。換向量模型要在那邊改 `contract.yaml`
+- 資料端（結構化欄位、面向分數、e5 文件向量）在 CourseDataPrep 的 `prep.struct`。換向量模型要在那邊改 `contract.yaml`
   並重建資料包，再把 `contract.yaml` 原樣複製過來。
 
 ---
@@ -157,7 +157,7 @@ for t in tests/test_cs_*.py; do uv run python -m tests.$(basename $t .py); done
   PR #12 之前解析、補學期、志願序查表都只收數字，這些課拿不到候選卡片。
 - 前端點課程卡片時呼叫 `GET /api/courses/{course_id}`（`tools/course_info.py`）：格式不對回 400、找不到回 404、
   資料庫連不上回 503。
-- 查課程細節走 `course_info_tool`：只收課號，課名先用 `retrieve_tool` 查（指名加分）。結構化欄位讀 v4，大綱原文讀 `public.course`；只查 contract 的學期，其他學期的課號只回提示。
+- 查課程細節走 `course_info_tool`：只收課號，課名先用 `retrieve_tool` 查（指名加分）。結構化欄位讀 `course_struct`，大綱原文讀 `public.course`；只查 contract 的學期，其他學期的課號只回提示。
 
 ### 改輸出格式時
 

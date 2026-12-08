@@ -18,7 +18,7 @@
 | 課程資料 | `contract.yaml` 的學期（115-1），資料包由 CourseDataPrep 產生 |
 | 課程檢索 | 規則加小模型規劃器、e5 向量、GPU 上重排，見[課程檢索](RETRIEVAL.md) |
 | 功能 | 查課、看課綱、排課表、管理課表、查志願序、讀成績單、查 Moodle 作業與成績 |
-| 語言模型 | Brain Agent 與 v4 規劃器都走 OpenAI 相容端點（LiteLLM、Gemini、Ollama 等，寫法見 `.env.example`） |
+| 語言模型 | Brain Agent 與規劃器都走 OpenAI 相容端點（LiteLLM、Gemini、Ollama 等，寫法見 `.env.example`） |
 | 安全 | 輸入清理、步數與錯誤防護、輸出驗證三層（`harness/`） |
 
 ## 在系統中的位置
@@ -70,7 +70,7 @@ flowchart LR
 until curl -sf http://localhost:8000/api/health >/dev/null; do sleep 2; done; echo 後端就緒
 ```
 
-`/api/health` 在 v4 時回傳選到的裝置、重排開關、課程數、學期與 GPU、CPU 兩層的狀態。
+`/api/health` 回傳選到的裝置、重排開關、課程數、學期與 GPU、CPU 兩層的狀態。
 
 ### 設定
 
@@ -104,7 +104,7 @@ contract.yaml  資料契約（從 CourseDataPrep 原樣複製，不要在這裡�
 | 方法與路徑 | 用途 |
 |---|---|
 | `GET /api/ask?question=…&session_id=…` | 對話，SSE 串流 |
-| `GET /api/health` | 檢索後端與裝置；v4 另回 GPU、CPU 兩層的狀態 |
+| `GET /api/health` | 檢索的裝置與 GPU、CPU 兩層的狀態 |
 | `GET /api/terms` | 可選學期 |
 | `GET /api/courses/{course_id}` | 課程卡片 |
 | `GET` / `POST` / `DELETE /api/schedule` | 課表面板的查看、加課、移除 |
