@@ -31,9 +31,10 @@ def check(cond: bool, msg: str) -> None:
 
 def test_contract_loaded() -> None:
     print("[contract.yaml 載入]")
-    check(paths.SCHEMA_VERSION >= 1, "schema_version 有值")
-    check(bool(paths.V4_EMBED_MODEL), "v4_embed_model 有值")
-    check(paths.V4_EMBED_DIM > 0, "v4_embed_dim 為正整數")
+    check(paths.SCHEMA_VERSION == 10, "契約第 10 版")
+    check(paths.EMBED_MODEL == "intfloat/multilingual-e5-large-instruct", "embed_model 是檢索實際用的 e5")
+    check(paths.EMBED_DIM == 1024 and paths.BM25_TOKENS == "char12", "embed_dim 與 bm25_tokens")
+    check(set(paths.CONTRACT) == set(paths.expected_schema_meta()), "contract.yaml 的每個鍵都和資料庫比對")
     check(paths.COURSE_YEAR.isdigit(), "course_year 是數字字串")
     check(paths.COURSE_SEMESTER.isdigit(), "course_semester 是數字字串")
 
@@ -60,9 +61,9 @@ def test_each_mismatch_is_caught() -> None:
         "schema_version": 999,
         "course_year": "999",
         "course_semester": "9",
-        "v4_embed_model": "some/other-model",
-        "v4_embed_dim": 7,
-        "v4_bm25_tokens": "jieba",
+        "embed_model": "some/other-model",
+        "embed_dim": 7,
+        "bm25_tokens": "jieba",
     }
     check(set(cases) == set(paths.expected_schema_meta()), "每個比對欄位都有案例")
     for field, bad_value in cases.items():

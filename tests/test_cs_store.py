@@ -1,4 +1,4 @@
-"""course_search.store: the v4 schema loader's SQL dialect, vector parsing, refusal without v4,
+"""course_search.store: the course_struct schema loader's SQL dialect, vector parsing, refusal without it,
 alias expansion.
 
     uv run python -m tests.test_cs_store
@@ -26,7 +26,7 @@ def test_vector_parses_pgvector_text():
     assert v.dtype == np.float32 and v.tolist() == [0.5, -1.0, 0.25]
 
 
-def test_load_struct_pg_refuses_a_database_without_v4():
+def test_load_struct_pg_refuses_a_database_without_course_struct():
     class Cur:
         def execute(self, *_a):
             pass
@@ -51,7 +51,7 @@ def test_load_struct_pg_refuses_a_database_without_v4():
     orig = psycopg2.connect
     psycopg2.connect = lambda _dsn: Conn()
     try:
-        with raises(FileNotFoundError, match="prep.load_v4"):
+        with raises(FileNotFoundError, match="no course_struct schema.*prep.load_struct"):
             load_struct_pg("postgresql://unused")
     finally:
         psycopg2.connect = orig

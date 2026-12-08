@@ -92,12 +92,12 @@ SCHEMA_VERSION: int = CONTRACT["schema_version"]
 COURSE_YEAR: str = str(CONTRACT["course_year"])
 COURSE_SEMESTER: str = str(CONTRACT["course_semester"])
 
-# The v4 schema course_search reads. Queries are encoded with this model; a mismatch ranks
-# nonsense without erroring, so check_contract compares these too. contract.yaml's embed_model /
-# embed_dim describe public.course_chunk, which nothing here reads any more.
-V4_EMBED_MODEL: str = CONTRACT["v4_embed_model"]
-V4_EMBED_DIM: int = int(CONTRACT["v4_embed_dim"])
-V4_BM25_TOKENS: str = CONTRACT["v4_bm25_tokens"]
+# The release's course_struct schema, which course_search reads. Queries are encoded with this
+# model and tokenised like the documents; a mismatch ranks nonsense without erroring, so
+# check_contract compares these too.
+EMBED_MODEL: str = CONTRACT["embed_model"]
+EMBED_DIM: int = int(CONTRACT["embed_dim"])
+BM25_TOKENS: str = CONTRACT["bm25_tokens"]
 
 # ── LLM (env) ────────────────────────────────────────────────────────────────
 
@@ -250,15 +250,14 @@ def _compare(actual: dict, expected: dict, source: str) -> None:
 
 
 def expected_schema_meta() -> dict:
-    """The schema_meta values this code needs. contract.yaml's embed_model / embed_dim describe
-    public.course_chunk, which nothing here reads, so they are not compared."""
+    """The schema_meta values this code needs: every key of contract.yaml."""
     return {
         "schema_version": SCHEMA_VERSION,
         "course_year": COURSE_YEAR,
         "course_semester": COURSE_SEMESTER,
-        "v4_embed_model": V4_EMBED_MODEL,
-        "v4_embed_dim": V4_EMBED_DIM,
-        "v4_bm25_tokens": V4_BM25_TOKENS,
+        "embed_model": EMBED_MODEL,
+        "embed_dim": EMBED_DIM,
+        "bm25_tokens": BM25_TOKENS,
     }
 
 

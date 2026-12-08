@@ -21,6 +21,7 @@ import logging
 
 from langchain_core.tools import tool
 
+from course_search import SCHEMA
 from paths import COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL
 
 from .course_info_core import (
@@ -43,32 +44,32 @@ _STATEMENT_TIMEOUT_MS = 3000
 _CONNECT_OPTIONS = f"-c statement_timeout={_STATEMENT_TIMEOUT_MS} -c default_transaction_read_only=on"
 TERM = f"{COURSE_YEAR}{COURSE_SEMESTER}"
 
-_COURSE_SQL = """
+_COURSE_SQL = f"""
 SELECT course_id, name, teachers, time_raw, credits, lang, kind_label, ge_category,
        dept_name, classroom_raw, enroll_count, enroll_limit, url, eval_reliable,
        teach_lecture, teach_discussion, teach_group, teach_elearning, ai_policy, cancelled
-FROM v4.course WHERE course_id = ANY(%s)
+FROM {SCHEMA}.course WHERE course_id = ANY(%s)
 """
 # 每個欄位群組要讀哪張表;沒被要求的群組不查。
 # (放進結果的 key, 表名, SQL)。表名另外寫,用來先確認表存在(舊資料包可能沒有 aspect 表)。
 _CHILD_SQL = {
-    "grading": ("eval_items", "v4.eval_item", "SELECT course_id, label, pct FROM v4.eval_item "
+    "grading": ("eval_items", f"{SCHEMA}.eval_item", f"SELECT course_id, label, pct FROM {SCHEMA}.eval_item "
                                               "WHERE course_id = ANY(%s) ORDER BY course_id, seq"),
-    "aspects": ("aspects", "v4.aspect", "SELECT course_id, aspect, value FROM v4.aspect "
+    "aspects": ("aspects", f"{SCHEMA}.aspect", f"SELECT course_id, aspect, value FROM {SCHEMA}.aspect "
                                         "WHERE course_id = ANY(%s)"),
-    "restrictions": ("restrictions", "v4.restriction",
-                     "SELECT course_id, type, value, polarity, hard FROM v4.restriction "
+    "restrictions": ("restrictions", f"{SCHEMA}.restriction",
+                     f"SELECT course_id, type, value, polarity, hard FROM {SCHEMA}.restriction "
                      "WHERE course_id = ANY(%s) ORDER BY course_id, id"),
-    "weekly": ("weekly", "v4.weekly", "SELECT course_id, topic FROM v4.weekly "
+    "weekly": ("weekly", f"{SCHEMA}.weekly", f"SELECT course_id, topic FROM {SCHEMA}.weekly "
                                       "WHERE course_id = ANY(%s) ORDER BY course_id, week"),
 }
-_PREREQ_SQL = "SELECT course_id, mention FROM v4.prereq WHERE course_id = ANY(%s)"
+_PREREQ_SQL = f"SELECT course_id, mention FROM {SCHEMA}.prereq WHERE course_id = ANY(%s)"
 
-class V4DataMissing(Exception):
-    """資料庫沒有 v4 schema(資料包太舊)。訊息直接回給模型。"""
+class CourseStructMissing(Exception):
+    """資料庫沒有 course_struct schema(資料包太舊)。訊息直接回給模型。"""
 
 
-_NO_V4 = ("ERROR: 資料庫裡沒有 v4 結構化資料(v4.course)。"
+_NO_STRUCT = ("ERROR: 資料庫裡沒有課程結構化資料(course_struct.course)。"
           "請用 ops.deploy 換上 contract 第 9 版以後的資料包。")
 _NAME_HINT = ("ERROR: course_info_tool 只收 13 碼課號,收到「{got}」。"
               "課名請先用 retrieve_tool 查,再把結果裡的 course_id 傳進來。")
@@ -92,7 +93,7 @@ def _attach(data: dict[str, dict], key: str, rows: list[dict]) -> None:
 
 
 def _split_prereqs(d: dict) -> None:
-    """先修放進獨立一行:v4.prereq 的課名,加上 restriction 裡 type=prerequisite 的值。"""
+    """先修放進獨立一行:course_struct.prereq 的課名,加上 restriction 裡 type=prerequisite 的值。"""
     restr = d.get("restrictions", [])
     extra = [{"mention": r["value"]} for r in restr if r["type"] == "prerequisite" and r.get("value")]
     d["restrictions"] = [r for r in restr if r["type"] != "prerequisite"]
@@ -124,8 +125,8 @@ def fetch_info(ids: list[str], fields: tuple[str, ...]) -> dict[str, dict]:
     conn.set_session(readonly=True)
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        if not _table_exists(cur, "v4.course"):
-            raise V4DataMissing(_NO_V4)
+        if not _table_exists(cur, f"{SCHEMA}.course"):
+            raise CourseStructMissing(_NO_STRUCT)
         cur.execute(_COURSE_SQL, (ids,))
         data = {r["course_id"]: {"course": dict(r)} for r in cur.fetchall()}
         if not data:
@@ -139,7 +140,7 @@ def fetch_info(ids: list[str], fields: tuple[str, ...]) -> dict[str, dict]:
                 cur.execute(sql, (found,))
                 _attach(data, key, [dict(r) for r in cur.fetchall()])
         if "restrictions" in fields:
-            if _table_exists(cur, "v4.prereq"):
+            if _table_exists(cur, f"{SCHEMA}.prereq"):
                 cur.execute(_PREREQ_SQL, (found,))
                 _attach(data, "prereqs", [dict(r) for r in cur.fetchall()])
             for d in data.values():
@@ -189,7 +190,7 @@ def course_info_tool(course_ids: str, fields: str = "") -> str:
         data = fetch_info(current, wanted) if current else {}
         body = format_info(ids, data, wanted, term=TERM)
         return "\n".join(notes + [body]) if notes else body
-    except V4DataMissing as e:
+    except CourseStructMissing as e:
         return str(e)
     except Exception as e:  # noqa: BLE001 — tool 合約:失敗回字串
         logger.exception("course_info_tool failed")

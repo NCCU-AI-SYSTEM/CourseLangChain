@@ -22,8 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import psycopg2
 
-# contract.yaml 裡不寫進 schema_meta 的鍵(舊 SQLite 路徑專用)
-_NOT_IN_SCHEMA_META = {"sqlite_embed_model"}
+from course_search import SCHEMA
 
 
 def database_name(url: str) -> str:
@@ -115,7 +114,7 @@ def contract_diffs(meta: dict, contract: dict) -> list[str]:
     return [
         f"{k}: 資料庫是 {meta.get(k)!r},contract.yaml 是 {str(v)!r}"
         for k, v in contract.items()
-        if k not in _NOT_IN_SCHEMA_META and str(meta.get(k)) != str(v)
+        if str(meta.get(k)) != str(v)
     ]
 
 
@@ -138,11 +137,10 @@ def verify(url: str, contract: dict) -> list[str]:
     n = _query(url, "SELECT count(*) FROM public.course WHERE y::text = %s AND s::text = %s", (year, sem))[0][0]
     if not n:
         problems.append(f"public.course 沒有 {year}-{sem} 的課")
-    if "v4_embed_model" in contract:
-        if _query(url, "SELECT to_regclass('v4.doc')")[0][0] is None:
-            problems.append("contract 有 v4 欄位,但沒有 v4.doc")
-        elif not _query(url, "SELECT count(*) FROM v4.doc")[0][0]:
-            problems.append("v4.doc 是空的")
+    if _query(url, f"SELECT to_regclass('{SCHEMA}.doc')")[0][0] is None:
+        problems.append(f"沒有 {SCHEMA}.doc,課程檢索讀不到資料")
+    elif not _query(url, f"SELECT count(*) FROM {SCHEMA}.doc")[0][0]:
+        problems.append(f"{SCHEMA}.doc 是空的")
     return problems
 
 

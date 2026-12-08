@@ -1,8 +1,8 @@
 """The Course record the search's catalogue is built from.
 
 From scheduling_test v5.0（2dd2834） src/loader/courses.py, the dataclass only: the SQLite
-loader is build-time code (CourseDataPrep prep.v4); at runtime course_search.store fills
-these from the v4 schema.
+loader is build-time code (CourseDataPrep prep.struct); at runtime course_search.store fills
+these from the course_struct schema.
 """
 
 from __future__ import annotations

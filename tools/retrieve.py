@@ -107,10 +107,10 @@ def get_engine():
             if _engine is None:
                 from course_search.engine import CourseSearch
 
-                from paths import (COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL, SEARCH_DEVICE, V4_EMBED_MODEL,
+                from paths import (COURSE_SEMESTER, COURSE_YEAR, DATABASE_URL, SEARCH_DEVICE, EMBED_MODEL,
                                    PLANNER_MODEL, SEARCH_RERANK)
 
-                _engine = CourseSearch.load(DATABASE_URL, V4_EMBED_MODEL, PLANNER_MODEL, SEARCH_DEVICE, SEARCH_RERANK,
+                _engine = CourseSearch.load(DATABASE_URL, EMBED_MODEL, PLANNER_MODEL, SEARCH_DEVICE, SEARCH_RERANK,
                                             semester=f"{COURSE_YEAR}-{COURSE_SEMESTER}")
     return _engine
 

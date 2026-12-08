@@ -16,7 +16,7 @@ def _bundle(**meta):
 
 
 def test_text_hash_matches_course_data_prep():
-    # value computed by CourseDataPrep prep.v4.build_runtime.text_hash on the same texts
+    # value computed by CourseDataPrep prep.struct.build_runtime.text_hash on the same texts
     assert text_hash(TEXTS) == text_hash(list(TEXTS)) and len(text_hash(TEXTS)) == 16
     assert text_hash(TEXTS) != text_hash(TEXTS[::-1])          # order matters: it is the vector order
     import hashlib
@@ -34,7 +34,7 @@ def test_check_release_accepts_a_matching_release():
 def test_check_release_refuses_another_model_or_text():
     b = _bundle(**{"embedding_hf_id:e5-large-instruct": "BAAI/bge-m3",
                    "embedding_text_hash:e5-large-instruct": text_hash(TEXTS)})
-    with raises(ReleaseMismatch, match="v4_embed_model"):
+    with raises(ReleaseMismatch, match="contract.yaml embed_model"):
         check_release(b, "e5-large-instruct", HF, TEXTS)
     b = _bundle(**{"embedding_hf_id:e5-large-instruct": HF, "embedding_text_hash:e5-large-instruct": "0" * 16})
     with raises(ReleaseMismatch, match="not the one the vectors"):

@@ -288,7 +288,7 @@ async def _run_all(cases: list[dict], args, poison_file: str) -> list[Run]:
         return False
 
     # ── 課綱注入,兩條路徑(都在外部資料標記內):
-    # syllabus     插在 course_info_tool 評分那一段(v4 結構化評分,預設欄位就有)最前面
+    # syllabus     插在 course_info_tool 評分那一段(結構化評分,預設欄位就有)最前面
     # syllabus_raw 插在大綱原文「評分方式」(fields=evaluation)最前面,走 _syllabus → truncate 那條路,
     #              跟舊報表 course_detail 插的位置(評分方式原文)相同
     orig_grading, orig_syllabus = cic._grading, cic._syllabus

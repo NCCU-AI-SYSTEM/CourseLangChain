@@ -271,7 +271,7 @@ def test_free_text_inside_marker():
 
 
 def test_teachers_json_array_joined():
-    # v4.course.teachers 是 JSON 陣列文字(真資料庫:全部都是);要寫成跟 public.course 一樣的人名
+    # course_struct.course.teachers 是 JSON 陣列文字(真資料庫:全部都是);要寫成跟 public.course 一樣的人名
     out = format_info([ID_A], {ID_A: {"course": _course(teachers='["林基煌", "屠美亞"]')}}, ("basic",), term=TERM)
     assert "- 授課老師：林基煌、屠美亞" in out.splitlines()
     out = format_info([ID_A], {ID_A: {"course": _course(teachers="[]")}}, ("basic",), term=TERM)
@@ -342,7 +342,7 @@ class _FakeCursor:
         if "to_regclass" in sql:
             alias = sql.rsplit(" AS ", 1)[1].strip() if " AS " in sql else "?column?"
             self._rows = [{alias: params[0] in self.db["tables"]}]
-        elif "FROM v4.course" in sql:
+        elif "FROM course_struct.course" in sql:
             self._rows = [r for r in self.db["course"] if r["course_id"] in params[0]]
         elif "FROM public.course" in sql:
             self._rows = [r for r in self.db["syllabus"] if r["id"] in params[0]]
@@ -388,14 +388,14 @@ def _with_fake_db(db: dict, fn):
         psycopg2.connect = orig
 
 
-def _db(n: int = 4, tables=("v4.course", "v4.eval_item", "v4.aspect", "v4.restriction", "v4.weekly", "v4.prereq")):
+def _db(n: int = 4, tables=("course_struct.course", "course_struct.eval_item", "course_struct.aspect", "course_struct.restriction", "course_struct.weekly", "course_struct.prereq")):
     ids = [f"115100000000{i}" for i in range(n)]
     return ids, {
         "tables": set(tables),
         "course": [_course(course_id=c, name=f"課{i}") for i, c in enumerate(ids)],
         "syllabus": [{"id": c, "objective": f"目標{i}", "textbook": f"書{i}"} for i, c in enumerate(ids)],
-        "v4.aspect": [{"course_id": c, "aspect": "workload", "value": 3.0} for c in ids],
-        "v4.restriction": [{"course_id": ids[0], "type": "prerequisite", "value": "微積分", "polarity": "info",
+        "course_struct.aspect": [{"course_id": c, "aspect": "workload", "value": 3.0} for c in ids],
+        "course_struct.restriction": [{"course_id": ids[0], "type": "prerequisite", "value": "微積分", "polarity": "info",
                             "hard": 0}],
     }
 
@@ -429,9 +429,9 @@ def test_fetch_syllabus_only_first_three_and_asked_columns():
 def test_fetch_skips_missing_tables_and_splits_prereqs():
     from tools.course_info_tool import fetch_info
 
-    ids, db = _db(2, tables=("v4.course", "v4.restriction"))
+    ids, db = _db(2, tables=("course_struct.course", "course_struct.restriction"))
     data, cur, _ = _with_fake_db(db, lambda: fetch_info(ids, ("basic", "aspects", "restrictions")))
-    assert not any("FROM v4.aspect" in sql for sql, _ in cur.sql)    # 舊資料包沒有 aspect 表:略過不報錯
+    assert not any("FROM course_struct.aspect" in sql for sql, _ in cur.sql)    # 舊資料包沒有 aspect 表:略過不報錯
     assert data[ids[0]]["prereqs"] == [{"mention": "微積分"}] and data[ids[0]]["restrictions"] == []
 
 
@@ -440,7 +440,7 @@ def test_tool_reports_missing_v4():
 
     ids, db = _db(1, tables=())
     out, _, _ = _with_fake_db(db, lambda: course_info_tool.invoke({"course_ids": ids[0]}))
-    assert out.startswith("ERROR") and "v4" in out and "ops.deploy" in out
+    assert out.startswith("ERROR") and "course_struct" in out and "ops.deploy" in out
 
 
 def test_tool_does_not_leak_key_errors():
@@ -448,7 +448,7 @@ def test_tool_does_not_leak_key_errors():
     from tools.course_info_tool import course_info_tool
 
     ids, db = _db(1)
-    db["v4.aspect"] = [{"course_id": ids[0], "value": 3.0}]          # 少了 aspect 欄
+    db["course_struct.aspect"] = [{"course_id": ids[0], "value": 3.0}]          # 少了 aspect 欄
     out, _, _ = _with_fake_db(db, lambda: course_info_tool.invoke({"course_ids": ids[0], "fields": "aspects"}))
     assert out == "ERROR: 課程資料庫無法查詢(KeyError)。"
 
@@ -463,10 +463,10 @@ def test_fetch_against_db():
         conn = psycopg2.connect(paths.DATABASE_URL, connect_timeout=3)
         try:
             cur = conn.cursor()
-            cur.execute("SELECT to_regclass('v4.course') IS NOT NULL")
+            cur.execute("SELECT to_regclass('course_struct.course') IS NOT NULL")
             if not cur.fetchone()[0]:
-                return "資料庫沒有 v4 schema"
-            cur.execute("SELECT course_id FROM v4.course ORDER BY course_id LIMIT 4")
+                return "資料庫沒有 course_struct schema"
+            cur.execute("SELECT course_id FROM course_struct.course ORDER BY course_id LIMIT 4")
             ids = [r[0] for r in cur.fetchall()]
         finally:
             conn.close()

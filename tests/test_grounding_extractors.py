@@ -98,7 +98,7 @@ def test_course_info_teacher_matches_retrieve() -> None:
 
 
 def test_course_info_teacher_evidence_from_json_array() -> None:
-    # p8 (3):v4.course.teachers 是 JSON 陣列文字;證據裡的老師要是人名,不能帶 [ " 這些字元
+    # p8 (3):course_struct.course.teachers 是 JSON 陣列文字;證據裡的老師要是人名,不能帶 [ " 這些字元
     from tools.course_info_tool import course_info_tool
 
     det = _info({"course_id": "1151703001001", "name": "會計學", "teachers": '["林基煌", "屠美亞"]', "time_raw": "三234"})

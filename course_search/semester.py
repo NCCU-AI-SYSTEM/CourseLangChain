@@ -1,7 +1,7 @@
 """A semester label: '115-1', '1151' or '115 1' -> Semester('115', '1').
 
 From scheduling_test v5.0（2dd2834） src/v4/semester.py, without the build-time environment
-defaults: at runtime the semester comes from the v4 schema's meta table.
+defaults: at runtime the semester comes from the course_struct schema's meta table.
 """
 
 from __future__ import annotations
