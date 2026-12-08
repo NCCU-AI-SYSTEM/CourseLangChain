@@ -93,8 +93,30 @@ def _normalize_result(row: dict) -> dict:
 
 
 def _slot(time: str | None) -> str:
-    """時段的比對形式:去掉空白與「週」「星期」「禮拜」「節」,「週五34」即「五34」。"""
-    return re.sub(r"\s|週|星期|禮拜|節", "", time or "")
+    """時段的比對形式:去掉空白與「週」「星期」「禮拜」「節」,「週五34」即「五34」;節次字母轉大寫。"""
+    return re.sub(r"\s|週|星期|禮拜|節", "", time or "").upper()
+
+
+_WEEKDAYS = tuple("一二三四五六日")
+_DAY_PERIODS = re.compile(r"[一二三四五六日][0-9A-Z]+")  # 「二CD四78」→ 二CD、四78
+
+
+def _official_in_slot(rows: list[dict], time: str) -> list[dict]:
+    """官方列裡屬於這個時段的班次。各班次的門檻彼此無關,不能用子字串比(「二78」會比到「二78E」)。
+
+    整串相符優先;沒有才看多日時段:講的每一天,節次都要跟班次那一天完全相同。
+    只講星期(「二」)時列那一天的班次。
+    """
+    slot = _slot(time)
+    whole = [r for r in rows if _slot(r.get("time")) == slot]
+    if whole:
+        return whole
+    if slot in _WEEKDAYS:
+        return [r for r in rows if slot in _slot(r.get("time"))]
+    parts = _DAY_PERIODS.findall(slot)
+    if "".join(parts) != slot:
+        return []
+    return [r for r in rows if set(parts) <= set(_DAY_PERIODS.findall(_slot(r.get("time"))))]
 
 
 def _verdict(is_full: bool, last_choice: int | None) -> str:
@@ -354,7 +376,8 @@ def preference_order_tool(
     官方只涵蓋通識與體育;其他課程只有學生回報,**工具會註明資料不足、不提供機率**,不要自行推估。
     """
     try:
-        name = (course_name or "").strip()
+        # 換行併掉:課名會回顯在輸出裡,另起一行就能偽造班次清單,混進 grounding 的證據
+        name = " ".join((course_name or "").split())
         if not name and not course_id:
             return "ERROR: 請提供課程名稱。"
         try:
@@ -371,7 +394,7 @@ def preference_order_tool(
         slot = _slot(time)
         dcard_any_slot = False  # 學生回報沒有這個時段的列,照列全部並註明
         if slot:
-            o2 = [r for r in official if slot in _slot(r.get("time"))]
+            o2 = _official_in_slot(official, slot)
             d2 = [r for r in dcard if slot in _slot(r.get("time"))]
             # 官方資料不退回其他時段:班次之間的門檻天差地別
             official = o2
