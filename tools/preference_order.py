@@ -237,7 +237,7 @@ def _render_official(rows: list[dict], rank: int = 0) -> list[str]:
             no_threshold[key] += 1
 
     if not groups:
-        out += ["", _NO_THRESHOLD]
+        out += ["", _NO_THRESHOLD if no_threshold else _NO_RECORD]
     elif len(groups) == 1:
         key, g = next(iter(groups.items()))
         full = sorted(r["last_choice"] for r in g if r["is_full"])
@@ -329,6 +329,7 @@ _NO_CHANCE = ("**選上機率：資料不足，不提供預測。** 官方分發
 
 
 _NO_THRESHOLD = "**選上機率：資料不足，不提供預測。** 額滿的學期官方沒有列最後分發志願序。"
+_NO_RECORD = "**選上機率：資料不足，不提供預測。** 這個班次沒有分發紀錄。"
 
 
 @tool

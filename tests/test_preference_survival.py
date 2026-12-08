@@ -186,6 +186,9 @@ def test_full_without_threshold() -> None:
     line = next(x for x in many.splitlines() if x.startswith("- **") and "一12" in x)
     check("從沒額滿" not in line and "額滿過" in line, "多班次清單不說「從沒額滿過」")
     check("%" not in line, "多班次清單裡不預測的班次不給百分比")
+    empty = "\n".join(_render_official([{**row("1131", "000000006", "四12", False, None),
+                                          "capacity": 38, "enrolled": 0}]))
+    check("沒有分發紀錄" in empty and "額滿的學期" not in empty, "沒人選的班次不說成額滿沒門檻")
 
 
 def test_dcard_wording() -> None:
