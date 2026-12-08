@@ -17,11 +17,13 @@ from fastapi.responses import StreamingResponse  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
 import os  # noqa: E402
+from typing import Any  # noqa: E402
 
 from observability.context import add_secret, question_fields, request_id, set_session  # noqa: E402
 from observability.middleware import RequestContextMiddleware  # noqa: E402
 
-from tools import course_info, session_moodle, session_profile, session_schedule  # noqa: E402
+from tools import (course_info, preference_order, preference_survival, session_moodle,  # noqa: E402
+                   session_profile, session_schedule)
 from tools.mcp_tools import moodle_enabled, verify_moodle_login  # noqa: E402
 
 from langfuse import get_client  # noqa: E402
@@ -327,6 +329,101 @@ async def get_course(course_id: str):
     if card is None:
         raise HTTPException(status_code=404, detail=f"找不到課程代碼 {course_id}")
     return card
+
+
+# 一次最多查幾門課的選上機率;志願序清單實務上不會超過這個數
+_MAX_CHANCE_ITEMS = 100
+
+
+# 這兩條路由自己驗型別、回固定訊息:FastAPI 的自動 422 會把輸入回寫進回應,
+# 輸入是 1e999 或孤立 surrogate 時,序列化那份回應本身就會變成 500。
+def _preference_items(payload: Any) -> list[dict]:
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise HTTPException(status_code=422, detail="items 必須是物件陣列")
+    if len(items) > _MAX_CHANCE_ITEMS:
+        raise HTTPException(status_code=400, detail=f"一次最多 {_MAX_CHANCE_ITEMS} 門課")
+    return items
+
+
+def _preference_text(item: dict, key: str) -> str:
+    """字串欄位;沒給或 null 當空字串。"""
+    value = item.get(key)
+    if value is None:
+        return ""
+    if isinstance(value, str) and not any("\ud800" <= c <= "\udfff" for c in value):
+        return value
+    raise HTTPException(status_code=422, detail=f"{key} 必須是字串")
+
+
+def _preference_model() -> preference_survival.ChanceModel:
+    try:
+        return preference_survival.get_model(preference_order.OFFICIAL_JSONL)
+    except Exception:  # noqa: BLE001 — 資料檔壞掉:細節只進 log
+        logger.exception("preference data cannot be loaded")
+        raise HTTPException(status_code=503, detail="志願序資料暫時無法讀取") from None
+
+
+@app.post("/api/preference/chances")
+async def preference_chances(payload: Any = Body(...)):
+    """志願序清單用:每門課排在第 rank 志願時的選上機率(官方分發結果的存活分析)。
+
+    `items: [{course_id, time, rank}]`,rank 是清單裡的名次(第幾志願),不是填的數字 ——
+    政大會把填的數字重新編成第 1、2、3…志願。不經 LLM,方法見 tools/preference_survival.py。
+
+    沒有官方歷史的課(必修、選修、新開或改時段的班次)回 `available: false`,不給數字。
+    """
+    queries: list[tuple[str, str, int]] = []
+    for item in _preference_items(payload):
+        rank = item.get("rank")
+        if not isinstance(rank, int) or isinstance(rank, bool):
+            raise HTTPException(status_code=422, detail="rank 必須是整數")
+        queries.append((_preference_text(item, "course_id"), _preference_text(item, "time"), rank))
+
+    model = _preference_model()
+    results = []
+    for course_id, time, rank in queries:
+        chance = model.chance(course_id, time, rank)
+        if chance is None:
+            results.append({"course_id": course_id, "rank": rank, "available": False})
+            continue
+        results.append({
+            "course_id": course_id,
+            "rank": rank,
+            "available": True,
+            "probability": round(chance.probability, 4),
+            "label": preference_survival.describe(chance.probability),
+            "terms": len(chance.history),
+            "full_terms": chance.full_terms,
+            "strictest": chance.strictest,
+            "validated": chance.validated,
+        })
+    return {"items": results}
+
+
+@app.post("/api/preference/optimize")
+async def preference_optimize(payload: Any = Body(...)):
+    """志願序建議:期望選上門數最大的排法(通識逐門相加、體育最多算一門)。
+
+    `items: [{course_id, time}]` 依目前清單順序(第 1、2、3…志願)。沒有官方資料的課位置不動。
+    只回建議,由使用者決定要不要套用 —— 清單的順序同時代表「最想上哪一門」,那是機率看不到的。
+    """
+    pairs = [(_preference_text(item, "course_id"), _preference_text(item, "time"))
+             for item in _preference_items(payload)]
+    if not pairs:
+        raise HTTPException(status_code=400, detail="items 必須是非空陣列")
+
+    model = _preference_model()
+    # 8 門以內窮舉 40,320 種排法,放到 thread 裡算,別卡住其他請求
+    plan = await asyncio.to_thread(preference_survival.optimize_order, model, pairs)
+    return {
+        "order": [pairs[i][0] for i in plan.order],
+        "before": round(plan.before, 4),
+        "after": round(plan.after, 4),
+        "changed": plan.changed,
+        "exact": plan.exact,
+        "pinned": [pairs[i][0] for i in plan.pinned],
+    }
 
 
 @app.get("/api/schedule")

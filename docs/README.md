@@ -46,7 +46,7 @@ flowchart LR
 | 用課號看課程細節、比較幾門課（只收課號，課名先經 `retrieve_tool`） | `course_info_tool` | [`tools/course_info_tool.py`](../tools/course_info_tool.py)、[`tools/course_info_core.py`](../tools/course_info_core.py) |
 | 排課表（不衝堂、學分達標） | `schedule_tool` | [`tools/schedule_tool.py`](../tools/schedule_tool.py)、[`tools/scheduler.py`](../tools/scheduler.py) |
 | 讀寫右側課表面板 | `my_schedule_tool` | [`tools/my_schedule.py`](../tools/my_schedule.py)、[`tools/session_schedule.py`](../tools/session_schedule.py) |
-| 志願序要排第幾 | `preference_order_tool` | [`tools/preference_order.py`](../tools/preference_order.py)，資料在 [`data/`](../data/) |
+| 志願序要排第幾、選上機率 | `preference_order_tool` | [`tools/preference_order.py`](../tools/preference_order.py)、[`tools/preference_survival.py`](../tools/preference_survival.py)（存活分析），資料在 [`data/`](../data/) |
 | 讀成績單（去識別化） | `user_profile_tool` | [`tools/user_profile.py`](../tools/user_profile.py)、[`tools/transcript_parser.py`](../tools/transcript_parser.py) |
 | Moodle 作業、成績、公告 | 由 MCP server 提供 | [`tools/mcp_tools.py`](../tools/mcp_tools.py)、[`tools/session_moodle.py`](../tools/session_moodle.py) |
 | 課程卡片（前端點開的詳細資料） | 不經模型，REST API | [`tools/course_info.py`](../tools/course_info.py) |
@@ -109,11 +109,13 @@ contract.yaml  資料契約（從 CourseDataPrep 原樣複製，不要在這裡�
 | `GET /api/courses/{course_id}` | 課程卡片 |
 | `GET` / `POST` / `DELETE /api/schedule` | 課表面板的查看、加課、移除 |
 | `POST /api/schedule/apply` | 一鍵套用排課方案 |
+| `POST /api/preference/chances` | 志願序清單每門課排第 k 志願的選上機率（沒有官方資料的課回 `available: false`） |
+| `POST /api/preference/optimize` | 建議排序：期望選上門數最大的排法（通識逐門相加、體育最多算一門；沒有官方資料的課位置不動） |
 | `GET` / `POST` / `DELETE /api/profile` | 成績單（只存在記憶體） |
 | `GET` / `POST` / `DELETE /api/moodle` | Moodle 登入狀態 |
 
-前端的志願序清單會呼叫 `POST /api/preference/chances`、`/api/preference/optimize`，這兩個路由只在
-`feat/survival-chances` 分支，`main` 沒有。
+前端的志願序清單用上面兩個 `/api/preference/*` 路由。欄位型別錯誤回 422，志願序資料檔讀不了回 503。
+資料範圍的限制見「已知問題」。
 
 SSE 的 `data` 有兩種：`{"data": "文字"}` 是回答（最後一則是 `SPECIAL_END_TOKEN`）；
 `{"type": "status" | "courses" | "plans", …}` 是側通道。每 15 秒送一行 `: keepalive`（`app.py` 的 `_HEARTBEAT_SEC`），
@@ -163,7 +165,16 @@ CI 沒有資料庫，也不下載 embedding 模型。
 
 - 排課方案的上課日以 Unicode 排序，會顯示成一三二四（`tools/scheduler.py` 的 `format_schedules_markdown` 與
   `plans_to_dicts`，兩處要一起改）。
-- 前端呼叫的 `/api/preference/*` 在 `main` 沒有路由，見上方 API 一節。
+- 志願序資料（`data/preference_*.jsonl`）：
+  - 停在 114-2，之後學期的分發結果與學生回報還沒補。
+  - 這個 repo 沒有產生兩個 JSONL 的腳本，更新要從 CoursePreferenceData 複製過來。
+  - Dcard 有解析錯誤，部分列的課名與老師欄切錯位置，用課名或老師查會漏掉或對錯。
+  - 官方資料只涵蓋通識與體育，其他課程只列學生回報，不給機率。
+  - 大學英文有些學期額滿但官方沒列最後分發志願序。完全沒有門檻的班次不預測；
+    有其他學期門檻的班次略過那些學期照算，估計可能偏高。
+  - 36 筆「未額滿、有人選上、沒列最後分發志願序」的紀錄顯示成「可能沒人選」，也沒有計入機率。
+  - 沒指定時段、只有一班可預測時，機率表沒有標是哪一班。
+  - 志願序班次清單的往年 9 碼科目代號可以通過 grounding，回覆寫出它不代表本學期有開。這是刻意放寬。
 
 ### 外部 MCP 工具白名單
 
