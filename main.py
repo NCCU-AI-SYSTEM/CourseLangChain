@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -14,6 +15,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 
 from agents import stream_progress as progress
+from agents.answer_stream import AnswerGate
 from agents.brain_agent import brain_agent
 from agents.output_checks import TOOL_CALL_LEAK_MESSAGE as _TOOL_CALL_LEAK_MSG
 from agents.output_checks import is_tool_call_text as _is_tool_call_text
@@ -34,7 +36,7 @@ from harness.grounding import (
     tool_outputs_from_messages,
 )
 from harness.zh_tw import to_traditional
-from paths import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, check_contract
+from paths import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, STREAM_ANSWER, check_contract
 from tools.mcp_tools import tool_status as mcp_tool_status
 from tools.retrieve import parse_formatted_docs, retrieve_tool
 from tools.schedule_tool import pop_plans, schedule_tool
@@ -329,6 +331,33 @@ class CourseLangGraph:
         texts = earlier if user_input in earlier else [*earlier, user_input]
         return history + turn_outputs, "\n".join(texts)
 
+    async def _answer_gate(self, config: RunnableConfig, turn_outputs: list[tuple[str, str]],
+                           user_input: str) -> AnswerGate | None:
+        """這次 Brain 呼叫的送出閘門。證據在呼叫開始時就齊了(工具都跑完了)。
+
+        草稿的核對不查當期資料庫(existing_ids=None):只出現在回顯裡的課號因此一律停送,
+        最終答案照樣查。建不起來就回 None,這次呼叫不送草稿。
+        """
+        try:
+            from tools.registry import all_tools
+
+            thread_outputs, user_text = await self._thread_context(config, list(turn_outputs), user_input)
+            evidence = build_evidence(thread_outputs, list(turn_outputs), user_text)
+            term = _current_term_code()
+
+            def ground(prefix: str) -> tuple[str, str, int]:
+                r = ground_answer(prefix, evidence, existing_ids=None, current_term=term)
+                return r.status, r.output, r.rows_dropped
+
+            def check(draft: str) -> tuple[bool, str]:
+                v = check_output(draft, context={"user_input": user_text})
+                return v.ok, v.output
+
+            return AnswerGate(ground=ground, check=check, tool_names=[getattr(t, "name", "") for t in all_tools()])
+        except Exception as e:  # noqa: BLE001 - 沒有草稿只是變回整段送出
+            logger.warning("answer stream gate unavailable (%s)", type(e).__name__)
+            return None
+
     async def astream(self, user_input: str, thread_id: str | None = None):
         """逐段產出回覆。
 
@@ -361,6 +390,11 @@ class CourseLangGraph:
             前端據此提供「一鍵套用整份方案」;方案編號與回覆文字裡的「方案 N」一致
           - `{"type": "validation", ...}`:最終答案經 L3 更正或換掉時才送,緊接在文字之後
             (格式見 `_validation_event`)
+          - `{"type": "answer_delta", "text": ...}`:STREAM_ANSWER=on 時,最終答案生成中的草稿,前端接在已收到的
+            草稿後面、標示核對中。只含過了送出閘門的完整行(agents/answer_stream.py):工具呼叫的文字、
+            system prompt 片段、對不上課程資料的列不會出現。最後那則 `str` 才是權威版本,前端拿它整段取代草稿
+          - `{"type": "answer_retract"}`:送過草稿後,那次 Brain 呼叫最後變成工具呼叫,或這一題逾時、失敗、
+            沒有答案;前端清掉草稿。off 時兩種都不送
 
         app.py 在這些事件之外還會送(不經過 astream):
           - `{"type": "meta", "request_id": ...}`:每次回答的第一個事件
@@ -399,6 +433,7 @@ class CourseLangGraph:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.executor.timeout_sec
         answered = False
+        drafting = False   # 送過 answer_delta、還沒收到最終答案或收回
         error_code: str | None = None
         try:
             while True:
@@ -411,8 +446,11 @@ class CourseLangGraph:
                 if chunk is _FINALIZING:
                     deadline = max(deadline, loop.time() + _GROUNDING_GRACE_SEC)
                     continue
+                if isinstance(chunk, dict) and chunk.get("type") in ("answer_delta", "answer_retract"):
+                    drafting = chunk["type"] == "answer_delta"
                 if isinstance(chunk, str):
                     answered = True
+                    drafting = False
                     # _stream_events 攔下工具呼叫外洩時送的是這則訊息(observability 的 telemetry 欄位)
                     leaked_tool_call = leaked_tool_call or chunk == _TOOL_CALL_LEAK_MSG
                 yield chunk
@@ -420,6 +458,8 @@ class CourseLangGraph:
             logger.exception("agent stream failed", extra=question_fields(text))
             message, error_code = describe_failure(e)
             logger.warning("agent stream ended with error=%s", error_code)
+            if drafting:
+                yield _RETRACT   # 畫面上的草稿沒經過完整 L3,失敗時不能留著
             # 標明是失敗,app.py 才會送成錯誤事件(前端顯示錯誤編號);模型沒回答的保底訊息不是失敗
             yield AgentFailure(message, error_code)
             return
@@ -438,6 +478,8 @@ class CourseLangGraph:
             # 模型最後一輪什麼都沒說(小模型偶爾如此)。invoke 路徑在這種情況也是回這句;
             # 串流若什麼都不送,前端只會停在進度提示,看起來像當掉。
             logger.warning("agent stream produced no final answer")
+            if drafting:
+                yield _RETRACT
             yield EMPTY_MESSAGE
 
     async def _stream_events(self, text: str, thread_id: str | None, telemetry: AgentTelemetry,
@@ -463,6 +505,7 @@ class CourseLangGraph:
         running_tools: set[str] = set()  # run_id of tools that have started but not ended
         turn_outputs: list[tuple[str, str]] = []  # (工具名, 輸出) — L3 grounding 的本輪證據
         stored: tuple[str, str] | None = None  # (模型原本的答案, 送出的版本),graph 跑完後寫回 checkpointer
+        gate: AnswerGate | None = None   # STREAM_ANSWER=on 時,這次 Brain 呼叫的送出閘門
         # 和 Brain 的第一次呼叫同時查 /api/ps,誰都不等誰:結果當成一個事件併進來(_with_brain_state),
         # 只決定要不要送「正在喚醒模型」。查詢慢或失敗都不影響其他事件與答案。
         warm = asyncio.create_task(progress.brain_state(OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_API_KEY))
@@ -487,7 +530,7 @@ class CourseLangGraph:
                 elif kind == "on_tool_end":
                     running_tools.discard(event.get("run_id"))
                     turn_outputs.append((event.get("name") or "", _tool_output_text(event)))
-                if kind in ("on_chat_model_start", "on_chat_model_end") and running_tools.intersection(
+                if kind in ("on_chat_model_start", "on_chat_model_stream", "on_chat_model_end") and running_tools.intersection(
                         event.get("parent_ids") or ()):
                     # 工具內部若自己透過 LangChain 呼叫 LLM,也會觸發
                     # on_chat_model_end,而且沒有 tool_calls —— 不攔的話那段輸出會被當成答案送出
@@ -500,14 +543,32 @@ class CourseLangGraph:
                     else:
                         yield _progress("thinking", progress.thinking_text(brain_calls))
                     brain_calls += 1
+                    if gate is not None and gate.started:
+                        yield _RETRACT   # 上一次呼叫沒有正常結束(沒有 on_chat_model_end)就開始下一次
+                    gate = None
+                    if STREAM_ANSWER:
+                        gate = await self._answer_gate(config, turn_outputs, text)
+                    continue
+                if kind == "on_chat_model_stream" and is_brain:
+                    if gate is not None:
+                        chunk = (event.get("data") or {}).get("chunk")
+                        # 先轉繁體再進閘門:最終答案在 _finalize_answer 開頭也是先轉,閘門的 V3、grounding 要看同一份字
+                        # (to_traditional 逐字,分段轉換等於整段轉換)
+                        delta = gate.feed(to_traditional(_content_text(getattr(chunk, "content", "")))[0])
+                        if delta:
+                            yield {"type": "answer_delta", "text": delta}
                     continue
                 if kind == "on_chat_model_end" and is_brain:
                     first_brain_done = True
                     stats.setdefault("first_llm_at", time.monotonic())
                     msg = (event.get("data") or {}).get("output")
+                    if gate is not None and gate.started and getattr(msg, "tool_calls", None):
+                        yield _RETRACT   # 送出的草稿其實是工具呼叫前的說明
+                    gate = None
                     if getattr(msg, "tool_calls", None):
                         note = progress.note_text(getattr(msg, "content", ""), _is_tool_call_text)
-                        if note:
+                        # 原文也要過:note_text 會把標點改成全形、收空白,改過的字可能比對不到 prompt
+                        if note and _shown(note) and _shown(_content_text(getattr(msg, "content", ""))):
                             yield _progress("note", note)
                 if kind == "on_chat_model_end":
                     # 只送「最終答案」那一則。ReAct 迴圈裡每一次 LLM 呼叫都會產生文字,
@@ -567,18 +628,18 @@ class CourseLangGraph:
                         logger.warning("progress line skipped (bug, %s) for %s", type(e).__name__, name)
                         line = labels.get(name)
                     tool_calls += 1
-                    if line:
+                    if line and _shown(line) and _shown(_args_text(event.get("data"))):
                         # course:前端的等待語可以說在翻課程資料;其他工具(Moodle、修課紀錄…)用中性的句子
                         yield {**_progress("tool", line), "course": name in progress.COURSE_TOOLS}
                 elif kind == "on_custom_event" and event.get("name") == PLAN_EVENT:
                     # 規劃器讀完句子、檢索之前:「正在找星期三下午的機器學習相關的課」
                     text_ = (event.get("data") or {}).get("text")
-                    if isinstance(text_, str) and text_:
+                    if isinstance(text_, str) and text_ and _shown(text_):
                         yield {**_progress("tool", text_), "course": True}
                 elif kind == "on_custom_event" and event.get("name") == SEARCH_EVENT:
                     # retrieve_tool 檢索完、回傳之前送的篩選過程(tools/search_progress.py)
                     data = event.get("data")
-                    if isinstance(data, dict):
+                    if isinstance(data, dict) and _shown_all(data):
                         yield {"type": "search", **data}
                 elif kind == "on_tool_end" and event.get("name") == retrieve_tool.name:
                     # 側通道:候選課程直接取自工具輸出,不經 LLM 轉述,前端據此畫
@@ -623,6 +684,53 @@ class CourseLangGraph:
                 # 要等 graph 跑完:最終那則 AI 訊息在 on_chat_model_end 時還沒寫進 checkpointer。
                 # 客戶端斷線或整體逾時(generator 被關掉或取消)時也要寫回,shield 讓寫回不被取消打斷。
                 await asyncio.shield(self._astore_validated_answer(config, *stored))
+
+_RETRACT = {"type": "answer_retract"}
+
+
+def _args_text(data: object) -> str:
+    """工具參數的原文(進度句會把它們放進「」),給 _shown 檢查。"""
+    args = (data or {}).get("input") if isinstance(data, dict) else None
+    try:
+        return json.dumps(args, ensure_ascii=False) if args is not None else ""
+    except (TypeError, ValueError):
+        return str(args)
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, (list, tuple)):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+def _shown_all(data: object) -> bool:
+    """篩選過程(search 事件)的條件來自規劃器,規劃器讀的是模型寫的查詢句:每個字串與全部接起來都要過 V3。"""
+    texts = _strings(data)
+    return all(_shown(t) for t in texts) and _shown("\n".join(texts))
+
+
+def _shown(text: str) -> bool:
+    """進度句裡有模型寫的字(工具前的說明、工具參數),送出前跟最終答案一樣過 V3;檢查不在就不送。"""
+    from agents.output_checks import prompt_leak_check
+
+    check = prompt_leak_check()
+    try:
+        # 原文與轉成繁體的都要過:模型用簡體字照抄 prompt 時,原文比對不到
+        return check is not None and check(text)[0] and check(to_traditional(text)[0])[0]
+    except Exception:  # noqa: BLE001 - 檢查出錯就不送這一句,答案不受影響
+        return False
+
+
+def _content_text(content: object) -> str:
+    """chunk 或訊息的 content:字串,或部分 provider 給的結構化清單。"""
+    if isinstance(content, list):
+        return "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+    return content if isinstance(content, str) else ""
+
 
 def _progress(stage: str, text: str) -> dict:
     return {"type": "progress", "stage": stage, "text": text}

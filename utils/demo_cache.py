@@ -12,7 +12,8 @@ Recording: a listed question without an entry runs as usual, and is recorded whe
 the directory. The deployed app mounts it read-only and only replays; `python -m ops.demo_cache rebuild`
 records in a one-off process with the directory writable (-all: the nccu-demo-cache service). An entry is
 saved only when the answer ended normally: no error event, no validation event (corrected or replaced
-answers are not shown to every visitor), and not the empty-answer fallback.
+answers are not shown to every visitor), and not the empty-answer fallback. Draft events (answer_delta,
+answer_retract, sent while STREAM_ANSWER=on) are not recorded: only the final answer, which passed the full L3.
 
 Each entry holds the conversation state of the recorded turn too (the checkpointer's messages, tool results
 included). A hit writes it into the session's thread, so a follow-up question reads the same context as
@@ -43,6 +44,11 @@ logger = logging.getLogger(__name__)
 QUESTIONS_FILE = Path(__file__).resolve().parent.parent / "ops" / "demo_questions.txt"
 REPLAY_SEC = 4.0
 END_EVENT = f"data: {json.dumps({'data': 'SPECIAL_END_TOKEN'})}\n\n"
+# Not part of a recording: per-request events, and the drafts of a streamed answer (the recording keeps only
+# the final answer; replay() rebuilds the drafts from it when STREAM_ANSWER is on).
+_NOT_RECORDED = ("meta", "queue", "answer_delta", "answer_retract")
+# A replayed answer is shown as at most this many draft pieces (whole lines) before the final answer.
+REPLAY_DRAFT_PIECES = 6
 _TRAILING = "？?。！!．.～~"
 _SPACE = re.compile(r"\s+")
 
@@ -98,7 +104,7 @@ class Recorder:
 
     def observe(self, event: str) -> None:
         payload = _payload(event)
-        if payload is None or payload.get("type") in ("meta", "queue") or payload.get("data") == "SPECIAL_END_TOKEN":
+        if payload is None or payload.get("type") in _NOT_RECORDED or payload.get("data") == "SPECIAL_END_TOKEN":
             return
         if payload.get("error"):
             self.rejected = self.rejected or "error"
@@ -137,8 +143,9 @@ class Recorder:
 class DemoCache:
     def __init__(self, directory: str | Path, enabled: bool, questions: list[str] | None = None,
                  data_key: Callable[[], str] = release_data_key, replay_sec: float = REPLAY_SEC,
-                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep):
+                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep, stream_answer: bool = False):
         self.dir, self.enabled = Path(directory), enabled
+        self.stream_answer = stream_answer
         self.questions = read_questions() if questions is None else list(questions)
         self._normalized = {normalize(q): i for i, q in enumerate(self.questions)}
         self._data_key_fn, self._data_key = data_key, None
@@ -247,9 +254,32 @@ class DemoCache:
                                              "demo_hits": self.hits})
         events = entry.get("events") or []
         for gap, ev in zip(self.gaps([float(e.get("t", 0)) for e in events]), events):
-            await self.sleep(gap)
+            pieces = self._drafts(ev["data"]) if self.stream_answer else []
+            # The answer's share of the time is spread over its drafts, like a live streamed answer
+            for piece in pieces:
+                await self.sleep(gap / (len(pieces) + 1))
+                yield f"data: {json.dumps({'type': 'answer_delta', 'text': piece}, ensure_ascii=False)}\n\n"
+            await self.sleep(gap / (len(pieces) + 1) if pieces else gap)
             yield f"data: {ev['data']}\n\n"
         yield END_EVENT
+
+    @staticmethod
+    def _drafts(data: str) -> list[str]:
+        """The final answer as whole-line draft pieces; other events give none.
+
+        The pieces are cut from an answer that already passed the full L3 when it was recorded, so they show
+        nothing the final answer does not. The last line stays out: the final event replaces the draft anyway.
+        """
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            return []
+        text = payload.get("data") if isinstance(payload, dict) and not payload.get("type") else None
+        if not isinstance(text, str) or payload.get("error") or "\n" not in text:
+            return []
+        lines = text.splitlines(keepends=True)[:-1]
+        size = max(1, -(-len(lines) // REPLAY_DRAFT_PIECES))   # ceil: at most REPLAY_DRAFT_PIECES pieces
+        return ["".join(lines[i:i + size]) for i in range(0, len(lines), size)]
 
     def status(self) -> dict:
         """For /api/health: no questions, only counts and the key."""
@@ -272,5 +302,5 @@ def get_cache() -> DemoCache:
     if _cache is None:
         import paths as P
 
-        _cache = DemoCache(P.DEMO_CACHE_DIR, P.DEMO_CACHE)
+        _cache = DemoCache(P.DEMO_CACHE_DIR, P.DEMO_CACHE, stream_answer=P.STREAM_ANSWER)
     return _cache

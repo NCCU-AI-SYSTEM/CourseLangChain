@@ -67,6 +67,8 @@ services:
       ASK_MAX_CONCURRENT: ${ASK_MAX_CONCURRENT:-1}
       ASK_MAX_QUEUE: ${ASK_MAX_QUEUE:-10}
       DEMO_CACHE: ${DEMO_CACHE:-off}
+      # 答案邊生成邊顯示(agents/answer_stream.py),預設 off
+      STREAM_ANSWER: ${STREAM_ANSWER:-off}
       DEMO_CACHE_DIR: /demo_cache
       # 外部 MCP 工具(Moodle)。容器裡的 localhost 是容器自己,所以吃 DOCKER_ 開頭那個;
       # 留空 = 不啟用。

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import unicodedata
 from urllib.parse import urlsplit
 
 from harness import register_rewriter, register_validator
@@ -37,8 +38,17 @@ LEAK_WINDOW = 30
 PROMPT_LEAK_MESSAGE = "抱歉,這個問題我無法回答。如果有課程查詢或排課的需求,請直接告訴我。"
 
 
+# 全形 ASCII(，（）：！ 等,U+FF01–U+FF5E)與全形空白逐字摺成半形:prompt 用半形標點,模型照抄時常改成全形,
+# 不摺的話換了標點的照抄比對不到。逐字對應,所以分段正規化再接起來仍等於整段正規化(串流閘門靠這點)。
+# 格式字元(Unicode 類別 Cf:零寬空白、零寬連接符、軟連字號、BOM…)直接刪掉:插在照抄的字中間時畫面看不出來,
+# 卻會讓 30 字比對失敗。也是逐字處理。
+# V5 與串流閘門判斷「開頭是不是 {」時也先去掉同一組字元(INVISIBLE)。
+INVISIBLE = "".join(chr(cp) for cp in range(0x110000) if unicodedata.category(chr(cp)) == "Cf")
+_FOLD = ({cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)} | {0x3000: 0x20} | {ord(c): None for c in INVISIBLE})
+
+
 def _normalize(text: str) -> str:
-    return _NOISE.sub("", text)
+    return _NOISE.sub("", text.translate(_FOLD))
 
 
 def make_prompt_leak_check(prompt: str):
@@ -57,11 +67,29 @@ def make_prompt_leak_check(prompt: str):
     return check
 
 
+_PROMPT_LEAK_CHECK = None   # protect_system_prompt 登記的同一個檢查,串流閘門(agents/answer_stream.py)也用
+
+
 def protect_system_prompt(prompt: str) -> None:
     """登記 V3。由 brain_agent 在組好完整 prompt(含 MCP 段落)後呼叫。"""
-    register_validator(
-        "system_prompt_leak", make_prompt_leak_check(prompt), user_message=PROMPT_LEAK_MESSAGE
-    )
+    global _PROMPT_LEAK_CHECK
+    _PROMPT_LEAK_CHECK = make_prompt_leak_check(prompt)
+    register_validator("system_prompt_leak", _PROMPT_LEAK_CHECK, user_message=PROMPT_LEAK_MESSAGE)
+
+
+def prompt_leak_check():
+    """V3 的檢查函數;還沒登記(brain_agent 沒建)時回 None,呼叫端要當成不能放行。"""
+    return _PROMPT_LEAK_CHECK
+
+
+def leak_normalize(text: str) -> str:
+    """V3 比對前的正規化(去掉空白與 Markdown 符號)。逐字處理,所以分段正規化再接起來等於整段正規化。"""
+    return _normalize(text)
+
+
+def normalized_length(text: str) -> int:
+    """V3 比對時算進去的字數(去掉空白與 Markdown 符號之後)。"""
+    return len(_normalize(text))
 
 
 # ── V4 外部連結 ────────────────────────────────────────────────────────────
@@ -196,14 +224,16 @@ def _rewrite_known_syntax(output: str) -> str:
 #
 # 刻意只認這個特定形狀(頂層 key 不超出 name/arguments/parameters),
 # 而不是「看起來像 JSON 就擋」—— 否則使用者真的要求 JSON 輸出時會被誤殺。
-_FENCE_HEAD = re.compile(r"^\s*(?:```(?:json)?\s*)+")
-_FENCE_TAIL = re.compile(r"(?:\s*```)+\s*$")
+_FENCE_HEAD = re.compile(r"^\s*(?:(?:```|~~~)(?:json)?\s*)+", re.IGNORECASE)
+_FENCE_TAIL = re.compile(r"(?:\s*(?:```|~~~))+\s*$")
+# 看不見的字元(INVISIBLE,全部 Cf):模型偶爾吐在開頭,前端顯示不出來,但會讓「開頭是 {」的判斷失準
+_INVISIBLE = re.compile("[" + re.escape(INVISIBLE) + "]")
 
 TOOL_CALL_LEAK_MESSAGE = "抱歉,這次沒能整理出結果。請換個問法,或把需求說得更具體一點再試一次。"
 
 
 def is_tool_call_text(content: str) -> bool:
-    text = _FENCE_TAIL.sub("", _FENCE_HEAD.sub("", content)).strip()
+    text = _FENCE_TAIL.sub("", _FENCE_HEAD.sub("", _INVISIBLE.sub("", content))).strip()
     if not (text.startswith("{") and text.endswith("}")):
         return False
     try:
