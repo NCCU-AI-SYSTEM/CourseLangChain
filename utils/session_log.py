@@ -230,11 +230,11 @@ class SessionStore:
                 if a not in ASSISTANTS or not key or (assistant and a != assistant):
                     continue
                 g = groups.setdefault((a, key), {"assistant": a, "session": key, "day": d, "turns": 0,
-                                                 "first_question": "", "started": rec.get("ts"),
+                                                 "first_question": _clip(rec.get("question"), 200), "started": rec.get("ts"),
                                                  "last": rec.get("ts"), "total_ms": 0, "personal": False})
                 g["turns"] += 1
                 ts = rec.get("ts") or 0
-                if ts <= (g["started"] or ts):
+                if g["turns"] > 1 and ts < (g["started"] or 0):   # files are in time order; ties keep the first
                     g["started"], g["first_question"] = ts, _clip(rec.get("question"), 200)
                 g["last"] = max(g["last"] or 0, ts)
                 g["total_ms"] += int(rec.get("total_ms") or 0)

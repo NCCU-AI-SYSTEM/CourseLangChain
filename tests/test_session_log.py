@@ -234,6 +234,14 @@ def test_assistant_turn_round_trip_through_admin():
         assert c.get("/api/admin/sessions/game/../etc", headers=h).status_code == 404
 
 
+def test_first_question_is_the_first_turn_even_within_the_same_second():
+    with tempfile.TemporaryDirectory() as tmp:
+        store = session_log.SessionStore(Path(tmp), 30, today=lambda: dt.date(2026, 12, 14))
+        for q in ("第一題", "第二題"):
+            store.append({"assistant": "course", "session": "a" * 16, "ts": 100.0, "question": q})
+        assert store.sessions()[0]["first_question"] == "第一題"
+
+
 def test_assistant_endpoint_refuses_bad_shapes():
     with _Env():
         c = _client()
