@@ -32,7 +32,7 @@ SESSION_MAX = 5
 IP_WINDOW_SEC = 600
 IP_MAX = 10
 GLOBAL_WINDOW_SEC = 300
-GLOBAL_MAX = 40
+GLOBAL_MAX = 60
 ADMIN_FAIL_WINDOW_SEC = 300
 ADMIN_FAIL_MAX = 10
 
@@ -53,51 +53,81 @@ def store_path() -> Path:
 
 
 def valid_session_id(session_id: str | None) -> bool:
-    return bool(session_id) and bool(_SESSION_RE.match(session_id or ""))
+    return bool(session_id) and bool(_SESSION_RE.fullmatch(session_id or ""))
+
+
+_SALT = os.urandom(16)   # 每次啟動不同：log 裡的雜湊只用來看同一人，不能離線還原 IP
 
 
 def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha256(_SALT + value.encode("utf-8")).hexdigest()[:12]
 
 
 # ── 內容過濾 ─────────────────────────────────────────────────────────────────
 
 _URL_RE = re.compile(
-    r"(https?:|ftp:|www\s*\.|//\w|"
-    r"\b[a-z0-9\-]+\s*(\.|。|．|dot)\s*(com|net|org|edu|gov|io|tw|cn|me|co|cc|xyz|top|info|link|ly|gl|app|dev|ai|jp|kr|ru)\b|"
+    r"(https?:|ftp:|www\s*\.|"
+    r"\b[a-z0-9\-]+\s*(\.|。|．|dot)\s*(com|net|org|edu|gov|io|tw|cn|co|cc|xyz|top|info|link|ly|gl|app|dev|ai|jp|kr|ru)\b|"
     r"line\.me|t\.me|bit\.ly)",
     re.IGNORECASE,
 )
 _ATTACK_RE = re.compile(
-    r"(<\s*/?\s*[a-z!]|javascript\s*:|data\s*:\s*text|on(error|load|click|mouseover)\s*=|"
+    r"(<\s*/?\s*[a-z!?]|javascript\s*:|data\s*:\s*text|on(error|load|click|mouseover)\s*=|"
     r"union\s+select|drop\s+table|insert\s+into|or\s+1\s*=\s*1|;\s*--|\$\{|\{\{|&#|&lt|&gt|"
-    r"\.\./|etc/passwd|<\?php|eval\s*\(|document\.|window\.|alert\s*\()",
+    r"\.\./|etc/passwd|<\?php|eval\s*\(|alert\s*\()",
     re.IGNORECASE,
 )
-# 先正規化（全形轉半形、小寫、去掉空白與標點）再比對，所以 f u c k、fu.ck 也擋得到
-_BAD_WORDS = (
-    # 中文
-    "幹你", "幹妳", "幹他", "幹死", "幹爆", "靠北", "靠杯", "靠腰", "操你", "操妳", "肏", "他媽", "她媽", "他馬", "媽的",
-    "三小", "啥小", "白癡", "白痴", "智障", "腦殘", "低能", "去死", "死全家", "死一死", "王八", "婊", "雞掰", "機掰", "雞巴",
-    "機八", "屌", "懶叫", "老二", "賤人", "賤貨", "垃圾人", "廢物", "畜生", "混蛋", "狗屎", "屁眼", "幹林", "干你", "肏你",
-    "殺了你", "殺光", "殺人", "炸彈", "炸學校", "恐怖攻擊", "自殺", "強姦", "強暴", "約砲", "做愛", "色情", "援交", "賭博",
-    "詐騙", "毒品", "支那", "死肥豬", "俗辣", "北七", "87", "ㄍㄢ", "ㄈㄏ", "gg",
-    # 英文
-    "fuck", "fuk", "shit", "bitch", "asshole", "dick", "cunt", "pussy", "slut", "whore", "nigger", "nigga", "faggot", "fag",
-    "retard", "bastard", "motherf", "wtf", "stfu", "kys", "killyourself", "kill you", "porn", "sex", "rape", "nazi", "hitler",
-    "suicide", "bomb", "terror", "idiot", "stupid", "moron", "damn", "crap", "piss", "cock", "tits", "boob",
+# 中文：去掉空白與標點後用子字串比對（所以 他 媽 的、他.媽.的 也擋得到）。含簡體。
+_ZH_WORDS = (
+    "幹你", "幹妳", "幹他", "幹死", "幹爆", "幹林", "干你", "靠北", "靠杯", "靠腰", "操你", "操妳", "草你", "草泥馬", "草泥马",
+    "肏你", "他媽的", "她媽的", "他妈的", "她妈的", "媽的", "妈的", "三小", "啥小", "白癡", "白痴", "智障", "腦殘", "脑残", "低能兒",
+    "去死", "死全家", "王八", "雞掰", "機掰", "雞巴", "机掰", "鸡巴", "機八", "賤人", "賤貨", "贱人", "贱货", "畜生", "混蛋", "狗屎",
+    "屁眼", "傻逼", "傻屄", "殺了你", "杀了你", "殺光", "杀光", "炸彈", "炸弹", "恐怖攻擊", "恐怖攻击", "強姦", "强奸", "強暴", "强暴",
+    "約砲", "约炮", "做愛", "做爱", "色情", "援交", "支那", "死肥豬", "北七", "nmsl", "ㄍㄢ", "ㄈㄏ", "艹你", "操你妈", "操你媽",
 )
-# 太短、容易誤傷正常詞的字串只在「整則留言去掉標點後恰好等於它」時才擋
-_EXACT_ONLY = {"gg", "87", "sex", "dick", "cock", "tits", "boob", "damn", "crap", "piss", "bomb", "fag", "wtf", "屌", "婊", "肏"}
+# 英文：容易誤傷正常詞，只在「整個單字相同」時才擋。字母重複與常見字形替換（f*ck、sh1t、Cyrillic 同形字）先處理過
+_EN_TOKENS = {
+    "fck", "fuk", "fvck", "phuck", "fuc", "shit", "bitch", "bitches", "dick", "cunt", "pussy", "slut", "whore", "nigger", "nigga",
+    "faggot", "fag", "retard", "retarded", "bastard", "wtf", "stfu", "kys", "cnm", "porn", "rape", "nazi", "hitler", "suicide",
+    "bomb", "terrorist", "idiot", "stupid", "moron", "damn", "crap", "piss", "cock", "tits", "sex", "fuck", "fucker", "fucking",
+    "asshole", "ass", "gg", "87", "nmsl",
+}
+# 長而不易誤傷的英文髒話：去掉空白標點後用子字串比對（f u c k、fu.ck）
+_EN_SUBSTR = ("fuck", "shit", "bitch", "asshole", "cunt", "nigger", "faggot", "motherf", "killyourself", "phuck")
+_ZH_EXACT = {"屌", "婊", "肏", "87"}
+_LOOKALIKE = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d", "һ": "h",
+    "ο": "o", "ν": "v", "ι": "i", "α": "a", "ε": "e",
+})
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "$": "s", "@": "a", "!": "i", "|": "i"})
 _STRIP_RE = re.compile(r"[\s\W_]+", re.UNICODE)
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f​-‏‪-‮⁠﻿]")
+_CONTROL_RE = re.compile(
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f"
+    "\u3164\ufe00-\ufe0f\ufeff\U000e0000-\U000e007f]"
+)
+_MARK_LIMIT = 2
+
+
+def _dedup(value: str) -> str:
+    return re.sub(r"(.)\1+", r"\1", value)
 
 
 def clean(value: str | None) -> str:
-    """去控制字元與零寬字元，換行與連續空白併成一個空格，前後去空白。"""
+    """去控制字元與零寬字元、孤立的 surrogate，換行與連續空白併成一個空格，連續超過 2 個的組合記號只留 2 個，前後去空白。"""
     text = unicodedata.normalize("NFKC", value or "")
+    text = text.encode("utf-8", "ignore").decode("utf-8")
     text = _CONTROL_RE.sub("", text)
-    return re.sub(r"\s+", " ", text).strip()
+    out: list[str] = []
+    marks = 0
+    for ch in text:
+        if unicodedata.category(ch) in ("Mn", "Me"):
+            marks += 1
+            if marks > _MARK_LIMIT:
+                continue
+        else:
+            marks = 0
+        out.append(ch)
+    return re.sub(r"\s+", " ", "".join(out)).strip()
 
 
 def is_blocked(text: str) -> bool:
@@ -106,14 +136,23 @@ def is_blocked(text: str) -> bool:
         return False
     if _URL_RE.search(text) or _ATTACK_RE.search(text):
         return True
-    squashed = _STRIP_RE.sub("", text.lower())
+    lowered = text.lower().translate(_LOOKALIKE)
+    squashed = _STRIP_RE.sub("", lowered)
     if not squashed:
         return False
-    for word in _BAD_WORDS:
-        if word in _EXACT_ONLY:
-            if squashed == word:
+    if squashed in _ZH_EXACT or any(w in squashed for w in _ZH_WORDS):
+        return True
+    for variant in (lowered, lowered.translate(_LEET)):
+        flat = _STRIP_RE.sub("", variant)
+        flat_dedup = _dedup(flat)
+        if any(w in flat or _dedup(w) in flat_dedup for w in _EN_SUBSTR):
+            return True
+        tokens = re.findall(r"[a-z0-9]+", variant)
+        for tok in tokens:
+            if tok in _EN_TOKENS or _dedup(tok) in _EN_TOKENS:
                 return True
-        elif word in squashed:
+        # 星號與符號被當成分隔：f*ck、s.h.i.t 這種拆開的字，整則去掉符號後若剛好等於髒字也擋
+        if flat in _EN_TOKENS or flat_dedup in _EN_TOKENS:
             return True
     return False
 
@@ -125,9 +164,16 @@ def _is_public(addr: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | Non
         ip = ipaddress.ip_address(addr.strip())
     except ValueError:
         return None
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_reserved:
+    if not ip.is_global:   # 內網、loopback、CGNAT（100.64/10，Tailscale 也在這裡）、保留位址都不算
         return None
     return ip
+
+
+def _bucket(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
+    """IPv6 用戶通常拿到整個 /64，換位址不該換額度，所以以 /64 當一個來源。"""
+    if isinstance(ip, ipaddress.IPv6Address):
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address) + "/64"
+    return str(ip)
 
 
 def client_ip(headers, peer: str | None = None) -> str | None:
@@ -139,9 +185,9 @@ def client_ip(headers, peer: str | None = None) -> str | None:
     for part in reversed(forwarded):
         ip = _is_public(part)
         if ip is not None:
-            return str(ip)
+            return _bucket(ip)
     real = _is_public(headers.get("x-real-ip") or "")
-    return str(real) if real is not None else None
+    return _bucket(real) if real is not None else None
 
 
 # ── 限頻 ─────────────────────────────────────────────────────────────────────
@@ -161,6 +207,7 @@ class Limiter:
         self.ips: dict[str, deque[float]] = {}
         self.everyone: deque[float] = deque()
         self.admin_fails: dict[str, deque[float]] = {}
+        self.admin_lock = threading.Lock()
 
     @staticmethod
     def _trim(q: deque[float], now: float, window: float) -> None:
@@ -168,13 +215,15 @@ class Limiter:
             q.popleft()
 
     def check_post(self, session_id: str, ip: str | None) -> None:
+        """session 與 IP 的嘗試都算次數（被過濾擋下也算）；全站上限只算寫進去的（record_success），
+        所以少數人亂送被擋的內容打不滿全站額度。"""
         now = self.clock()
         stamps = self.sessions.get(session_id, [])
         if stamps and now - stamps[-1] < SESSION_INTERVAL_SEC:
             raise RateLimited("留言太頻繁，請稍後再試")
         if len(stamps) >= SESSION_MAX:
             raise RateLimited("這個裝置的留言次數已達上限")
-        ip_q = self.ips.setdefault(ip, deque()) if ip else None
+        ip_q = self.ips.get(ip) if ip else None
         if ip_q is not None:
             self._trim(ip_q, now, IP_WINDOW_SEC)
             if len(ip_q) >= IP_MAX:
@@ -182,38 +231,42 @@ class Limiter:
         self._trim(self.everyone, now, GLOBAL_WINDOW_SEC)
         if len(self.everyone) >= GLOBAL_MAX:
             raise RateLimited("現在留言的人很多，請稍後再試")
-        # 通過檢查就記一次（之後被過濾擋下也算）
         self.sessions[session_id] = [*stamps, now]
-        if ip_q is not None:
-            ip_q.append(now)
-        self.everyone.append(now)
+        if ip:
+            self.ips.setdefault(ip, deque()).append(now)
         self._prune(now)
 
+    def record_success(self) -> None:
+        self.everyone.append(self.clock())
+
     def _prune(self, now: float) -> None:
-        if len(self.ips) > 5000:
+        if len(self.ips) > 2000:
             for key in [k for k, q in self.ips.items() if not q or now - q[-1] > IP_WINDOW_SEC]:
                 del self.ips[key]
-        if len(self.sessions) > 20000:
+        if len(self.sessions) > 5000:
             self.sessions = {k: v for k, v in self.sessions.items() if v and now - v[-1] < 3600}
 
     def admin_blocked(self, ip: str | None) -> bool:
-        now = self.clock()
-        q = self.admin_fails.get(ip) if ip else None
-        if not q:
+        if not ip:
             return False
-        self._trim(q, now, ADMIN_FAIL_WINDOW_SEC)
-        return len(q) >= ADMIN_FAIL_MAX
+        with self.admin_lock:
+            q = self.admin_fails.get(ip)
+            if not q:
+                return False
+            self._trim(q, self.clock(), ADMIN_FAIL_WINDOW_SEC)
+            return len(q) >= ADMIN_FAIL_MAX
 
     def admin_fail(self, ip: str | None) -> None:
         if not ip:   # 來源不明時不鎖：token 是 48 位十六進位，暴力猜不現實，鎖了反而擋到自己人
             return
-        now = self.clock()
-        q = self.admin_fails.setdefault(ip, deque())
-        self._trim(q, now, ADMIN_FAIL_WINDOW_SEC)
-        q.append(now)
-        if len(self.admin_fails) > 2000:
-            for key in [k for k, v in self.admin_fails.items() if not v or now - v[-1] > ADMIN_FAIL_WINDOW_SEC]:
-                del self.admin_fails[key]
+        with self.admin_lock:
+            now = self.clock()
+            q = self.admin_fails.setdefault(ip, deque())
+            self._trim(q, now, ADMIN_FAIL_WINDOW_SEC)
+            q.append(now)
+            if len(self.admin_fails) > 2000:
+                for key in [k for k, v in self.admin_fails.items() if not v or now - v[-1] > ADMIN_FAIL_WINDOW_SEC]:
+                    del self.admin_fails[key]
 
 
 # ── 儲存 ─────────────────────────────────────────────────────────────────────
@@ -249,15 +302,17 @@ class Store:
     def _load(self) -> None:
         if self._loaded:
             return
-        self._loaded = True
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            raw = self.path.read_bytes()
         except FileNotFoundError:
+            self._loaded = True
             return
         except OSError as e:
+            # 讀不到就下次再試；先別當成空的，否則新留言 id 會從 1 重來
             logger.error("guestbook: cannot read store (%s)", type(e).__name__)
-            return
-        for line in lines:
+            raise StoreError() from e
+        self._loaded = True
+        for line in raw.decode("utf-8", errors="replace").splitlines():
             try:
                 rec = json.loads(line)
                 if rec.get("t") == "msg":
@@ -266,14 +321,20 @@ class Store:
                     old = self.entries.get(int(rec["id"]))
                     if old is not None:
                         self.entries[old.id] = Entry(old.id, old.ts, old.nick, old.text, bool(rec["hidden"]))
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, AttributeError):
                 continue
 
     def _append(self, rec: dict) -> None:
+        line = json.dumps(rec, ensure_ascii=True) + "\n"   # ensure_ascii：檔案裡只有 ASCII，半行截斷不會切到多位元組字元
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            with self.path.open("a+b") as f:
+                size = f.seek(0, os.SEEK_END)
+                if size:
+                    f.seek(size - 1)
+                    if f.read(1) != b"\n":   # 上次寫到一半：先補換行，新紀錄才不會黏在壞行後面
+                        f.write(b"\n")
+                f.write(line.encode("ascii"))
         except OSError as e:
             logger.error("guestbook: cannot write store (%s)", type(e).__name__)
             raise StoreError() from e
@@ -283,6 +344,7 @@ class Store:
             self._load()
             if len(self.entries) >= STORE_MAX:
                 raise RateLimited("留言板已滿")
+            self.limiter.record_success()
             entry = Entry(max(self.entries, default=0) + 1, int(self.clock()), nick, text)
             self._append({"t": "msg", "id": entry.id, "ts": entry.ts, "nick": nick, "text": text,
                           "session": _digest(session_id), "ip": _digest(ip or "-")})

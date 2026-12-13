@@ -1,6 +1,6 @@
 """專題展留言板的 HTTP 介面（GUESTBOOK=on 才有；off 時全部 404）。
 
-移除：刪掉這個檔案、utils/guestbook.py、tests/test_guestbook.py，以及 app.py 裡的 include_router 兩行。
+移除：刪掉這個檔案、utils/guestbook.py、tests/test_guestbook.py，以及 app.py 裡的 mount_guestbook 兩行。
 """
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ import hmac
 import logging
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from utils import guestbook as gb
 
@@ -32,22 +32,23 @@ def _peer(request: Request) -> str | None:
 def require_admin(request: Request) -> None:
     """X-Admin-Token 對 env ADMIN_TOKEN。ADMIN_TOKEN 沒設一律 403；同一 IP 失敗太多次回 429。
     之後可換成 utils/admin_auth.require_admin（admin 那邊的同規格版本）。"""
-    store = gb.get_store()
-    ip = gb.client_ip(request.headers, _peer(request))
-    if store.limiter.admin_blocked(ip):
-        raise HTTPException(status_code=429, detail="Too Many Requests")
     expected = os.getenv("ADMIN_TOKEN", "")
     given = request.headers.get("x-admin-token", "")
-    if not expected or not hmac.compare_digest(expected.encode(), given.encode()):
-        store.limiter.admin_fail(ip)
-        raise HTTPException(status_code=403, detail="Forbidden")
+    if expected and hmac.compare_digest(expected.encode(), given.encode("utf-8", "ignore")):
+        return   # 正確的 token 永遠放行：展場同一個出口 IP 的人亂猜，不能把管理員鎖在外面
+    limiter = gb.get_store().limiter
+    ip = gb.client_ip(request.headers, _peer(request))
+    if limiter.admin_blocked(ip):
+        raise HTTPException(status_code=429, detail="Too Many Requests")
+    limiter.admin_fail(ip)
+    raise HTTPException(status_code=403, detail="Forbidden")
 
 
 class Post(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    nick: str | None = None
-    text: str = ""
-    session_id: str | None = None
+    nick: str | None = Field(default=None, max_length=100)
+    text: str = Field(default="", max_length=300)
+    session_id: str | None = Field(default=None, max_length=100)
 
 
 def _json(payload: dict, status: int = 200) -> JSONResponse:
@@ -56,7 +57,10 @@ def _json(payload: dict, status: int = 200) -> JSONResponse:
 
 @router.get("")
 def list_messages():
-    return _json({"items": [e.public() for e in gb.get_store().visible()]})
+    try:
+        return _json({"items": [e.public() for e in gb.get_store().visible()]})
+    except gb.StoreError:
+        return _json({"detail": "暫時無法讀取"}, 503)
 
 
 @router.post("")
@@ -75,6 +79,8 @@ def post_message(body: Post, request: Request):
         store.check_post(body.session_id, ip)
     except gb.RateLimited as e:
         return _json({"detail": e.message}, 429)
+    except gb.StoreError:
+        return _json({"detail": "留言暫時無法儲存，請稍後再試"}, 503)
     if gb.is_blocked(text) or gb.is_blocked(nick):
         return _json({"detail": gb.BLOCKED_MESSAGE}, 400)
     try:
@@ -88,14 +94,17 @@ def post_message(body: Post, request: Request):
 
 @router.get("/admin", dependencies=[Depends(require_admin)])
 def list_all(limit: int = Query(200, ge=1, le=1000)):
-    return _json({"items": [e.admin() for e in gb.get_store().all(limit)]})
+    try:
+        return _json({"items": [e.admin() for e in gb.get_store().all(limit)]})
+    except gb.StoreError:
+        return _json({"detail": "暫時無法讀取"}, 503)
 
 
 def _set_hidden(entry_id: int, hidden: bool):
     try:
         entry = gb.get_store().set_hidden(entry_id, hidden)
     except gb.StoreError:
-        return _json({"detail": "無法儲存"}, 503)
+        return _json({"detail": "暫時無法儲存"}, 503)
     if entry is None:
         raise HTTPException(status_code=404, detail="Not Found")
     return _json({"id": entry.id, "hidden": entry.hidden})
@@ -109,3 +118,9 @@ def hide(entry_id: int):
 @router.post("/{entry_id}/unhide", dependencies=[Depends(require_admin)])
 def unhide(entry_id: int):
     return _set_hidden(entry_id, False)
+
+
+def mount(app: FastAPI) -> None:
+    """GUESTBOOK=on 時才掛上路由。off 時連路由都沒有，任何請求（含壞掉的 JSON）都是一般的 404。"""
+    if gb.enabled():
+        app.include_router(router)

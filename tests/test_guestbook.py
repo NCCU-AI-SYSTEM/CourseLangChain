@@ -84,7 +84,7 @@ def test_length_and_required():
 def test_blocked_content_returns_generic_message():
     c, clock, _ = _client()
     bad = ["看 https://evil.example", "www . evil . com", "evil.com", "<script>alert(1)</script>", "<img src=x onerror=alert(1)>",
-           "javascript:alert(1)", "f u c k you", "他 媽 的", "FUCK", "union select * from users", "幹你娘", "[x](//evil)"]
+           "javascript:alert(1)", "f u c k you", "他 媽 的", "FUCK", "union select * from users", "幹你娘", "他妈的", "草你妈", "傻逼", "fuсk", "sh1t", "f*ck", "fuuuck", "fuㅤck", "Ｆ Ｕ Ｃ Ｋ"]
     for i, text in enumerate(bad):
         clock.now += 31
         r = _post(c, text, sid=f"b{i}", ip=f"93.184.216.{i + 10}")
@@ -164,8 +164,62 @@ def test_admin_token_unset_is_always_forbidden_and_failures_lock_out():
     xff = {"X-Forwarded-For": "93.184.216.77"}
     for _ in range(gb.ADMIN_FAIL_MAX):
         c.get("/api/guestbook/admin", headers={"X-Admin-Token": "x", **xff})
-    assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": TOKEN, **xff}).status_code == 429
-    assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": TOKEN}).status_code == 200   # 來源不明不鎖
+    assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": "x", **xff}).status_code == 429
+    assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": TOKEN, **xff}).status_code == 200   # 對的 token 不會被鎖在外面
+    assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": "x"}).status_code == 403            # 來源不明不鎖
+
+
+def test_false_positives_and_odd_input():
+    c, clock, _ = _client()
+    ok = ["I read the document.", "grapes are good", "sky's the limit", "他媽媽很棒", "我是老二", "防詐騙很重要", "1//2", "GG", "好用 :)"]
+    for i, text in enumerate(ok):
+        clock.now += 31
+        r = _post(c, text, sid=f"f{i}", ip=f"93.184.217.{i}")
+        assert (r.status_code == 200) == (text != "GG"), (text, r.json())      # 整則只有 GG 才擋
+    clock.now += 31
+    assert gb.clean("a\ud800b") == "ab"      # 孤立 surrogate 在 clean 就去掉，寫檔不會丟 UnicodeEncodeError
+    clock.now += 31
+    zombie = "Z" + "\u0300" * 56
+    r = _post(c, zombie, sid="z1", ip="93.184.217.99")
+    assert r.status_code == 200
+    assert len(c.get("/api/guestbook").json()["items"][0]["text"]) <= 3
+
+
+def test_client_ip_rejects_cgnat_and_groups_ipv6():
+    assert gb.client_ip({"x-forwarded-for": "100.64.0.5"}) is None
+    a = gb.client_ip({"x-forwarded-for": "2606:4700::1111"})
+    b = gb.client_ip({"x-forwarded-for": "2606:4700::2222"})
+    assert a == b and a.endswith("/64")
+
+
+def test_blocked_attempts_do_not_use_up_the_site_wide_limit():
+    c, clock, _ = _client()
+    for i in range(gb.GLOBAL_MAX + 5):
+        clock.now += 31
+        _post(c, "fuck", sid=f"x{i}", ip=f"93.184.218.{i % 250}")
+    clock.now += 31
+    assert _post(c, "好", sid="clean", ip="93.184.219.1").status_code == 200
+
+
+def test_truncated_store_file_loads_and_appends_on_a_new_line():
+    c, _, path = _client()
+    path.write_bytes(b'{"t":"msg","id":1,"ts":1,"nick":"a","text":"ok"}\n{"t":"msg","id":2,"ts":2,"nick":"b","text":"\xe4\xbd')
+    assert _post(c, "新的").status_code == 200
+    items = c.get("/api/guestbook").json()["items"]
+    assert [i["id"] for i in items] == [2, 1] and items[1]["text"] == "ok"
+    gb._store = None
+    assert len(c.get("/api/guestbook").json()["items"]) == 2
+
+
+def test_mount_only_when_on():
+    from routers.guestbook import mount
+    for on, code in ((False, 404), (True, 200)):
+        os.environ["GUESTBOOK"] = "on" if on else "off"
+        app = FastAPI()
+        mount(app)
+        r = TestClient(app).post("/api/guestbook", content="{bad", headers={"content-type": "application/json"})
+        assert (r.status_code == 404) == (not on), r.status_code
+    os.environ["GUESTBOOK"] = "on"
 
 
 def test_unwritable_store_gives_503_without_leaking_path():
