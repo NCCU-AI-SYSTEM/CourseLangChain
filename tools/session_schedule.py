@@ -52,15 +52,48 @@ def _fetch_course_pg(course_id: str):
         conn.close()
 
 
+# 學期清單在程序存活期間不變:資料包只會經 ops.deploy 換,換版、回滾、修復都會重建 app 容器
+# (DEPLOY_RESTART_CMD),新程序重算一次。所以第一次算完就存起來,之後不再查資料庫。
+# /api/terms 是 async 路由,以前每次請求都在事件迴圈裡跑一次全表 GROUP BY(約 160 ms),
+# 整個服務跟著停住。
+_TERMS_LOCK = threading.Lock()
+_terms: tuple[dict, ...] | None = None
+
+
+def cached_terms() -> list[dict] | None:
+    """已經算過的學期清單;還沒算過回 None。只讀記憶體,可以在事件迴圈裡直接呼叫。"""
+    cached = _terms
+    return None if cached is None else [dict(t) for t in cached]
+
+
 def available_terms() -> list[dict]:
     """回資料庫裡**實際有課程資料**的學期(新到舊),供課表面板的學期選單使用。
 
     刻意不寫死年份範圍:寫死的話使用者會選到沒有資料的學期,拿到「找不到課程代碼」
     而誤以為是 bug。目前資料包只有一個學期,所以選單只會有一個選項——這是誠實的,
     日後灌入其他學期的資料,選單自動變多、前端不必改。
+
+    第一次呼叫查資料庫(會阻塞,async 路由要放進 thread),之後回記憶體裡的那份。
+    查詢失敗不存,下次再試。每次回傳新的 list 與 dict,呼叫端改了不影響快取。
     """
-    rows = _terms_pg()
-    return [{"value": f"{y}{s}", "year": y, "semester": s, "count": n} for y, s, n in rows]
+    global _terms
+    cached = cached_terms()
+    if cached is not None:
+        return cached
+    with _TERMS_LOCK:
+        if _terms is None:
+            rows = _terms_pg()
+            _terms = tuple(
+                {"value": f"{y}{s}", "year": y, "semester": s, "count": n} for y, s, n in rows
+            )
+    return cached_terms() or []
+
+
+def reset_terms_cache() -> None:
+    """清掉學期清單的快取(測試用;正式環境靠重啟程序)。"""
+    global _terms
+    with _TERMS_LOCK:
+        _terms = None
 
 
 def _terms_pg():
