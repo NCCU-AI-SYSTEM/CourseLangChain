@@ -76,11 +76,11 @@ def _vector(text: str) -> np.ndarray:
 class _PgCon:
     """The small part of sqlite3.Connection the loader uses, over one release's course_struct schema."""
 
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, **connect_kwargs):
         import psycopg2
         import psycopg2.extras
 
-        self._conn = psycopg2.connect(dsn)
+        self._conn = psycopg2.connect(dsn, **connect_kwargs)
         self._factory = psycopg2.extras.DictCursor     # rows take both r["col"] and tuple unpacking
 
     def execute(self, sql: str, params: tuple = ()):
@@ -90,6 +90,16 @@ class _PgCon:
 
     def close(self) -> None:
         self._conn.close()
+
+
+def release_meta_pg(dsn: str) -> dict[str, str]:
+    """course_struct.meta only (semester, text hashes, model ids): one query, no catalogue or vectors."""
+    con = _PgCon(dsn, connect_timeout=5)
+    try:
+        con.execute(f"SET search_path = {SCHEMA}, public")
+        return {str(k): str(v) for k, v in con.execute("SELECT key, value FROM meta")}
+    finally:
+        con.close()
 
 
 def _tables(con) -> set[str]:
