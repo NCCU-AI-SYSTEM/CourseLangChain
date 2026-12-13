@@ -413,11 +413,13 @@ def format_results(result, engine, top_k: int) -> str:
 
 def _search(query: str, top_k: int, session_id: str, engine=None, planned=None) -> str:
     """One search, formatted. engine: the main engine by default; planned: see CourseSearch.query."""
+    from tools import search_progress
     from tools.session_profile import get_profile
 
     engine = engine if engine is not None else get_engine()
     result = engine.query(query, top_k, get_profile(session_id) if session_id else None, planned=planned)
     _log_scores(query, engine, result, top_k)
+    search_progress.emit(result, top_k)   # the progress display's funnel; never fails the search
     return format_results(result, engine, top_k)
 
 
