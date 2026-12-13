@@ -157,6 +157,67 @@ def test_replay_keeps_the_order_and_ends():
         assert cache.hits == 1
 
 
+LONG_ANSWER = "以下是星期三的課:\n\n| 課程名稱 | 時間 |\n|---|---|\n| 機器學習 | 三234 |\n| 資料庫 | 三56 |\n\n兩門不衝堂。"
+STREAMED = GOOD[:-2] + [{"type": "answer_delta", "text": "以下是星期三的課:\n\n"},
+                        {"type": "answer_retract"},
+                        {"type": "answer_delta", "text": "| 課程名稱 | 時間 |\n"},
+                        {"data": LONG_ANSWER}, GOOD[-1]]
+
+
+def test_drafts_are_not_recorded_only_the_final_answer():
+    with tempfile.TemporaryDirectory() as d:
+        cache = _cache(d)
+        assert _record(cache, STREAMED)
+        kinds = [json.loads(e["data"]).get("type", "text") for e in cache.load(QUESTIONS[1])["events"]]
+        assert kinds == ["progress", "search", "courses", "text"], kinds
+
+
+def _replay(cache) -> tuple[list[dict], list[float]]:
+    slept = []
+
+    async def sleep(s):
+        slept.append(s)
+
+    cache.sleep = sleep
+
+    async def go():
+        return [e async for e in cache.replay(cache.load(QUESTIONS[1]))]
+
+    return [json.loads(e[6:]) for e in asyncio.run(go())], slept
+
+
+def test_replay_with_stream_answer_shows_line_drafts_then_the_final_answer():
+    with tempfile.TemporaryDirectory() as d:
+        cache = _cache(d)
+        _record(cache, STREAMED)
+        cache.stream_answer = True
+        payloads, slept = _replay(cache)
+        kinds = [p.get("type", "text") for p in payloads]
+        drafts = [p["text"] for p in payloads if p.get("type") == "answer_delta"]
+        assert kinds[:3] == ["progress", "search", "courses"] and kinds[-2:] == ["text", "text"]  # answer, end
+        assert 1 <= len(drafts) <= 6 and all(t.endswith("\n") for t in drafts)
+        assert LONG_ANSWER.startswith("".join(drafts)) and "".join(drafts) != LONG_ANSWER
+        assert payloads[-2]["data"] == LONG_ANSWER and "answer_retract" not in kinds
+        assert abs(sum(slept) - cache.replay_sec) < 1e-9   # same total length as without drafts
+
+
+def test_replay_without_stream_answer_has_no_drafts():
+    with tempfile.TemporaryDirectory() as d:
+        cache = _cache(d)
+        _record(cache, STREAMED)
+        payloads, _ = _replay(cache)
+        assert "answer_delta" not in [p.get("type") for p in payloads]
+
+
+def test_a_one_line_answer_replays_without_drafts():
+    with tempfile.TemporaryDirectory() as d:
+        cache = _cache(d)
+        _record(cache, GOOD)
+        cache.stream_answer = True
+        payloads, _ = _replay(cache)
+        assert "answer_delta" not in [p.get("type") for p in payloads]
+
+
 # ── app.generate_streaming ───────────────────────────────────────────────────
 
 class _Brain:

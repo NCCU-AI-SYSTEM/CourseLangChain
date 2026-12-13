@@ -223,6 +223,10 @@ def _on_off(name: str, default: str) -> bool:
 DEMO_CACHE: bool = _on_off("DEMO_CACHE", "off")
 DEMO_CACHE_DIR = os.getenv("DEMO_CACHE_DIR") or os.path.join(PROJECT_ROOT, "data", "demo_cache")
 
+# 選課助理的答案邊生成邊顯示(agents/answer_stream.py)。off(預設)= 跟以前一樣,最終答案整段一次送出。
+# on = 生成中多送 answer_delta 草稿事件(只送過了送出閘門的完整行),最終答案照樣經過完整 L3 後整段送出、取代草稿。
+STREAM_ANSWER: bool = _on_off("STREAM_ANSWER", "off")
+
 # GPU 優先、沒有可用 VRAM 才退回 CPU(course_search/device.py)。
 #   SEARCH_DEVICE  auto(預設):有 CUDA 且可用 VRAM >= 4 GB 才用 cuda;cuda / cpu 強制
 #   SEARCH_RERANK  auto(預設):cuda 才重排;on / off 強制
