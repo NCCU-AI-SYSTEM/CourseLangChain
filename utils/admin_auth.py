@@ -5,9 +5,10 @@ logs). Compared with hmac.compare_digest. ADMIN_TOKEN unset or shorter than 32 c
 admin call is refused, so a forgotten .env never opens the admin page.
 
 Failed attempts are limited: per client (X-Real-IP set by our nginx, else the socket peer) at most
-FAIL_LIMIT failures per FAIL_WINDOW_SEC, and all clients together at most GLOBAL_FAIL_LIMIT, after
-which every admin call is refused with 429 until the window passes (even with the right token),
-so the token cannot be guessed through the public tunnel. Successful calls do not count.
+FAIL_LIMIT failures per FAIL_WINDOW_SEC, and all clients together at most GLOBAL_FAIL_LIMIT; past that a wrong token gets
+429 until the window passes. The right token always passes (behind the tunnel every visitor shares
+one address, so a lockout would let anyone lock the admins out); with a 48-hex token guessing is
+not the risk the limit is for, it only slows a spray down and keeps the log quiet.
 """
 from __future__ import annotations
 
@@ -90,10 +91,13 @@ def require_admin(request: Request) -> None:
 
 
 def verify(request: Request, limiter: FailureLimiter) -> None:
+    """The right token always passes, so wrong guesses cannot lock the admins out (all visitors share
+    one client key behind the tunnel); a wrong token is refused with 429 while over the limit."""
+    if check_token(request.headers.get(HEADER), configured_token()):
+        return
     client = client_key(request)
     if limiter.blocked(client):
         raise HTTPException(status_code=429, detail="嘗試次數過多，請稍後再試。")
-    if not check_token(request.headers.get(HEADER), configured_token()):
-        limiter.fail(client)
-        logger.warning("admin auth failed")
-        raise HTTPException(status_code=403, detail="權限不足。")
+    limiter.fail(client)
+    logger.warning("admin auth failed")
+    raise HTTPException(status_code=403, detail="權限不足。")

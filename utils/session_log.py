@@ -9,11 +9,14 @@ SESSION_LOG=on turns it on (default off). Two writers:
 Storage is JSONL under LOG_DIR, one file per day (sessions/YYYY-MM-DD.jsonl), because LOG_DIR is
 the app container's only writable mount, and the database is the release data package that
 ops.deploy swaps and rolls back as a whole. Files older than SESSION_LOG_RETENTION_DAYS (30) are
-deleted on the first write of each day and when the admin list is read.
+deleted on the first write of each day and when the admin list is read. A day's file stops at
+MAX_DAY_BYTES and nothing is written below MIN_FREE_BYTES free, so the public write endpoint
+cannot fill the disk; admin reads stream line by line and stop at MAX_READ_LINES.
 
 Privacy: session ids are stored as a sha256 digest, never raw (the raw id unlocks the session's
 schedule and profile). A turn of a session that holds a transcript (成績單) or a Moodle login has
-its answer replaced by PERSONAL_PLACEHOLDER: only the question and the flags are kept. Course
+its answer replaced by PERSONAL_PLACEHOLDER and its progress, search, cards and plans dropped: only
+the question and the flags are kept. 9-digit runs (student ids) in questions are masked. Course
 cards keep public course data only. Moodle credentials and transcript contents never reach these
 events; nothing else from the request (headers, IP) is stored.
 """
@@ -25,10 +28,11 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Iterable
+from typing import Any, AsyncIterator, Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +50,11 @@ MAX_PLANS = 10
 MAX_SOURCES = 20
 _END = "SPECIAL_END_TOKEN"
 _COURSE_KEYS = ("course_id", "name", "teacher", "time", "credits")
+MAX_DAY_BYTES = 200 * 1024 * 1024     # one day's file stops growing past this (disk-fill guard)
+MIN_FREE_BYTES = 1024 * 1024 * 1024   # and nothing is written when LOG_DIR has less free space
+MAX_READ_LINES = 200_000              # lines one admin request reads at most
+# 9-digit runs (student ids) are masked in stored questions: visitors type them into the chat
+_STUDENT_ID = re.compile(r"(?<!\d)\d{9}(?!\d)")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _HASH = re.compile(r"^[0-9a-f]{16}$")
 
@@ -66,6 +75,10 @@ def session_key(session_id: str | None) -> str | None:
     if not session_id:
         return None
     return hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
+
+
+def mask_ids(text: str) -> str:
+    return _STUDENT_ID.sub("＊＊＊＊＊＊＊＊＊", text)
 
 
 def valid_key(value: str) -> bool:
@@ -116,6 +129,7 @@ class SessionStore:
         self.today = today
         self._lock = threading.Lock()
         self._purged_on: dt.date | None = None
+        self._skipped: tuple | None = None
 
     def _path(self, day: dt.date | str) -> Path:
         return self.dir / f"{day if isinstance(day, str) else day.isoformat()}.jsonl"
@@ -126,11 +140,23 @@ class SessionStore:
             self.dir.mkdir(parents=True, exist_ok=True)
             self._purge_locked()
             path = self._path(self.today())
+            if path.exists() and path.stat().st_size + len(line) > MAX_DAY_BYTES:
+                self._skip_once("daily size cap reached")
+                return
+            if shutil.disk_usage(self.dir).free < MIN_FREE_BYTES:
+                self._skip_once("low disk space")
+                return
             fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             try:
                 os.write(fd, line.encode("utf-8"))
             finally:
                 os.close(fd)
+
+    def _skip_once(self, reason: str) -> None:
+        key = (self.today(), reason)
+        if self._skipped != key:
+            self._skipped = key
+            logger.warning("session log: not writing (%s)", reason)
 
     def purge(self) -> None:
         with self._lock:
@@ -156,22 +182,25 @@ class SessionStore:
             return []
         return sorted((p.stem for p in self.dir.glob("*.jsonl") if valid_date(p.stem)), reverse=True)
 
-    def read_day(self, day: str) -> Iterable[dict]:
+    def read_day(self, day: str, budget: list[int] | None = None) -> Iterator[dict]:
+        """Records of one day, one line at a time. budget = [lines left] shared across days."""
         if not valid_date(day):
-            return []
+            return
         path = self._path(day)
         if not path.is_file():
-            return []
-        out = []
-        with path.open(encoding="utf-8") as fh:
+            return
+        with path.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
+                if budget is not None:
+                    if budget[0] <= 0:
+                        return
+                    budget[0] -= 1
                 try:
                     rec = json.loads(line)
                 except ValueError:
                     continue
                 if isinstance(rec, dict):
-                    out.append(rec)
-        return out
+                    yield rec
 
     # ── admin queries ──
     def sessions(self, day: str | None = None, assistant: str | None = None) -> list[dict]:
@@ -179,8 +208,9 @@ class SessionStore:
         self.purge()
         days = [day] if day else self.days()
         groups: dict[tuple[str, str], dict] = {}
+        budget = [MAX_READ_LINES]
         for d in days:
-            for rec in self.read_day(d):
+            for rec in self.read_day(d, budget):
                 a, key = rec.get("assistant"), rec.get("session")
                 if a not in ASSISTANTS or not key or (assistant and a != assistant):
                     continue
@@ -198,8 +228,9 @@ class SessionStore:
 
     def turns(self, assistant: str, key: str, day: str | None = None) -> list[dict]:
         days = [day] if day else self.days()
-        out = [rec for d in days for rec in self.read_day(d)
-               if rec.get("assistant") == assistant and rec.get("session") == key]
+        budget = [MAX_READ_LINES]
+        out = [rec for d in days for rec in self.read_day(d, budget)
+               if rec.get("assistant") == assistant and rec.get("session") == key][:500]
         return sorted(out, key=lambda r: r.get("ts") or 0)
 
 
@@ -341,14 +372,15 @@ class TurnRecorder:
             "ts": round(self.ts, 3),
             "session": session_key(self.session_id) or ANONYMOUS,
             "request_id": self.request_id,
-            "question": _clip(self.question, MAX_QUESTION),
+            "question": mask_ids(_clip(self.question, MAX_QUESTION)),
             "answer": PERSONAL_PLACEHOLDER if is_personal and self.answer is not None else self.answer,
             "personal": is_personal,
             "personal_flags": [k for k, v in personal.items() if v],
-            "progress": self.progress,
-            "search": self.search,
-            "courses": self.courses,
-            "plans": self.plans,
+            # progress lines, search conditions, cards and plans can echo the transcript: dropped too
+            "progress": [] if is_personal else self.progress,
+            "search": [] if is_personal else self.search,
+            "courses": [] if is_personal else self.courses,
+            "plans": [] if is_personal else self.plans,
             "validation": self.validation,
             "queue_wait_sec": self.queue_wait,
             "queue_max_ahead": self.queue_max_ahead or None,

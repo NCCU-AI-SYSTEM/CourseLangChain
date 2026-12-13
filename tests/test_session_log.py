@@ -41,7 +41,7 @@ class _Env:
         self.patch.start()
         session_log._store = None
         admin_auth._limiter = FailureLimiter()
-        admin_sessions._write_limiter = admin_sessions.RateLimiter(per_key=20, overall=300, window=60.0)
+        admin_sessions._write_limiter = admin_sessions.RateLimiter(per_key=20, overall=60, window=60.0)
         return Path(self.tmp.name) / "sessions"
 
     def __exit__(self, *exc):
@@ -102,6 +102,20 @@ def test_personal_session_answer_is_replaced():
         assert rec["answer"] == session_log.PERSONAL_PLACEHOLDER
         assert rec["personal"] and rec["personal_flags"] == ["transcript"]
         assert rec["question"] == "我還缺幾學分"
+        assert rec["progress"] == [] and rec["courses"] == [] and rec["search"] == []
+
+
+def test_student_ids_in_questions_are_masked():
+    assert session_log.mask_ids("我是 110306001 學號") == "我是 ＊＊＊＊＊＊＊＊＊ 學號"
+    assert session_log.mask_ids("課號 0003460012") == "課號 0003460012"   # 10 digits kept
+
+
+def test_daily_size_cap_stops_writing():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(session_log, "MAX_DAY_BYTES", 300):
+        store = session_log.SessionStore(Path(tmp), 30, today=lambda: dt.date(2026, 12, 14))
+        for _ in range(10):
+            store.append({"assistant": "course", "session": "x", "question": "q" * 50})
+        assert (Path(tmp) / "2026-12-14.jsonl").stat().st_size <= 300
 
 
 def test_off_writes_nothing_and_returns_the_generator():
@@ -168,12 +182,14 @@ def test_short_or_missing_admin_token_refuses_everything():
             assert r.status_code == 403, value
 
 
-def test_failures_are_limited_even_for_the_right_token_afterwards():
+def test_failures_are_limited_but_the_right_token_passes():
     with _Env():
         c = _client()
         for _ in range(admin_auth.FAIL_LIMIT):
             assert c.get("/api/admin/sessions", headers={"X-Admin-Token": "wrong"}).status_code == 403
-        assert c.get("/api/admin/sessions", headers={"X-Admin-Token": TOKEN}).status_code == 429
+        assert c.get("/api/admin/sessions", headers={"X-Admin-Token": "wrong"}).status_code == 429
+        # the right token still passes: guesses from the shared tunnel address cannot lock admins out
+        assert c.get("/api/admin/sessions", headers={"X-Admin-Token": TOKEN}).status_code == 200
 
 
 def test_failure_limiter_window_and_overall_cap():
@@ -235,7 +251,12 @@ def test_assistant_personal_turn_drops_the_answer():
     with _Env() as d:
         _client().post("/api/session-log/assistant", json=_turn(personal=True))
         rec = json.loads(next(d.glob("*.jsonl")).read_text())
-        assert rec["answer"] == session_log.PERSONAL_PLACEHOLDER
+        assert rec["answer"] == session_log.PERSONAL_PLACEHOLDER and rec["sources"] == []
+    with _Env() as d, mock.patch.object(session_log, "has_personal_data",
+                                        lambda _s: {"transcript": False, "moodle": True}):
+        _client().post("/api/session-log/assistant", json=_turn())
+        rec = json.loads(next(d.glob("*.jsonl")).read_text())
+        assert rec["answer"] == session_log.PERSONAL_PLACEHOLDER and rec["personal_flags"] == ["moodle"]
 
 
 def test_assistant_endpoint_rate_limit_and_off():

@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from utils import session_log
-from utils.admin_auth import client_key, require_admin
+from utils.admin_auth import require_admin
 
 router = APIRouter()
 
@@ -62,8 +62,10 @@ class RateLimiter:
             return True
 
 
-# a game turn takes several seconds; 20 a minute per session or client is far above a real visitor
-_write_limiter = RateLimiter(per_key=20, overall=300, window=60.0)
+# A game turn takes several seconds; 20 a minute per session is far above a real visitor. No per-client
+# key: behind the tunnel every visitor has the same address. The overall cap bounds disk use together
+# with session_log's daily byte cap.
+_write_limiter = RateLimiter(per_key=20, overall=60, window=60.0)
 
 
 class Source(BaseModel):
@@ -132,18 +134,20 @@ async def log_assistant_turn(request: Request):
     except (ValueError, ValidationError):
         raise HTTPException(status_code=422, detail="格式錯誤。") from None
     key = session_log.session_key(turn.session_id) or session_log.ANONYMOUS
-    if not _write_limiter.allow(f"s:{key}", f"c:{client_key(request)}"):
+    if not _write_limiter.allow(f"s:{key}"):
         raise HTTPException(status_code=429, detail="太頻繁，請稍後再試。")
+    flags = session_log.has_personal_data(turn.session_id)
+    personal = turn.personal or flags["transcript"] or flags["moodle"]
     record = {
         "v": 1,
         "assistant": "game",
         "ts": round(time.time(), 3),
         "session": key,
-        "question": turn.question,
-        "answer": session_log.PERSONAL_PLACEHOLDER if turn.personal else turn.answer,
-        "personal": turn.personal,
-        "personal_flags": ["client"] if turn.personal else [],
-        "sources": [s.model_dump() for s in turn.sources],
+        "question": session_log.mask_ids(turn.question),
+        "answer": session_log.PERSONAL_PLACEHOLDER if personal else turn.answer,
+        "personal": personal,
+        "personal_flags": (["client"] if turn.personal else []) + [k for k, v in flags.items() if v],
+        "sources": [] if personal else [s.model_dump() for s in turn.sources],
         "live": turn.live,
         "total_ms": turn.elapsed_ms,
         "error": "client_error" if turn.error else None,
