@@ -382,10 +382,12 @@ def test_rebuild_records_each_question_through_the_app_path():
 
 def test_the_data_key_comes_from_the_release_meta():
     import course_search.store as store
+    from tools import retrieve
 
     meta = {"semester": "115-1", "embedding_text_hash:e5": "abc", "embedding_hf_id:e5": "x"}
-    saved = store.release_meta_pg
+    saved, saved_engine = store.release_meta_pg, retrieve._engine
     store.release_meta_pg = lambda dsn: dict(meta)
+    retrieve._engine = None
     try:
         k1 = demo_cache.release_data_key()
         meta["embedding_text_hash:e5"] = "def"
@@ -395,8 +397,19 @@ def test_the_data_key_comes_from_the_release_meta():
 
         with raises(RuntimeError):
             demo_cache.release_data_key()
+        # the app: the loaded search's meta, no query
+        class _Engine:
+            class bundle:
+                meta = {"embedding_text_hash:e5": "abc"}
+
+        def no_query(dsn):
+            raise AssertionError("the app must not query PostgreSQL for the key")
+
+        store.release_meta_pg = no_query
+        retrieve._engine = _Engine()
+        assert demo_cache.release_data_key() == k1
     finally:
-        store.release_meta_pg = saved
+        store.release_meta_pg, retrieve._engine = saved, saved_engine
     import paths as P
 
     assert k1.startswith(f"v{P.SCHEMA_VERSION}-{P.COURSE_YEAR}{P.COURSE_SEMESTER}-") and k1 != k2

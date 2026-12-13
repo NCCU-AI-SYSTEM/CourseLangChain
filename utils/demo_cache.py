@@ -60,11 +60,14 @@ def read_questions(path: Path = QUESTIONS_FILE) -> list[str]:
 
 def release_data_key() -> str:
     """contract version, semester and the release's document-text hash, e.g. v10-1151-3fa9c1d2e4b5.
-    Reads course_struct.meta directly, so the maintenance command does not have to load the search."""
+    The app has the release's meta in its loaded search (no query on the event loop); the maintenance
+    command reads course_struct.meta with one query instead of loading the search."""
     import paths as P
     from course_search.store import release_meta_pg
+    from tools import retrieve
 
-    meta = release_meta_pg(P.DATABASE_URL)
+    engine = retrieve._engine
+    meta = engine.bundle.meta if engine is not None else release_meta_pg(P.DATABASE_URL)
     hashes = "|".join(f"{k}={meta[k]}" for k in sorted(meta) if str(k).startswith("embedding_text_hash:"))
     if not hashes:
         raise RuntimeError("the release has no document-text hash in course_struct.meta")

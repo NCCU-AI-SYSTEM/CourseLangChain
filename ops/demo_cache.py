@@ -83,6 +83,7 @@ def cmd_rebuild(args) -> None:
     picked = _selected(cache.questions, args.only)
     if len(picked) > MAX_QUESTIONS:
         sys.exit(f"一次最多 {MAX_QUESTIONS} 題,這次選了 {len(picked)} 題;用 --only 分批。")
+    import app  # noqa: F401 - logging and the app's setup first, so the search's load is logged like in the app
     from paths import check_contract
     from tools.retrieve import get_engine
 
