@@ -108,7 +108,7 @@ def test_personal_session_answer_is_replaced():
 def test_student_ids_in_questions_are_masked():
     assert session_log.mask_ids("我是 110306001 學號") == "我是 ＊＊＊＊＊＊＊＊＊ 學號"
     assert session_log.mask_ids("課號 0003460012") == "課號 0003460012"   # 10 digits kept
-    assert session_log.mask_ids("寄到 a.b@nccu.edu.tw 或 0912-345-678") == "寄到 ＊＊＊@＊＊＊ 或 ＊＊＊＊＊＊＊＊＊＊"
+    assert session_log.mask_ids("寄到 someone@example.com 或 0912-345-678") == "寄到 ＊＊＊@＊＊＊ 或 ＊＊＊＊＊＊＊＊＊＊"
 
 
 def test_daily_size_cap_stops_writing():
