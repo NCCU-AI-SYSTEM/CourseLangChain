@@ -6,7 +6,7 @@ SESSION_LOG=on turns it on (default off). Two writers:
   - the campus game assistant (its back end is a partner's service): the front end posts each
     finished turn to /api/session-log/assistant (routers/admin_sessions.py).
 
-Storage is JSONL under LOG_DIR, one file per day (sessions/YYYY-MM-DD.jsonl), because LOG_DIR is
+Storage is JSONL under LOG_DIR, one file per Taiwan date (sessions/YYYY-MM-DD.jsonl), because LOG_DIR is
 the app container's only writable mount, and the database is the release data package that
 ops.deploy swaps and rolls back as a whole. Files older than SESSION_LOG_RETENTION_DAYS (30) are
 deleted on the first write of each day and when the admin list is read. A day's file stops at
@@ -126,11 +126,19 @@ def has_personal_data(session_id: str | None) -> dict:
 
 # ── storage ──────────────────────────────────────────────────────────────────
 
+# Day files follow Taiwan's date (no DST): the app container runs in UTC, where the day would turn at 08:00
+_TAIPEI = dt.timezone(dt.timedelta(hours=8))
+
+
+def taipei_today() -> dt.date:
+    return dt.datetime.now(_TAIPEI).date()
+
+
 class SessionStore:
     """Append-only JSONL files, one per local date. Thread-safe within one process."""
 
     def __init__(self, directory: str | Path, retention: int = RETENTION_DAYS_DEFAULT,
-                 today: Callable[[], dt.date] = dt.date.today):
+                 today: Callable[[], dt.date] = taipei_today):
         self.dir = Path(directory)
         self.retention = retention
         self.today = today

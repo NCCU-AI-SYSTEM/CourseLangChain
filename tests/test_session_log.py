@@ -153,6 +153,12 @@ def test_queue_wait_and_error_code():
         assert rec["queue_wait_sec"] is not None
 
 
+def test_day_files_follow_taiwan_date():
+    with mock.patch.object(session_log.dt, "datetime", wraps=dt.datetime) as fake:
+        fake.now.side_effect = lambda tz=None: dt.datetime(2026, 12, 13, 23, 30, tzinfo=dt.timezone.utc).astimezone(tz)
+        assert session_log.taipei_today() == dt.date(2026, 12, 14)
+
+
 def test_retention_deletes_files_older_than_30_days():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
