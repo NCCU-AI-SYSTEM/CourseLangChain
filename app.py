@@ -56,6 +56,7 @@ async def lifespan(_: FastAPI):
     get_engine()
     preload_fallback()
     _check_demo_cache_dir()
+    await _warm_terms()
     yield
 
 
@@ -73,6 +74,15 @@ def _check_demo_cache_dir() -> None:
         probe.unlink()
     except OSError as e:
         logger.error("demo cache directory is not writable (%s); recordings will be dropped", type(e).__name__)
+
+
+async def _warm_terms() -> None:
+    """啟動時先算好 /api/terms 的學期清單,第一個請求不必等。失敗只記 log,第一次請求時再試。"""
+    try:
+        terms = await asyncio.to_thread(session_schedule.available_terms)
+        logger.info("terms cached", extra={"terms": [t["value"] for t in terms]})
+    except Exception as e:  # noqa: BLE001 - a speed-up only; /api/terms retries on its first request
+        logger.warning("terms warm-up failed (%s)", type(e).__name__)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -378,7 +388,8 @@ async def generate_non_streaming(question: str, session_id: str | None = None):
             await ticket.wait_change(_HEARTBEAT_SEC)
         try:
             # invoke 把逾時與失敗轉成一般文字,分不出來,所以非串流的耗時不算進預估
-            result = get_agent().invoke(question, thread_id=session_id)
+            # invoke 是同步的,整輪推論可能幾十秒到幾分鐘:放進 thread,別占住事件迴圈
+            result = await asyncio.to_thread(get_agent().invoke, question, thread_id=session_id)
             yield f"data: {json.dumps({'data': result})}\n\n"
         except Exception as e:
             logger.error("agent invoke failed", exc_info=e, extra=question_fields(question))
@@ -433,6 +444,11 @@ def _schedule_payload(session_id: str) -> dict:
         "courses": session_schedule.to_dicts(courses),
         "total_credits": session_schedule.total_credits(courses),
     }
+
+
+async def _schedule_payload_async(session_id: str) -> dict:
+    """_schedule_payload 要用 psycopg2 查課,放進 thread,不卡事件迴圈。"""
+    return await asyncio.to_thread(_schedule_payload, session_id)
 
 
 def _register_session(session_id: str | None) -> None:
@@ -513,9 +529,16 @@ async def get_terms():
 
     面板讓使用者先選學期、再貼課程代碼,9 碼(全校課程查詢系統顯示的科目代號)才有辦法
     補成課表要用的 13 碼;順帶讓「這些是哪個學期的課」在畫面上看得見。
+
+    學期清單在程序存活期間不變(資料包只經 ops.deploy 換,換完會重建 app),
+    啟動時算一次存起來,不在每個請求裡查資料庫。
     """
+    # 算過就直接回記憶體裡的;第一次(啟動時的預熱失敗才會走到)要查資料庫,放進 thread
+    terms = session_schedule.cached_terms()
+    if terms is None:
+        terms = await asyncio.to_thread(session_schedule.available_terms)
     return {
-        "terms": session_schedule.available_terms(),
+        "terms": terms,
         "current": _current_term(),
     }
 
@@ -643,7 +666,7 @@ async def preference_optimize(payload: Any = Body(...)):
 @app.get("/api/schedule")
 async def get_schedule(session_id: str | None = None):
     """取得這個 session 目前已排定的課表。"""
-    return _schedule_payload(_require_session(session_id))
+    return await _schedule_payload_async(_require_session(session_id))
 
 
 @app.post("/api/schedule")
@@ -659,9 +682,18 @@ async def add_to_schedule(payload: dict = Body(...)):
     if not course_id:
         raise HTTPException(status_code=400, detail="缺少 course_id")
 
+    # add_course 與取課表都用 psycopg2 查課,整段放進同一個 thread,不卡事件迴圈
+    result = await asyncio.to_thread(_add_course, session_id, course_id)
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
+
+def _add_course(session_id: str, course_id: str) -> dict:
+    """成功回回應內容;失敗回 {"error": 訊息}。"""
     result = session_schedule.add_course(session_id, course_id)
     if not result["ok"]:
-        raise HTTPException(status_code=400, detail=result["error"])
+        return {"error": result["error"]}
     return {
         **_schedule_payload(session_id),
         "added": session_schedule.to_dicts([result["added"]])[0],
@@ -676,6 +708,11 @@ async def add_to_schedule(payload: dict = Body(...)):
 async def delete_from_schedule(session_id: str | None = None, course_id: str | None = None):
     """移除一門課;不給 course_id 則清空整份課表。"""
     session_id = _require_session(session_id)
+    # remove_course / clear_schedule 要拿 session_schedule 的鎖,而 add_course 持鎖查資料庫,所以也放進 thread
+    return await asyncio.to_thread(_delete_from_schedule, session_id, course_id)
+
+
+def _delete_from_schedule(session_id: str, course_id: str | None) -> dict:
     if course_id:
         removed = session_schedule.remove_course(session_id, course_id)
     else:
@@ -715,7 +752,14 @@ async def apply_schedule_plan(payload: dict = Body(...)):
     if not course_ids:
         raise HTTPException(status_code=400, detail="缺少 course_ids")
 
-    if payload.get("replace"):
+    # 逐門加課每一門都查一次資料庫,整批放進 thread,不卡事件迴圈
+    return await asyncio.to_thread(
+        _apply_plan, session_id, course_ids, bool(payload.get("replace"))
+    )
+
+
+def _apply_plan(session_id: str, course_ids: list[str], replace: bool) -> dict:
+    if replace:
         session_schedule.clear_schedule(session_id)
 
     applied: list[dict] = []

@@ -105,7 +105,7 @@ contract.yaml  資料契約（從 CourseDataPrep 原樣複製，不要在這裡�
 |---|---|
 | `GET /api/ask?question=…&session_id=…` | 對話，SSE 串流 |
 | `GET /api/health` | 檢索的裝置與 GPU、CPU 兩層的狀態 |
-| `GET /api/terms` | 可選學期 |
+| `GET /api/terms` | 可選學期(啟動時算一次放記憶體;換資料包時 app 會重建,清單跟著更新) |
 | `POST /api/warmup` | 選課助理頁打開時呼叫：Brain 模型不在記憶體就在背景載入（立刻回 202，`status` 為 accepted、already、busy、throttled 或 error）。全域同時一個，查詢 10 秒一次、載入 60 秒一次；每個 session 只在 accepted 後算用掉。模型已載入或 /api/ps 列了別的模型時什麼都不送，不會重設閒置計時（`utils/brain_warmup.py`） |
 | `GET /api/courses/{course_id}` | 課程卡片 |
 | `GET` / `POST` / `DELETE /api/schedule` | 課表面板的查看、加課、移除 |
