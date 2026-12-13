@@ -76,7 +76,8 @@ until curl -sf http://localhost:8000/api/health >/dev/null; do sleep 2; done; ec
 
 `.env` 只透過 `docker-compose.yml` 的 `environment:` 列出的變數進容器，沒列的不會生效；連到主機上服務的位址用
 `DOCKER_` 開頭的變數（例如 `DOCKER_OPENAI_BASE_URL`、`DOCKER_PLANNER_BASE_URL`）。
-Brain Agent 的模型只讀三個變數：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`（[`utils/llm.py`](../utils/llm.py)）；
+Brain Agent 的模型讀三個變數：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`（[`utils/llm.py`](../utils/llm.py)）；
+另有 `BRAIN_REASONING_EFFORT` 控制 thinking：空白不送 `reasoning_effort`（端點預設），`none` 關掉，打錯字時開機失敗（[`paths.py`](../paths.py)）；
 規劃器另有 `PLANNER_*`，見 [RETRIEVAL.md](RETRIEVAL.md#參數)。
 改了 `.env` 要 `docker compose --profile app up -d --force-recreate app`；改了程式要加 `--build`。
 

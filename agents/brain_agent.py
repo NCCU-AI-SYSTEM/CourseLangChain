@@ -250,8 +250,14 @@ def _moodle_prompt(tools: list) -> str:
 
 
 def _get_chat_llm():
-    """Brain Agent 必須使用支援 tool calling 的 Chat 介面。"""
-    return get_chat_llm(temperature=0.3)
+    """Brain Agent 必須使用支援 tool calling 的 Chat 介面。
+
+    BRAIN_REASONING_EFFORT 有設才傳 reasoning_effort;沒設時請求跟加這個開關之前一模一樣。
+    """
+    from paths import BRAIN_REASONING_EFFORT
+
+    extra = {"reasoning_effort": BRAIN_REASONING_EFFORT} if BRAIN_REASONING_EFFORT else {}
+    return get_chat_llm(temperature=0.3, **extra)
 
 
 # 送進 LLM 的歷史訊息則數上限(不含 system prompt)。
