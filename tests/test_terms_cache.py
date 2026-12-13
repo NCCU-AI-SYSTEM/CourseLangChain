@@ -92,16 +92,16 @@ def test_concurrent_first_calls_query_once():
         assert len(results) == 8 and all(r == _EXPECTED for r in results)
 
 
-def test_no_rows_is_cached_as_empty():
+def test_no_rows_is_not_cached():
     real = store._terms_pg
     calls = []
     store.reset_terms_cache()
     store._terms_pg = lambda: calls.append(1) or []
     try:
         assert store.available_terms() == []
+        assert store.cached_terms() is None
         assert store.available_terms() == []
-        assert store.cached_terms() == []
-        assert len(calls) == 1
+        assert len(calls) == 2
     finally:
         store._terms_pg = real
         store.reset_terms_cache()
@@ -184,6 +184,64 @@ def test_schedule_routes_do_not_block_the_loop():
     finally:
         store._fetch_many_pg = real
         store.clear_schedule("s-terms-cache")
+
+
+def _slow_courses(calls):
+    def slow(ids, timeout_sec=None):
+        calls.append(list(ids))
+        time.sleep(0.4)
+        return []
+
+    return slow
+
+
+def test_delete_and_post_do_not_block_the_loop_while_add_course_holds_the_lock():
+    # add_course 持鎖查資料庫(0.4 秒);同時進來的 DELETE 要等鎖,等的是 thread,不是事件迴圈
+    import app as app_module
+
+    real_many, calls = store._fetch_many_pg, []
+    real_one = store._fetch_course
+    store._fetch_many_pg = _slow_courses(calls)
+    store._fetch_course = lambda cid: store.make_course(cid, "x", "1", "", "t")
+    store._STORE["s-lock-a"] = ["11510000A"]
+    store._STORE["s-lock-b"] = ["11510000B"]
+    try:
+        async def work():
+            transport = httpx.ASGITransport(app=app_module.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+                post = asyncio.create_task(c.post("/api/schedule", json={"session_id": "s-lock-a", "course_id": "115100001"}))
+                await asyncio.sleep(0.05)
+                delete = await c.delete("/api/schedule", params={"session_id": "s-lock-b", "course_id": "11510000B"})
+                assert delete.status_code == 200 and delete.json()["removed"] is True
+                assert (await post).status_code == 200
+
+        stall = asyncio.run(_longest_stall(work))
+        assert calls, "the slow query was never reached"
+        assert stall < 0.2, f"event loop stalled {stall:.2f}s"
+    finally:
+        store._fetch_many_pg, store._fetch_course = real_many, real_one
+        store.clear_schedule("s-lock-a")
+        store.clear_schedule("s-lock-b")
+
+
+def test_apply_does_not_block_the_loop():
+    import app as app_module
+
+    real_many, real_one, calls = store._fetch_many_pg, store._fetch_course, []
+    store._fetch_many_pg = _slow_courses(calls)
+    store._fetch_course = lambda cid: (time.sleep(0.2), store.make_course(cid, "x", "1", "", "t"))[1]
+    try:
+        async def work():
+            transport = httpx.ASGITransport(app=app_module.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+                r = await c.post("/api/schedule/apply", json={"session_id": "s-apply", "course_ids": ["115100001"]})
+                assert r.status_code == 200 and len(r.json()["applied"]) == 1
+
+        stall = asyncio.run(_longest_stall(work))
+        assert stall < 0.15, f"event loop stalled {stall:.2f}s"
+    finally:
+        store._fetch_many_pg, store._fetch_course = real_many, real_one
+        store.clear_schedule("s-apply")
 
 
 def test_warm_up_failure_does_not_stop_startup():

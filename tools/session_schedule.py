@@ -74,7 +74,12 @@ def available_terms() -> list[dict]:
     日後灌入其他學期的資料,選單自動變多、前端不必改。
 
     第一次呼叫查資料庫(會阻塞,async 路由要放進 thread),之後回記憶體裡的那份。
-    查詢失敗不存,下次再試。每次回傳新的 list 與 dict,呼叫端改了不影響快取。
+    查詢失敗、或查到零個學期都不存(資料庫剛好沒資料時不該一直回空清單),下次再試。
+    每次回傳新的 list 與 dict,呼叫端改了不影響快取。
+
+    「換資料包會重建 app」是 ops.deploy 預設的行為(DEPLOY_RESTART_CMD);那個變數設成空字串、
+    自己手動重啟時(docs/SETUP.md 的回滾說明),重啟之前這份清單仍是舊的。檢索引擎載入的課程
+    也是同樣的情形,所以資料包換掉之後一定要重啟 app。
     """
     global _terms
     cached = cached_terms()
@@ -83,9 +88,12 @@ def available_terms() -> list[dict]:
     with _TERMS_LOCK:
         if _terms is None:
             rows = _terms_pg()
-            _terms = tuple(
+            loaded = tuple(
                 {"value": f"{y}{s}", "year": y, "semester": s, "count": n} for y, s, n in rows
             )
+            if not loaded:
+                return []
+            _terms = loaded
     return cached_terms() or []
 
 

@@ -681,13 +681,20 @@ async def add_to_schedule(payload: dict = Body(...)):
     if not course_id:
         raise HTTPException(status_code=400, detail="缺少 course_id")
 
-    # add_course 與取課表都用 psycopg2 查課,放進 thread,不卡事件迴圈
-    result = await asyncio.to_thread(session_schedule.add_course, session_id, course_id)
-    if not result["ok"]:
+    # add_course 與取課表都用 psycopg2 查課,整段放進同一個 thread,不卡事件迴圈
+    result = await asyncio.to_thread(_add_course, session_id, course_id)
+    if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
-    payload_now = await _schedule_payload_async(session_id)
+    return result
+
+
+def _add_course(session_id: str, course_id: str) -> dict:
+    """成功回回應內容;失敗回 {"error": 訊息}。"""
+    result = session_schedule.add_course(session_id, course_id)
+    if not result["ok"]:
+        return {"error": result["error"]}
     return {
-        **payload_now,
+        **_schedule_payload(session_id),
         "added": session_schedule.to_dicts([result["added"]])[0],
         "removed": session_schedule.to_dicts(result["removed"]),
         # {course_id: "same_name"|"conflict"} —— 前端據此決定提示措辭
@@ -700,12 +707,17 @@ async def add_to_schedule(payload: dict = Body(...)):
 async def delete_from_schedule(session_id: str | None = None, course_id: str | None = None):
     """移除一門課;不給 course_id 則清空整份課表。"""
     session_id = _require_session(session_id)
+    # remove_course / clear_schedule 要拿 session_schedule 的鎖,而 add_course 持鎖查資料庫,所以也放進 thread
+    return await asyncio.to_thread(_delete_from_schedule, session_id, course_id)
+
+
+def _delete_from_schedule(session_id: str, course_id: str | None) -> dict:
     if course_id:
         removed = session_schedule.remove_course(session_id, course_id)
     else:
         session_schedule.clear_schedule(session_id)
         removed = True
-    return {**await _schedule_payload_async(session_id), "removed": removed}
+    return {**_schedule_payload(session_id), "removed": removed}
 
 
 @app.post("/api/schedule/apply")
