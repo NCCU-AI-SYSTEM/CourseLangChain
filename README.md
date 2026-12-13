@@ -111,6 +111,7 @@ Brain 所在的 Ollama 一次只算一個請求(`OLLAMA_NUM_PARALLEL=1`)。`/api
   唯讀掛載,只重播、不錄。`python -m ops.demo_cache rebuild` 在一次性的行程裡載入檢索、建 Agent,走和
   `/api/ask` 同一段程式,刪掉目前資料包的快取後逐題問一次(一次最多 12 題),目錄要可寫、`DEMO_CACHE=on`;
   `list` 看每題有沒有快取(只讀 `course_struct.meta`,不載入檢索),`clear` 全刪。
+- 對話紀錄 `SESSION_LOG`(預設 off):`/api/ask` 每輪結束寫一行 JSON 到 `$LOG_DIR/sessions/YYYY-MM-DD.jsonl`(問題、最終答案、進度句子、篩選漏斗、課程卡、方案、驗證、排隊秒數、總耗時、錯誤碼),保留 30 天。AI 助手的後端不在這裡,由前端每輪完成後 `POST /api/session-log/assistant`(限 48 KB、限頻率、只收固定欄位)。session id 只存雜湊;有成績單或 Moodle 登入的 session 只留問題與旗標。後台 `GET /api/admin/sessions`、`/api/admin/sessions/{assistant}/{key}` 用 `X-Admin-Token` 對 `ADMIN_TOKEN`(常數時間比對、失敗次數限制,`utils/admin_auth.py`)。程式在 `utils/session_log.py`、`routers/admin_sessions.py`。
 - `GET /api/demo` 回開關與題目原文,前端在開啟時把首頁範例以外的題目也做成按鈕。log 只記命中次數與題目編號。
 - 錄製不收草稿事件(`answer_delta`、`answer_retract`),只收最終答案。`STREAM_ANSWER=on` 時重播把最終答案
   切成最多 6 段完整行當草稿先送,再送整段答案,總長不變。

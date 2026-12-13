@@ -32,6 +32,7 @@ from langfuse.langchain import CallbackHandler  # noqa: E402
 
 from paths import check_contract  # noqa: E402
 from harness import AgentFailure  # noqa: E402
+from utils import session_log  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,8 @@ app = FastAPI(lifespan=lifespan)
 # Also answers unhandled exceptions (500 with the request id, traceback in the log and
 # GlitchTip); see observability/middleware.py for why not app.exception_handler(Exception).
 app.add_middleware(RequestContextMiddleware)
+from routers.admin_sessions import router as admin_sessions_router  # noqa: E402
+app.include_router(admin_sessions_router)
 
 # 專題展留言板（GUESTBOOK=on 才有；展後刪 routers/guestbook.py 與這兩行）
 from routers.guestbook import mount as mount_guestbook  # noqa: E402
@@ -419,6 +422,7 @@ async def main(question: str = Query(..., pattern=r"\S"), stream: bool = True,
         if stream
         else generate_non_streaming(question, session_id)
     )
+    gen = session_log.wrap_ask(gen, question, session_id)   # SESSION_LOG=on: record the turn for /admin
     return _ClosingStreamingResponse(
         gen,
         media_type="text/event-stream",
