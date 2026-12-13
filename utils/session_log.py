@@ -77,7 +77,14 @@ def session_key(session_id: str | None) -> str | None:
     return hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
 
 
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_PHONE = re.compile(r"(?<!\d)09\d{2}-?\d{3}-?\d{3}(?!\d)")
+
+
 def mask_ids(text: str) -> str:
+    """Student ids, e-mail addresses and mobile numbers typed into a question are masked."""
+    text = _EMAIL.sub("＊＊＊@＊＊＊", text)
+    text = _PHONE.sub("＊＊＊＊＊＊＊＊＊＊", text)
     return _STUDENT_ID.sub("＊＊＊＊＊＊＊＊＊", text)
 
 
