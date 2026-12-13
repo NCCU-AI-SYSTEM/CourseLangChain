@@ -92,6 +92,16 @@ class _PgCon:
         self._conn.close()
 
 
+def release_meta_pg(dsn: str) -> dict[str, str]:
+    """course_struct.meta only (semester, text hashes, model ids): one query, no catalogue or vectors."""
+    con = _PgCon(dsn)
+    try:
+        con.execute(f"SET search_path = {SCHEMA}, public")
+        return {str(k): str(v) for k, v in con.execute("SELECT key, value FROM meta")}
+    finally:
+        con.close()
+
+
 def _tables(con) -> set[str]:
     if isinstance(con, _PgCon):
         return {r[0] for r in con.execute(f"SELECT tablename FROM pg_tables WHERE schemaname = '{SCHEMA}'")}

@@ -8,10 +8,11 @@ seconds. No Brain, no planner, no queue. Any other turn or session runs as usual
 Matching: the question after normalize() (NFKC, no whitespace, no trailing ？?。！!, case folded) equals a
 listed question normalized the same way.
 
-Recording: the same request, when its entry is missing, runs as usual and is recorded. It is saved only when
-the answer ended normally: no error event, no validation event (corrected or replaced answers are not shown
-to every visitor), and not the empty-answer fallback. `python -m ops.demo_cache rebuild` clears the entries
-and asks each question once through the running app.
+Recording: a listed question without an entry runs as usual, and is recorded when this process can write
+the directory. The deployed app mounts it read-only and only replays; `python -m ops.demo_cache rebuild`
+records in a one-off process with the directory writable (-all: the nccu-demo-cache service). An entry is
+saved only when the answer ended normally: no error event, no validation event (corrected or replaced
+answers are not shown to every visitor), and not the empty-answer fallback.
 
 Each entry holds the conversation state of the recorded turn too (the checkpointer's messages, tool results
 included). A hit writes it into the session's thread, so a follow-up question reads the same context as
@@ -58,11 +59,12 @@ def read_questions(path: Path = QUESTIONS_FILE) -> list[str]:
 
 
 def release_data_key() -> str:
-    """contract version, semester and the release's document-text hash, e.g. v10-1151-3fa9c1d2e4b5."""
+    """contract version, semester and the release's document-text hash, e.g. v10-1151-3fa9c1d2e4b5.
+    Reads course_struct.meta directly, so the maintenance command does not have to load the search."""
     import paths as P
-    from tools.retrieve import get_engine
+    from course_search.store import release_meta_pg
 
-    meta = get_engine().bundle.meta
+    meta = release_meta_pg(P.DATABASE_URL)
     hashes = "|".join(f"{k}={meta[k]}" for k in sorted(meta) if str(k).startswith("embedding_text_hash:"))
     if not hashes:
         raise RuntimeError("the release has no document-text hash in course_struct.meta")
@@ -140,6 +142,7 @@ class DemoCache:
         self.replay_sec, self.sleep = replay_sec, sleep
         self.hits = 0
         self.recorded = 0
+        self._writable: bool | None = None
 
     # ── matching ─────────────────────────────────────────────────────────────
     def index(self, question: str) -> int | None:
@@ -192,6 +195,20 @@ class DemoCache:
         os.replace(tmp, path)
         self.recorded += 1
 
+    def writable(self) -> bool:
+        """Whether this process can save entries. The deployed app mounts the directory read-only and only
+        replays; ops.demo_cache rebuild records in a one-off process with it writable. Checked once."""
+        if self._writable is None:
+            try:
+                self.dir.mkdir(parents=True, exist_ok=True)
+                probe = self.dir / f".write-check-{os.getpid()}"
+                probe.write_text("")
+                probe.unlink()
+                self._writable = True
+            except OSError:
+                self._writable = False
+        return self._writable
+
     def recorder(self, question: str) -> Recorder:
         return Recorder(self, question)
 
@@ -241,7 +258,7 @@ class DemoCache:
         except Exception as e:  # noqa: BLE001 - health must answer
             return {"enabled": True, "error": type(e).__name__}
         return {"enabled": True, "data_key": key, "questions": len(self.questions), "entries": entries,
-                "hits": self.hits, "recorded": self.recorded}
+                "hits": self.hits, "recorded": self.recorded, "records": self.writable()}
 
 
 _cache: DemoCache | None = None

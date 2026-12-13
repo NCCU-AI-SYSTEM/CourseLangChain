@@ -107,9 +107,10 @@ Brain 所在的 Ollama 一次只算一個請求(`OLLAMA_NUM_PARALLEL=1`)。`/api
   不呼叫 Brain 與規劃器,不排隊。錄下的那一輪對話(含工具結果)寫進這個 session,追問照常。
 - 快取鍵含 contract 版本、學期與成品的文件文字雜湊,換資料包或學期就找不到舊的。檔案在 `DEMO_CACHE_DIR`
   (部署端資料目錄,不進 git),一題一個 JSON,只有題目、事件與對話狀態。
-- 沒有快取的示範題照常回答並錄下;出錯、被 L3 更正或換掉、沒有答案的不存。
-  `python -m ops.demo_cache rebuild` 刪掉目前資料包的快取,透過跑著的 app 逐題問一次(一次最多 12 題);
-  `list` 看每題有沒有快取,`clear` 全刪。
+- 快取目錄可寫時,沒有快取的示範題照常回答並錄下;出錯、被 L3 更正或換掉、沒有答案的不存。部署端的 app
+  唯讀掛載,只重播、不錄。`python -m ops.demo_cache rebuild` 在一次性的行程裡載入檢索、建 Agent,走和
+  `/api/ask` 同一段程式,刪掉目前資料包的快取後逐題問一次(一次最多 12 題),目錄要可寫、`DEMO_CACHE=on`;
+  `list` 看每題有沒有快取(只讀 `course_struct.meta`,不載入檢索),`clear` 全刪。
 - `GET /api/demo` 回開關與題目原文,前端在開啟時把首頁範例以外的題目也做成按鈕。log 只記命中次數與題目編號。
 
 ## 輸出驗證(L3)

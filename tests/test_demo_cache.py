@@ -328,33 +328,78 @@ def test_off_never_reads_or_writes_the_cache():
         assert len(agent.asked) == 2 and cache.recorded == 0 and cache.status() == {"enabled": False}
 
 
-def test_an_unwritable_cache_directory_is_reported_at_startup():
-    import logging
+def test_a_read_only_directory_replays_but_does_not_record():
+    """The deployed app mounts the directory read-only: entries are replayed, missing ones are answered
+    as usual and not recorded (ops.demo_cache rebuild records)."""
     import os
+
+    with tempfile.TemporaryDirectory() as d:
+        _record(_cache(d), GOOD)                  # an entry for QUESTIONS[1], written while writable
+        os.chmod(d, 0o500)
+        try:
+            cache = _cache(d)
+            if os.access(d, os.W_OK):
+                return "running as root: the directory stays writable"
+            assert not cache.writable()
+            agent = _Agent()
+            hit = _payloads(_ask_once(agent, cache, QUESTIONS[1], "s-ro-hit"))
+            assert agent.asked == [] and hit[-1] == {"data": "SPECIAL_END_TOKEN"}
+            _ask_once(agent, cache, QUESTIONS[0], "s-ro-miss")
+            assert agent.asked == [QUESTIONS[0]] and cache.load(QUESTIONS[0]) is None
+            assert cache.recorded == 0 and cache.hits == 1 and cache.status()["records"] is False
+        finally:
+            os.chmod(d, 0o700)
+
+
+def test_rebuild_records_each_question_through_the_app_path():
+    from ops import demo_cache as ops_cache
 
     import app as app_module
 
+    class _FailsFirst(_Agent):
+        async def astream(self, question, thread_id=None):
+            if question == QUESTIONS[0]:
+                yield {"type": "validation", "status": "corrected", "message": "x", "issues": []}
+            async for x in super().astream(question, thread_id):
+                yield x
+
     with tempfile.TemporaryDirectory() as d:
-        os.chmod(d, 0o500)
-        records = []
-        handler = logging.Handler()
-        handler.emit = records.append
-        logging.getLogger("app").addHandler(handler)
-        saved = demo_cache._cache
+        cache = _cache(d)
+        _record(cache, GOOD)                       # an old entry: rebuild replaces it, it is not replayed
+        old = cache.load(QUESTIONS[1])["recorded_at"]
+        agent = _FailsFirst()
+        saved = app_module._agent, ask_gate._gate, demo_cache._cache
+        app_module._agent, ask_gate._gate, demo_cache._cache = agent, AskGate(1, 5), cache
         try:
-            demo_cache._cache = _cache(d)
-            app_module._check_demo_cache_dir()
-            if os.access(d, os.W_OK):
-                return "running as root: the directory stays writable"
-            assert any("not writable" in r.getMessage() for r in records)
-            records.clear()
-            os.chmod(d, 0o700)
-            app_module._check_demo_cache_dir()
-            assert not records and os.listdir(d) == []
+            failed = asyncio.run(ops_cache.record(cache, [0, 1]))
         finally:
-            demo_cache._cache = saved
-            os.chmod(d, 0o700)
-            logging.getLogger("app").removeHandler(handler)
+            app_module._agent, ask_gate._gate, demo_cache._cache = saved
+        assert failed == [1], failed
+        assert agent.asked == QUESTIONS, "both asked; the old entry was deleted first, not replayed"
+        assert cache.load(QUESTIONS[0]) is None and cache.load(QUESTIONS[1]) is not None
+        assert cache.load(QUESTIONS[1])["recorded_at"] >= old
+
+
+def test_the_data_key_comes_from_the_release_meta():
+    import course_search.store as store
+
+    meta = {"semester": "115-1", "embedding_text_hash:e5": "abc", "embedding_hf_id:e5": "x"}
+    saved = store.release_meta_pg
+    store.release_meta_pg = lambda dsn: dict(meta)
+    try:
+        k1 = demo_cache.release_data_key()
+        meta["embedding_text_hash:e5"] = "def"
+        k2 = demo_cache.release_data_key()
+        meta.pop("embedding_text_hash:e5")
+        from tests._runner import raises
+
+        with raises(RuntimeError):
+            demo_cache.release_data_key()
+    finally:
+        store.release_meta_pg = saved
+    import paths as P
+
+    assert k1.startswith(f"v{P.SCHEMA_VERSION}-{P.COURSE_YEAR}{P.COURSE_SEMESTER}-") and k1 != k2
 
 
 def test_demo_endpoint():

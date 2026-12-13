@@ -60,19 +60,13 @@ async def lifespan(_: FastAPI):
 
 
 def _check_demo_cache_dir() -> None:
-    """示範題快取開著、目錄卻寫不進去(例如 Docker 以 root 建了掛載點)時,開機就說;不擋啟動,只是錄不下來。"""
+    """示範題快取開著時,開機記一行:這個行程會不會錄。部署端唯讀掛載,只重播;錄製用 ops.demo_cache rebuild。"""
     from utils.demo_cache import get_cache
 
     cache = get_cache()
-    if not cache.enabled:
-        return
-    try:
-        cache.dir.mkdir(parents=True, exist_ok=True)
-        probe = cache.dir / f".write-check-{os.getpid()}"
-        probe.write_text("")
-        probe.unlink()
-    except OSError as e:
-        logger.error("demo cache directory is not writable (%s); recordings will be dropped", type(e).__name__)
+    if cache.enabled:
+        logger.info("demo cache on, %s", "records missing entries" if cache.writable()
+                    else "directory read-only: replays only (record with python -m ops.demo_cache rebuild)")
 
 
 app = FastAPI(lifespan=lifespan)
@@ -227,7 +221,7 @@ async def _demo_lookup(question: str, session_id: str | None):
         return None, False
     entry = cache.load(question)
     if entry is None:
-        return None, True
+        return None, cache.writable()      # 唯讀(部署端)時不錄,照常回答
     # 錄下的那一輪對話(含工具結果)寫進這個 session,追問時模型讀到的上下文和真的答過一樣
     await agent.brain_agent.aupdate_state({"configurable": {"thread_id": session_id}},
                                           {"messages": cache.messages_for(entry, question)}, as_node="agent")
