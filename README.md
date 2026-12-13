@@ -85,6 +85,33 @@ CLI 模式:`uv run python main.py`;用 Docker 跑 app:`docker compose --profile 
   解析時都會略過。低相關的判斷在 `course_search/relevance.py`,門檻目前沒有設,不會有課被標成低相關;
   原因與以後怎麼定見 `docs/RELEVANCE_THRESHOLDS.md`。
 
+## 排隊與示範題快取
+
+Brain 所在的 Ollama 一次只算一個請求(`OLLAMA_NUM_PARALLEL=1`)。`/api/ask` 在跑 Agent 前先拿名額
+(`utils/ask_gate.py`):
+
+- 同時最多 `ASK_MAX_CONCURRENT` 個(預設 1,對齊 `OLLAMA_NUM_PARALLEL`),其他的先進先出排隊。排隊時送 SSE
+  `queue` 事件:`ahead` 是前面還有幾人(正在回答的加上排在前面的),`eta_sec` 是約幾秒,用最近 5 題正常答完的
+  平均耗時估,還沒有資料時不送。位置或預估一變就再送,沒變也每 15 秒送一次(兼當心跳);輪到時送
+  `{"type": "queue", "ahead": 0, "started": true}`,之後和平常一樣。
+- 已有 `ASK_MAX_QUEUE` 個在排隊(預設 10)時不再排,回錯誤事件 `ask_busy`:「目前使用的人比較多，請稍後再試。」
+- 名額在串流的 `finally` 歸還:答完、出錯、L2 逾時、關分頁、按停止、斷線都會走到(uvicorn 收到斷線,
+  Starlette 取消回應,取消落在排隊的等待或 Agent 那條)。`tests/test_ask_gate.py` 起真的 uvicorn 驗斷線。
+- 只管 `/api/ask`(串流與非串流);`/api/warmup` 與其他 API 不受影響。`GET /api/health` 的 `ask` 有計數。
+
+示範題快取(`utils/demo_cache.py`),展期用,預設關:
+
+- `DEMO_CACHE=on` 時,`ops/demo_questions.txt` 裡的題目(正規化後完全相同:NFKC、去空白、去句尾標點、
+  英文不分大小寫)在對話第一輪、而且這個 session 沒有上傳修課資料、沒有連 Moodle、課表是空的時候,
+  直接重播錄好的 SSE 事件(進度、篩選漏斗、候選課、方案、答案),原本的順序,壓到約 4 秒。
+  不呼叫 Brain 與規劃器,不排隊。錄下的那一輪對話(含工具結果)寫進這個 session,追問照常。
+- 快取鍵含 contract 版本、學期與成品的文件文字雜湊,換資料包或學期就找不到舊的。檔案在 `DEMO_CACHE_DIR`
+  (部署端資料目錄,不進 git),一題一個 JSON,只有題目、事件與對話狀態。
+- 沒有快取的示範題照常回答並錄下;出錯、被 L3 更正或換掉、沒有答案的不存。
+  `python -m ops.demo_cache rebuild` 刪掉目前資料包的快取,透過跑著的 app 逐題問一次(一次最多 12 題);
+  `list` 看每題有沒有快取,`clear` 全刪。
+- `GET /api/demo` 回開關與題目原文,前端在開啟時把首頁範例以外的題目也做成按鈕。log 只記命中次數與題目編號。
+
 ## 輸出驗證(L3)
 
 最終答案送出前,`main.py` 的 `_finalize_answer` 先跑 grounding(`harness/grounding/`),再跑

@@ -61,11 +61,18 @@ services:
       SEARCH_FALLBACK_COOLDOWN: ${SEARCH_FALLBACK_COOLDOWN:-300}
       AGENT_TIMEOUT_SEC: ${AGENT_TIMEOUT_SEC:-600}
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-8}
+      # /api/ask 同時跑 Brain 的上限(對齊 OLLAMA_NUM_PARALLEL)與排隊上限;示範題快取(on / off)
+      ASK_MAX_CONCURRENT: ${ASK_MAX_CONCURRENT:-1}
+      ASK_MAX_QUEUE: ${ASK_MAX_QUEUE:-10}
+      DEMO_CACHE: ${DEMO_CACHE:-off}
+      DEMO_CACHE_DIR: /demo_cache
       # 外部 MCP 工具(Moodle)。容器裡的 localhost 是容器自己,所以吃 DOCKER_ 開頭那個;
       # 留空 = 不啟用。
       MOODLE_MCP_URL: ${DOCKER_MOODLE_MCP_URL:-}
     volumes:
       - ./contract.yaml:/course-langchain/contract.yaml:ro
+      # 示範題快取:放主機上,重建容器不會清掉(rebuild 指令在容器裡跑:docker compose exec app python -m ops.demo_cache rebuild)
+      - ./data/demo_cache:/demo_cache
       # The query encoder (e5) and the reranker are downloaded at startup, not baked
       # into the image. Without this the download restarts from zero on every
       # container recreate — and a stalled fetch holds up startup.

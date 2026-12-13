@@ -186,6 +186,24 @@ PLANNER_QUEUE_WAIT: float = _positive("PLANNER_QUEUE_WAIT", "15", float, allow_z
 # (min(32, CPU 數 + 4),例如 24 核是 28),app.py 的 to_thread 也用它;20 加上進行中的 2 個留有餘裕。
 PLANNER_MAX_QUEUE: int = _positive("PLANNER_MAX_QUEUE", "20", int, allow_zero=True)
 
+# /api/ask 同時跑 Brain Agent 的上限(utils/ask_gate.py),對齊 Brain 所在 Ollama 的 OLLAMA_NUM_PARALLEL。
+# 滿了就先進先出排隊,前端看到「前面還有 N 人」;排隊的已有 ASK_MAX_QUEUE 個就立刻回忙碌訊息。
+ASK_MAX_CONCURRENT: int = _positive("ASK_MAX_CONCURRENT", "1", int)
+ASK_MAX_QUEUE: int = _positive("ASK_MAX_QUEUE", "10", int, allow_zero=True)
+
+
+def _on_off(name: str, default: str) -> bool:
+    raw = (os.getenv(name) or default).strip().lower()
+    if raw not in ("on", "off"):
+        raise ValueError(f"{name}={raw!r}: expected on or off")
+    return raw == "on"
+
+
+# 示範題快取(utils/demo_cache.py):on 時,對話第一輪問到 demo_questions.txt 的題目就重播存好的回答,
+# 不呼叫 Brain、規劃器,也不排隊。預設 off,展期才開。快取檔在 DEMO_CACHE_DIR(部署端資料目錄,不進 git)。
+DEMO_CACHE: bool = _on_off("DEMO_CACHE", "off")
+DEMO_CACHE_DIR = os.getenv("DEMO_CACHE_DIR") or os.path.join(PROJECT_ROOT, "data", "demo_cache")
+
 # GPU 優先、沒有可用 VRAM 才退回 CPU(course_search/device.py)。
 #   SEARCH_DEVICE  auto(預設):有 CUDA 且可用 VRAM >= 4 GB 才用 cuda;cuda / cpu 強制
 #   SEARCH_RERANK  auto(預設):cuda 才重排;on / off 強制

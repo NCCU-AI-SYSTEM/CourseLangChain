@@ -155,6 +155,12 @@ def get_schedule(session_id: str) -> list[CourseSlot]:
     return _fetch_many(ids)
 
 
+def has_courses(session_id: str) -> bool:
+    """這個 session 的課表有沒有課;只看記憶體,不查資料庫。"""
+    with _LOCK:
+        return bool(_STORE.get(session_id))
+
+
 def total_credits(courses: list[CourseSlot]) -> float:
     return round(sum(c.credits for c in courses), 1)
 
