@@ -33,6 +33,7 @@ from harness.grounding import (
     human_texts,
     tool_outputs_from_messages,
 )
+from harness.zh_tw import to_traditional
 from paths import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, check_contract
 from tools.mcp_tools import tool_status as mcp_tool_status
 from tools.retrieve import parse_formatted_docs, retrieve_tool
@@ -190,10 +191,15 @@ def _finalize_answer(
     turn_outputs: list[tuple[str, str]],
     user_input: str,
 ) -> tuple[str, dict | None]:
-    """grounding → L3 登記表。回 (要送出的文字, validation 事件或 None)。
+    """簡轉繁 → grounding → L3 登記表。回 (要送出的文字, validation 事件或 None)。
 
     任何一步拋例外都 fail closed:回保守句,不讓沒核對過的內容出去。
     """
+    # 先轉再核對:grounding 與 L3 看到的就是最後要送的文字。只記被轉的字數,不記原文。
+    # 有轉換時回傳的文字和原文不同,_store_validated_answer 會把對話歷史改成繁體版,這是要的。
+    content, n_converted = to_traditional(content)
+    if n_converted:
+        logger.info("answer zh_tw filter: converted=%d", n_converted, extra={"zh_tw_converted": n_converted})
     try:
         evidence = build_evidence(thread_outputs, turn_outputs, user_input)
         result = ground_answer(content, evidence, existing_ids=_existing_course_ids, current_term=_current_term_code())
