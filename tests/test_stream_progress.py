@@ -60,7 +60,7 @@ def _with_transport(handler):
     def client(**kw):
         return real(transport=httpx.MockTransport(handler), **kw)
 
-    progress.httpx.AsyncClient = client
+    httpx.AsyncClient = client
     return real
 
 
@@ -77,19 +77,19 @@ def test_brain_state_asks_ps_with_the_key_and_never_raises():
         assert state == progress.COLD
         assert seen == {"url": "http://brain:1/api/ps", "auth": "Bearer k"}
 
-        progress.httpx.AsyncClient = real
+        httpx.AsyncClient = real
         _with_transport(lambda r: httpx.Response(404))
         assert asyncio.run(progress.brain_state("http://brain:1/v1", "m")) == progress.UNKNOWN
 
         def boom(request):
             raise httpx.ConnectError("refused")
 
-        progress.httpx.AsyncClient = real
+        httpx.AsyncClient = real
         _with_transport(boom)
         assert asyncio.run(progress.brain_state("http://brain:1/v1", "m")) == progress.UNKNOWN
         assert asyncio.run(progress.brain_state("http://brain:1/v1", None)) == progress.UNKNOWN
     finally:
-        progress.httpx.AsyncClient = real
+        httpx.AsyncClient = real
 
 
 # ── 工具與中間文字的句子 ───────────────────────────────────────────────────────
@@ -97,7 +97,8 @@ def test_brain_state_asks_ps_with_the_key_and_never_raises():
 def test_tool_lines_are_sentences_without_tool_names():
     labels = {"some_mcp_tool": "正在查 Moodle…"}
     q = progress.tool_text("retrieve_tool", {"input": {"query": "星期三下午英文授課", "config": {}}}, labels)
-    assert q in progress_phrases.READING
+    assert q.startswith("先抓到你要星期三 13–18 點、") and "授課的課" in q, q
+    assert progress.tool_text("retrieve_tool", {"input": {"query": "推薦好課"}}, labels) in progress_phrases.READING
     info = progress.tool_text("course_info_tool", {"input": {"course_ids": "1151703001001", "fields": "grading"}},
                               labels, {"1151703001001": "統計學"})
     assert "「統計學」" in info and "評分方式" in info
@@ -223,7 +224,7 @@ def test_warm_model_turn_order():
     assert _kinds(items) == ["progress:thinking", "progress:note", "status", "progress:tool", "progress:tool",
                              "search", "courses", "progress:tool_done", "progress:thinking", "text"]
     progress_texts = [x["text"] for x in items if isinstance(x, dict) and x.get("type") == "progress"]
-    assert progress_texts == [progress.FIRST_THOUGHT, "我先查星期三的機器學習課。", progress_phrases.READING[0],
+    assert progress_texts == [progress.FIRST_THOUGHT, "我先查星期三的機器學習課。", "先抓到你要星期三的課，正在讀懂其他需求…",
                               "正在找星期三的機器學習相關的課…", "找到 2 門候選課", progress.NEXT_THOUGHT]
     tool_lines = [x for x in items if isinstance(x, dict) and x.get("stage") == "tool"]
     assert all(x["course"] is True for x in tool_lines)
