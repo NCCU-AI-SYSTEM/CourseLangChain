@@ -356,6 +356,14 @@ class CourseLangGraph:
           - `{"type": "validation", ...}`:最終答案經 L3 更正或換掉時才送,緊接在文字之後
             (格式見 `_validation_event`)
 
+        app.py 在這些事件之外還會送(不經過 astream):
+          - `{"type": "meta", "request_id": ...}`:每次回答的第一個事件
+          - `{"type": "queue", "ahead": int, "eta_sec": int}`:Brain 名額滿了、正在排隊(utils/ask_gate.py)。
+            ahead 是前面還有幾人(正在回答的加上排在前面的);eta_sec 約幾秒,沒有最近的耗時可算時不帶。
+            位置或預估一變、以及每 15 秒送一次;輪到時送 `{"type": "queue", "ahead": 0, "started": true}`,
+            之後才開始送上面這些事件。排隊已滿時不排,改送錯誤事件(error 為 `ask_busy`)
+          - 示範題快取命中(utils/demo_cache.py)時,上面這些事件是錄好的重播,順序相同、節奏壓縮
+
         **永不 raise**(呼叫端取消除外):逾時、步數超限、例外都轉成一則友善的 `str`。
         """
         # L1:輸入清理(串流路徑同樣先擋)

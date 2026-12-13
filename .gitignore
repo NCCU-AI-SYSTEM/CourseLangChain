@@ -32,3 +32,7 @@ contract.yaml.rollback
 
 # 紅隊評測的實跑結果(evals/redteam/run.py 的預設輸出),只留在本機
 evals/redteam/reports/
+
+# 示範題快取(DEMO_CACHE_DIR 預設位置),部署端產生,不進 git
+data/demo_cache/*
+!data/demo_cache/.gitkeep

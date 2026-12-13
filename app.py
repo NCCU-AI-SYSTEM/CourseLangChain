@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager  # noqa: E402
 
 from fastapi import Body, FastAPI, HTTPException, Query  # noqa: E402
 from fastapi.responses import StreamingResponse  # noqa: E402
+import anyio  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
 import os  # noqa: E402
@@ -54,7 +55,24 @@ async def lifespan(_: FastAPI):
 
     get_engine()
     preload_fallback()
+    _check_demo_cache_dir()
     yield
+
+
+def _check_demo_cache_dir() -> None:
+    """示範題快取開著、目錄卻寫不進去(例如 Docker 以 root 建了掛載點)時,開機就說;不擋啟動,只是錄不下來。"""
+    from utils.demo_cache import get_cache
+
+    cache = get_cache()
+    if not cache.enabled:
+        return
+    try:
+        cache.dir.mkdir(parents=True, exist_ok=True)
+        probe = cache.dir / f".write-check-{os.getpid()}"
+        probe.write_text("")
+        probe.unlink()
+    except OSError as e:
+        logger.error("demo cache directory is not writable (%s); recordings will be dropped", type(e).__name__)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -135,26 +153,170 @@ async def _pump_agent(agent, question: str, session_id: str | None, queue: async
         await queue.put(_STREAM_DONE)
 
 
+# 排隊滿了(ASK_MAX_QUEUE)時的訊息與錯誤代碼
+_BUSY_MESSAGE = "目前使用的人比較多，請稍後再試。"
+_BUSY_CODE = "ask_busy"
+_END_EVENT = f"data: {json.dumps({'data': 'SPECIAL_END_TOKEN'})}\n\n"
+
+
+def _is_failure(event: str) -> bool:
+    """失敗事件(帶 error 欄位);這種結束不算進預估秒數,也不錄進示範題快取。"""
+    if not event.startswith("data: "):
+        return False
+    try:
+        payload = json.loads(event[len("data: "):])
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and bool(payload.get("error"))
+
+
+def _queue_event(ticket) -> str:
+    """排隊中:前面還有幾人(正在回答的加上排在前面的)、大約幾秒(沒有最近的耗時可算就不給 eta_sec)。"""
+    payload: dict = {"type": "queue", "ahead": ticket.people_ahead()}
+    eta = ticket.eta_sec()
+    if eta is not None:
+        payload["eta_sec"] = eta
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+async def _wait_turn(ticket):
+    """排到名額之前,每次位置或預估一變、以及每 _HEARTBEAT_SEC 秒,送一次 queue 事件(也當心跳)。
+    有排過隊的請求,拿到名額時再送一次 started。沒排隊就什麼都不送。"""
+    if not ticket.waiting:
+        return
+    while ticket.waiting:
+        ticket.changed.clear()
+        yield _queue_event(ticket)
+        await ticket.wait_change(_HEARTBEAT_SEC)
+    yield f"data: {json.dumps({'type': 'queue', 'ahead': 0, 'started': True})}\n\n"
+
+
+async def _has_history(agent, session_id: str) -> bool:
+    """這個 session 已經有對話紀錄(不是第一輪)。讀不到就當作有,示範題快取不命中。"""
+    try:
+        state = await agent.brain_agent.aget_state({"configurable": {"thread_id": session_id}})
+        return bool(state.values.get("messages"))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("demo cache: could not read the thread state (%s)", type(e).__name__)
+        return True
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """關閉回應時一定關掉 generator,不等垃圾回收。
+
+    斷線的取消落在 Starlette 的 send(用戶端讀得慢、寫入暫停)時,generator 停在 yield,
+    Starlette 不會呼叫 aclose():它的 finally(還 Brain 名額)要等循環垃圾回收,可能好幾分鐘。"""
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
+async def _demo_lookup(question: str, session_id: str | None):
+    """(要重播的快取, 這題要不要錄)。DEMO_CACHE 沒開、不是示範題、不是第一輪、有個人資料都是 (None, False)。"""
+    from utils.demo_cache import get_cache
+
+    cache = get_cache()
+    if not cache.eligible(question, session_id):
+        return None, False
+    agent = get_agent()
+    if await _has_history(agent, session_id):
+        return None, False
+    entry = cache.load(question)
+    if entry is None:
+        return None, True
+    # 錄下的那一輪對話(含工具結果)寫進這個 session,追問時模型讀到的上下文和真的答過一樣
+    await agent.brain_agent.aupdate_state({"configurable": {"thread_id": session_id}},
+                                          {"messages": cache.messages_for(entry, question)}, as_node="agent")
+    return entry, False
+
+
+async def _save_recording(recorder, question: str, session_id: str) -> None:
+    """存示範題錄音。答題期間 session 可能變了(上傳修課資料、連 Moodle、加課、另一個分頁先問了一輪),
+    存之前再檢查一次:仍符合條件、而且對話裡只有這一題,才存。"""
+    from utils.demo_cache import get_cache
+
+    try:
+        agent = get_agent()
+        config = {"configurable": {"thread_id": session_id}}
+        messages = (await agent.brain_agent.aget_state(config)).values.get("messages", [])
+        humans = sum(1 for m in messages if getattr(m, "type", "") == "human")
+        if not get_cache().eligible(question, session_id) or humans != 1:
+            recorder.rejected = recorder.rejected or "session_changed"
+
+        async def read_messages():
+            return messages
+
+        await recorder.save(read_messages)
+    except Exception as e:  # noqa: BLE001 - a recording never fails the answer
+        logger.warning("demo cache recording failed (%s)", type(e).__name__)
+
+
 async def generate_streaming(question: str, session_id: str | None = None):
     """Generator for streaming response（帶心跳，避免長時間沉默被 proxy 切斷）。
+
+    示範題快取命中就重播,不排隊;否則先拿 Brain 的名額(utils/ask_gate.py),排隊時送 queue 事件。
+    名額在 finally 歸還:答完、出錯、逾時、使用者關分頁或按停止(generator 被關閉或取消)都會走到。
 
     Anything that fails here (also before the agent starts, e.g. building it) is answered as
     an error event: the response has already started, so an exception escaping the
     generator would only reach uvicorn, which logs it without the request id or redaction.
     """
+    from utils.ask_gate import QueueFull, get_gate
+    from utils.demo_cache import get_cache
+
     yield _meta_event()
-    inner = _stream_answer(question, session_id)
     try:
+        entry, record = await _demo_lookup(question, session_id)
+    except Exception as e:  # noqa: BLE001 - the cache is only a shortcut; answer as usual
+        logger.warning("demo cache lookup failed (%s)", type(e).__name__)
+        entry, record = None, False
+    if entry is not None:
+        async for event in get_cache().replay(entry):
+            yield event
+        return
+
+    try:
+        ticket = get_gate().join()
+    except QueueFull:
+        logger.warning("ask rejected: queue full")
+        yield _failure_event(_BUSY_MESSAGE, _BUSY_CODE)
+        yield _END_EVENT
+        return
+
+    recorder = None
+    ok = False
+    inner = None
+    try:
+        async for event in _wait_turn(ticket):
+            yield event
+        recorder = get_cache().recorder(question) if record else None   # 計時從拿到名額起算
+        inner = _stream_answer(question, session_id)
+        failed = False
         async for event in inner:
+            if event == _END_EVENT:
+                ok = not failed
+                ticket.finish(ok)       # 答完就還名額,不等錄製
+                if recorder and ok:
+                    await _save_recording(recorder, question, session_id)   # 先存再送結束記號
+            elif _is_failure(event):
+                failed = True
+            if recorder and not recorder.dropped:
+                recorder.observe_safely(event)
             yield event
     except Exception as e:  # noqa: BLE001 - the response is already under way
         logger.error("agent stream failed", exc_info=e, extra=question_fields(question))
         yield _error_event(e)
-        yield f"data: {json.dumps({'data': 'SPECIAL_END_TOKEN'})}\n\n"
+        yield _END_EVENT
     finally:
+        ticket.finish(ok)
         # closing the tab closes this generator; close the inner one now (its finally cancels
         # the agent task) instead of whenever the interpreter finalises it
-        await inner.aclose()
+        if inner is not None:
+            await inner.aclose()
 
 
 async def _stream_answer(question: str, session_id: str | None):
@@ -200,18 +362,33 @@ async def _stream_answer(question: str, session_id: str | None):
 
 
 async def generate_non_streaming(question: str, session_id: str | None = None):
-    """Generator for non-streaming response (single chunk)."""
+    """Generator for non-streaming response (single chunk). 一樣要拿 Brain 的名額,排隊時不送事件。"""
+    from utils.ask_gate import QueueFull, get_gate
+
     yield _meta_event()
     try:
-        result = get_agent().invoke(question, thread_id=session_id)
-        yield f"data: {json.dumps({'data': result})}\n\n"
-    except Exception as e:
-        logger.error("agent invoke failed", exc_info=e, extra=question_fields(question))
-        yield _error_event(e)
+        ticket = get_gate().join()
+    except QueueFull:
+        yield _failure_event(_BUSY_MESSAGE, _BUSY_CODE)
+        yield _END_EVENT
+        return
+    try:
+        while ticket.waiting:
+            ticket.changed.clear()
+            await ticket.wait_change(_HEARTBEAT_SEC)
+        try:
+            # invoke 把逾時與失敗轉成一般文字,分不出來,所以非串流的耗時不算進預估
+            result = get_agent().invoke(question, thread_id=session_id)
+            yield f"data: {json.dumps({'data': result})}\n\n"
+        except Exception as e:
+            logger.error("agent invoke failed", exc_info=e, extra=question_fields(question))
+            yield _error_event(e)
+    finally:
+        ticket.finish(ok=False)
 
     if langfuse_handler:
         get_client().flush()
-    yield f"data: {json.dumps({'data': 'SPECIAL_END_TOKEN'})}\n\n"
+    yield _END_EVENT
 
 
 @app.get("/api/ask")
@@ -233,7 +410,7 @@ async def main(question: str = Query(..., pattern=r"\S"), stream: bool = True,
         if stream
         else generate_non_streaming(question, session_id)
     )
-    return StreamingResponse(
+    return _ClosingStreamingResponse(
         gen,
         media_type="text/event-stream",
         headers={
@@ -295,6 +472,16 @@ async def warmup(payload: dict = Body(...)):
     return {"status": status}
 
 
+@app.get("/api/demo")
+async def get_demo():
+    """示範題:DEMO_CACHE 開啟時回 ops/demo_questions.txt 的題目原文,前端做成按鈕,按下去的文字和快取一字不差。
+    關閉時 questions 是空的。"""
+    from utils.demo_cache import get_cache
+
+    cache = get_cache()
+    return {"enabled": cache.enabled, "questions": cache.questions if cache.enabled else []}
+
+
 @app.get("/api/health")
 async def get_health():
     """課程檢索實際選到的裝置(cuda / cpu)、重排開關與原因。
@@ -304,14 +491,20 @@ async def get_health():
     只有種類與時間,不含提問內容與例外訊息。runtime 只說主引擎選了哪個裝置,目前實際走哪條路看 fallback。
 
     planner:規劃器的模型名稱、同時請求上限、進行中與排隊中的請求數、最近一次失敗的錯誤碼、原因與時間。
-    不含端點網址與主機名稱。"""
+    不含端點網址與主機名稱。
+
+    ask:/api/ask 的 Brain 名額(上限、執行中、排隊中、最近幾題的平均秒數、排隊滿被拒的次數)。
+    demo_cache:示範題快取是否開啟;開啟時多帶快取鍵、題數、已有的快取數、命中與錄製次數(不含題目)。"""
     from course_search.planner_gate import get_gate
     from tools.retrieve import fallback_status, get_engine
+    from utils.ask_gate import get_gate as get_ask_gate
+    from utils.demo_cache import get_cache
 
     engine = get_engine()
     return {"runtime": engine.runtime.as_dict(),
             "courses": len(engine.bundle.catalog), "semester": engine.bundle.meta.get("semester"),
-            "fallback": fallback_status(), "planner": get_gate().status()}
+            "fallback": fallback_status(), "planner": get_gate().status(),
+            "ask": get_ask_gate().status(), "demo_cache": get_cache().status()}
 
 
 @app.get("/api/terms")
