@@ -51,7 +51,7 @@ class Engine:
     def course(self, cid):
         return COURSE if cid == COURSE.course_id else None
 
-    def query(self, text, top_k, profile, planned=None):
+    def query(self, text, top_k, profile, planned=None, on_plan=None):
         self.calls += 1
         self.planned.append(planned)
         if self.exc is None:

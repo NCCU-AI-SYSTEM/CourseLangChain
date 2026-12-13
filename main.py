@@ -37,7 +37,7 @@ from paths import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, check_contract
 from tools.mcp_tools import tool_status as mcp_tool_status
 from tools.retrieve import parse_formatted_docs, retrieve_tool
 from tools.schedule_tool import pop_plans, schedule_tool
-from tools.search_progress import SEARCH_EVENT
+from tools.search_progress import PLAN_EVENT, SEARCH_EVENT
 
 load_dotenv(override=True)  # paths.py already did this; kept for direct runs
 
@@ -339,8 +339,10 @@ class CourseLangGraph:
               後到就補在後面);查不到、列了別的模型都不送
             - `thinking`:Brain 開始一次呼叫(第一次「正在理解你的問題」,之後「看資料想下一步」)
             - `note`:Brain 呼叫工具前自己寫的那句話,只取第一句、最多 60 字,像工具呼叫的不送
-            - `tool`:工具開始,含參數摘要(例:準備查詢課程:「星期三下午英文授課」);多帶 `course`(bool),
-              是課程工具(檢索、課程資料、排課)時為 true,前端據此挑等待語
+            - `tool`:工作進度的一句人話,用模板把工具參數翻出來(agents/progress_phrases.py),
+              例:正在查「統計學」的評分方式、正在把 11 門候選課拼成不衝堂的課表。課程檢索會送兩句:
+              開始時「正在讀懂你想找什麼樣的課」,規劃器讀完、檢索之前再送「正在找星期三的機器學習相關的課」。
+              多帶 `course`(bool),是課程工具(檢索、課程資料、排課)時為 true,前端據此挑等待語
             - `tool_done`:工具結束,結果摘要(例:找到 10 門候選課、排出 3 個方案);沒什麼好說的不送
           - `{"type": "search", "conditions": [...], "funnel": [...], "relaxed": [...], "rank": str,
             "shown": int}`:一次課程檢索的篩選過程,在該次的 courses 之前送(見 tools/search_progress.py)。
@@ -433,6 +435,8 @@ class CourseLangGraph:
         """
         stats = {} if stats is None else stats
         brain_calls = 0
+        tool_calls = 0
+        names: dict[str, str] = {}   # course_id -> 課名,給進度句用(本輪查到的課)
         first_brain_done = False
         brain_state: str | None = None   # /api/ps 的結果,還沒回來是 None
         # 最終答案送出前跑 L3(_finalize_answer:grounding 加 check_output),模型把工具呼叫
@@ -542,10 +546,17 @@ class CourseLangGraph:
                     if status:
                         yield {"type": "status", "text": status}
                     labels = {**_TOOL_STATUS, **({name: status} if status else {})}
-                    line = progress.tool_text(name, event.get("data"), labels)
+                    _remember_names(names, event.get("data"))
+                    line = progress.tool_text(name, event.get("data"), labels, names, tool_calls)
+                    tool_calls += 1
                     if line:
                         # course:前端的等待語可以說在翻課程資料;其他工具(Moodle、修課紀錄…)用中性的句子
                         yield {**_progress("tool", line), "course": name in progress.COURSE_TOOLS}
+                elif kind == "on_custom_event" and event.get("name") == PLAN_EVENT:
+                    # 規劃器讀完句子、檢索之前:「正在找星期三下午的機器學習相關的課」
+                    text_ = (event.get("data") or {}).get("text")
+                    if isinstance(text_, str) and text_:
+                        yield {**_progress("tool", text_), "course": True}
                 elif kind == "on_custom_event" and event.get("name") == SEARCH_EVENT:
                     # retrieve_tool 檢索完、回傳之前送的篩選過程(tools/search_progress.py)
                     data = event.get("data")
@@ -557,6 +568,7 @@ class CourseLangGraph:
                     # 排課時同一輪可能查兩次,用 seen_ids 去重。
                     output = _tool_output_text(event)
                     found = parse_formatted_docs(output)
+                    names.update({c["course_id"]: c["name"] for c in found if c.get("name")})
                     fresh = [c for c in found if c["course_id"] not in seen_ids]
                     if fresh:
                         seen_ids.update(c["course_id"] for c in fresh)
@@ -600,6 +612,21 @@ def _progress(stage: str, text: str) -> dict:
 
 def _warming() -> dict:
     return {**_progress("warming", progress.WARM_TEXT), "eta_sec": progress.WARM_ETA_SEC}
+
+
+def _remember_names(names: dict[str, str], data: object) -> None:
+    """Course ids in the tool's arguments that this answer has not seen: their names from the catalogue."""
+    args = (data or {}).get("input") if isinstance(data, dict) else None
+    if not isinstance(args, dict):
+        return
+    from agents.progress_phrases import split_ids
+
+    for key in ("course_ids", "course_id"):
+        for cid in split_ids(args.get(key))[:10]:
+            if cid not in names:
+                name = progress.course_name(cid)
+                if name:
+                    names[cid] = name
 
 
 def _tool_failed(event: dict) -> bool:

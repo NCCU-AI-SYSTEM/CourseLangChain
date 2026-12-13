@@ -13,8 +13,9 @@ from langchain_core.callbacks import dispatch_custom_event
 
 logger = logging.getLogger(__name__)
 
-# The custom event's name; main.py matches on it.
+# The custom events' names; main.py matches on them.
 SEARCH_EVENT = "course_search"
+PLAN_EVENT = "course_plan"   # {"text": what the search is about to look for}, after the planner, before the search
 
 _HARD_TEXT = {"identity": "扣掉身分不能修的課", "named_teacher": "限指名的老師",
               "eligibility": "扣掉已修過、衝堂或年級不符的課"}
@@ -91,6 +92,22 @@ def search_event(result, top_k: int) -> dict:
     relaxed = [{"label": _label(dim), "left": n} for dim, n in (diag.steps if diag else [])]
     return {"conditions": _conditions(plan), "funnel": _funnel(plan, diag), "relaxed": relaxed,
             "rank": _rank(plan), "shown": len(result.hits[:top_k])}
+
+
+def emit_plan(plan) -> None:
+    """The planner has read the sentence: one sentence on what is being looked for (agents.progress_phrases)."""
+    from agents.progress_phrases import plan_sentence
+    from tools.retrieve import _dim_want
+
+    try:
+        text = plan_sentence(plan, _dim_want)
+    except Exception as e:  # noqa: BLE001 - display only
+        logger.warning("plan progress event skipped (bug, %s)", type(e).__name__)
+        return
+    try:
+        dispatch_custom_event(PLAN_EVENT, {"text": text})
+    except RuntimeError:
+        logger.debug("plan progress event: no run to send it to")
 
 
 def emit(result, top_k: int) -> None:

@@ -110,19 +110,39 @@ def _args(data: object) -> dict:
     return {k: v for k, v in raw.items() if k != "config"} if isinstance(raw, dict) else {}
 
 
-def tool_text(name: str, data: object, labels: dict[str, str]) -> str | None:
-    """The line for a tool that is starting. labels: tool name -> the existing status sentence."""
-    args = _args(data)
+def tool_text(name: str, data: object, labels: dict[str, str], names: dict[str, str] | None = None,
+              n: int = 0) -> str | None:
+    """The line for a tool that is starting, in words a person would use (agents.progress_phrases).
+    labels: tool name -> the existing status sentence, for tools without a template (MCP tools).
+    names: course_id -> course name known so far; n: which tool call of the answer this is (picks a wording)."""
+    from agents import progress_phrases as say
+
+    args, names = _args(data), names or {}
     if name == "retrieve_tool":
-        q = _clip(args.get("query", ""), _ARG_MAX)
-        return f"準備查詢課程：「{q}」" if q else "準備查詢課程…"
+        return say.retrieve_start(n)
     if name == "course_info_tool":
-        n = _count_ids(args.get("course_ids"))
-        return f"正在讀 {n} 門課的課程資料…" if n else "正在讀課程資料…"
+        return say.course_info(args, names, n)
     if name == "schedule_tool":
-        n = _count_ids(args.get("course_ids"))
-        return f"正在用 {n} 門候選課排出不衝堂的課表…" if n else "正在排課…"
+        return say.schedule(args, n)
+    if name == "my_schedule_tool":
+        return say.my_schedule(args, names, n)
+    if name == "preference_order_tool":
+        return say.preference(args, n)
+    if name == "user_profile_tool":
+        return say.profile(n)
     return labels.get(name)
+
+
+def course_name(course_id: str) -> str | None:
+    """A course's name from the search engine's catalogue when it is already loaded (never loads it)."""
+    try:
+        import tools.retrieve as retrieve
+
+        engine = retrieve._engine
+        c = engine.course(course_id) if engine is not None else None
+        return c.course.name if c is not None else None
+    except Exception:  # noqa: BLE001 - display only
+        return None
 
 
 def tool_done_text(name: str, output: str, courses: int | None = None, plans: int | None = None,

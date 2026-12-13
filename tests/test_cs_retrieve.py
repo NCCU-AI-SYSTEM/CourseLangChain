@@ -40,7 +40,7 @@ class FakeEngine:
     def course(self, cid):
         return COURSES.get(cid)
 
-    def query(self, text, top_k, profile, planned=None):
+    def query(self, text, top_k, profile, planned=None, on_plan=None):
         self.calls.append((text, top_k, profile))
         return self.result
 
