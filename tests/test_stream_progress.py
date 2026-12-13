@@ -47,7 +47,8 @@ def test_model_state_reads_the_loaded_models():
     assert progress.model_state(loaded, "gemma4:31b") == progress.LOADED
     assert progress.model_state({"models": [{"name": "qwen:latest"}]}, "qwen") == progress.LOADED
     assert progress.model_state({"models": []}, "gemma4:31b") == progress.COLD
-    assert progress.model_state({"models": [{"name": "gemma4:e4b"}]}, "gemma4:31b") == progress.COLD
+    # 列了別的模型:可能是別名或 tag 寫法不同,不說在喚醒
+    assert progress.model_state({"models": [{"name": "gemma4:e4b"}]}, "gemma4:31b") == progress.UNKNOWN
     assert progress.model_state({"error": "x"}, "gemma4:31b") == progress.UNKNOWN
     assert progress.model_state(None, "gemma4:31b") == progress.UNKNOWN
 
@@ -110,6 +111,8 @@ def test_tool_done_lines():
     assert progress.tool_done_text("retrieve_tool", "ERROR: 暫時無法使用", courses=0) == "這一步沒有拿到資料"
     assert progress.tool_done_text("schedule_tool", "...", plans=3) == "排出 3 個方案"
     assert progress.tool_done_text("user_profile_tool", "...") is None
+    assert progress.tool_done_text("retrieve_tool", "Error: boom", courses=0) == "這一步沒有拿到資料"
+    assert progress.tool_done_text("schedule_tool", "...", plans=0, failed=True) == "這一步沒有拿到資料"
 
 
 def test_note_keeps_the_first_sentence_and_drops_tool_call_text():
@@ -119,16 +122,28 @@ def test_note_keeps_the_first_sentence_and_drops_tool_call_text():
     assert progress.note_text('{"name": "retrieve_tool", "arguments": {}}', is_call) is None
     assert progress.note_text("", is_call) is None
     assert len(progress.note_text("長" * 200, is_call)) == 60
+    # 工具名、英文、課號、標記、推理標籤都不給學生看
+    assert progress.note_text("我先用 retrieve_tool 查星期三的課。", is_call) is None
+    assert progress.note_text("Let me search for courses.", is_call) is None
+    assert progress.note_text("先查 1151703001001 的大綱。", is_call) is None
+    assert progress.note_text("<think>使用者想要", is_call) is None
+    assert progress.note_text("好的,我先查查看!", is_call) == "好的，我先查查看！"
 
 
 # ── 串流 ────────────────────────────────────────────────────────────────────
 
 class _FakeBrain:
+    """events: graph events; a float is a pause (seconds) before the next one, like a model that is loading."""
+
     def __init__(self, events):
         self.events = events
 
     async def astream_events(self, payload, config=None, version=None):
         for e in self.events:
+            if isinstance(e, float):
+                await asyncio.sleep(e)
+                continue
+            await asyncio.sleep(0.001)   # the real graph awaits between events too
             yield e
 
     async def aget_state(self, config):
@@ -170,8 +185,9 @@ def _turn(name: str = retrieve_tool.name, output: str = RETRIEVE_OUT) -> list[di
     ]
 
 
-def _collect(g, state: str) -> list:
+def _collect(g, state: str, delay: float = 0.0) -> list:
     async def fake_state(*a, **kw):
+        await asyncio.sleep(delay)
         return state
 
     real = main.progress.brain_state
@@ -204,6 +220,8 @@ def test_warm_model_turn_order():
     progress_texts = [x["text"] for x in items if isinstance(x, dict) and x.get("type") == "progress"]
     assert progress_texts == [progress.FIRST_THOUGHT, "我先查星期三的機器學習課。", "準備查詢課程：「星期三的機器學習」",
                               "找到 2 門候選課", progress.NEXT_THOUGHT]
+    (tool_line,) = [x for x in items if isinstance(x, dict) and x.get("stage") == "tool"]
+    assert tool_line["course"] is True
     (search,) = [x for x in items if isinstance(x, dict) and x.get("type") == "search"]
     assert search == {"type": "search", **SEARCH}
 
@@ -214,6 +232,19 @@ def test_cold_model_says_it_is_waking_instead_of_thinking():
     assert first == {"type": "progress", "stage": "warming", "text": progress.WARM_TEXT,
                      "eta_sec": progress.WARM_ETA_SEC}
     assert _kinds(items).count("progress:thinking") == 1      # only the second Brain call
+
+
+def test_cold_result_after_the_first_call_started_is_sent_while_it_loads():
+    """/api/ps answers after the Brain call started: thinking first, then warming while no graph event comes."""
+    events = _turn()
+    events.insert(1, 0.3)   # the first Brain call is loading the model
+    items = _collect(_graph(events), progress.COLD, delay=0.05)
+    assert _kinds(items)[:2] == ["progress:thinking", "progress:warming"]
+
+
+def test_cold_result_after_the_first_answer_is_ignored():
+    items = _collect(_graph(_turn()), progress.COLD, delay=0.5)
+    assert "warming" not in str(items)
 
 
 def test_unknown_state_shows_nothing_about_the_model():
@@ -229,7 +260,7 @@ def test_schedule_turn_reports_plan_count():
 
 
 def test_slow_ps_check_does_not_hold_up_the_answer():
-    """/api/ps hangs: the first progress line waits about 2 s at most, the answer still comes."""
+    """/api/ps hangs: no event and no answer waits for it."""
     async def hang(*a, **kw):
         await asyncio.sleep(30)
 
@@ -246,7 +277,7 @@ def test_slow_ps_check_does_not_hold_up_the_answer():
         loop.close()
     finally:
         main.progress.brain_state = real
-    assert elapsed < 4
+    assert elapsed < 1   # nothing waits for the check
     assert any(isinstance(x, str) for x in items)
     assert _kinds(items)[0] == "progress:thinking"
 

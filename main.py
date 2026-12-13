@@ -334,11 +334,13 @@ class CourseLangGraph:
             照送;新前端改看 progress
           - `{"type": "progress", "stage": ..., "text": ...}`:回答過程的一句話,text 可直接顯示
             (繁中、全形標點、不含工具名與主機名)。stage:
-            - `warming`:Brain 模型不在記憶體,正在載入;多帶 `eta_sec`(約幾秒)。只在本輪第一次呼叫
-              Brain 前、/api/ps 明確查到模型沒載入時送;查不到不送
+            - `warming`:Brain 模型不在記憶體,正在載入;多帶 `eta_sec`(約幾秒)。/api/ps 明確查到沒有任何
+              模型載入、而且本輪第一次 Brain 呼叫還沒回來時才送(查詢結果先到就取代第一句 thinking,
+              後到就補在後面);查不到、列了別的模型都不送
             - `thinking`:Brain 開始一次呼叫(第一次「正在理解你的問題」,之後「看資料想下一步」)
             - `note`:Brain 呼叫工具前自己寫的那句話,只取第一句、最多 60 字,像工具呼叫的不送
-            - `tool`:工具開始,含參數摘要(例:準備查詢課程:「星期三下午英文授課」)
+            - `tool`:工具開始,含參數摘要(例:準備查詢課程:「星期三下午英文授課」);多帶 `course`(bool),
+              是課程工具(檢索、課程資料、排課)時為 true,前端據此挑等待語
             - `tool_done`:工具結束,結果摘要(例:找到 10 門候選課、排出 3 個方案);沒什麼好說的不送
           - `{"type": "search", "conditions": [...], "funnel": [...], "relaxed": [...], "rank": str,
             "shown": int}`:一次課程檢索的篩選過程,在該次的 courses 之前送(見 tools/search_progress.py)。
@@ -430,9 +432,9 @@ class CourseLangGraph:
         (first_llm_at、brain_state)。
         """
         stats = {} if stats is None else stats
-        # 和 Brain 的第一次呼叫同時查 /api/ps,不擋回答;結果只決定要不要送「正在喚醒模型」
-        warm = asyncio.create_task(progress.brain_state(OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_API_KEY))
         brain_calls = 0
+        first_brain_done = False
+        brain_state: str | None = None   # /api/ps 的結果,還沒回來是 None
         # 最終答案送出前跑 L3(_finalize_answer:grounding 加 check_output),模型把工具呼叫
         # 寫成文字當答案時直接換成固定訊息,不必核對。
         config: RunnableConfig = {
@@ -443,13 +445,25 @@ class CourseLangGraph:
         running_tools: set[str] = set()  # run_id of tools that have started but not ended
         turn_outputs: list[tuple[str, str]] = []  # (工具名, 輸出) — L3 grounding 的本輪證據
         stored: tuple[str, str] | None = None  # (模型原本的答案, 送出的版本),graph 跑完後寫回 checkpointer
+        # 和 Brain 的第一次呼叫同時查 /api/ps,誰都不等誰:結果當成一個事件併進來(_with_brain_state),
+        # 只決定要不要送「正在喚醒模型」。查詢慢或失敗都不影響其他事件與答案。
+        warm = asyncio.create_task(progress.brain_state(OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_API_KEY))
+        merged = None
         try:
-            async for event in self.brain_agent.astream_events(
+            graph_events = self.brain_agent.astream_events(
                 {"messages": [{"role": "user", "content": text}]},
                 config=config,
                 version="v2",
-            ):
+            )
+            merged = _with_brain_state(graph_events, warm)
+            async for event in merged:
                 kind = event.get("event")
+                if kind == _BRAIN_STATE:
+                    brain_state = stats["brain_state"] = event["state"]
+                    # 第一次呼叫已經開始、還沒回來時才補送;還沒開始的話,開始時送 warming 取代 thinking
+                    if brain_state == progress.COLD and brain_calls and not first_brain_done:
+                        yield _warming()
+                    continue
                 if kind == "on_tool_start":
                     running_tools.add(event.get("run_id"))
                 elif kind == "on_tool_end":
@@ -462,20 +476,15 @@ class CourseLangGraph:
                     continue
                 is_brain = (event.get("metadata") or {}).get("langgraph_node") == AGENT_NODE
                 if kind == "on_chat_model_start" and is_brain:
-                    if brain_calls == 0:
-                        state = await _brain_state(warm)
-                        stats["brain_state"] = state
-                        if state == progress.COLD:
-                            # 「理解問題」那句省掉:模型載入的十幾秒裡最上面那行要一直是這句
-                            yield {"type": "progress", "stage": "warming", "text": progress.WARM_TEXT,
-                                   "eta_sec": progress.WARM_ETA_SEC}
-                        else:
-                            yield _progress("thinking", progress.thinking_text(0))
+                    if brain_calls == 0 and brain_state == progress.COLD:
+                        # 「理解問題」那句省掉:模型載入的十幾秒裡最上面那行要一直是這句
+                        yield _warming()
                     else:
                         yield _progress("thinking", progress.thinking_text(brain_calls))
                     brain_calls += 1
                     continue
                 if kind == "on_chat_model_end" and is_brain:
+                    first_brain_done = True
                     stats.setdefault("first_llm_at", time.monotonic())
                     msg = (event.get("data") or {}).get("output")
                     if getattr(msg, "tool_calls", None):
@@ -535,7 +544,8 @@ class CourseLangGraph:
                     labels = {**_TOOL_STATUS, **({name: status} if status else {})}
                     line = progress.tool_text(name, event.get("data"), labels)
                     if line:
-                        yield _progress("tool", line)
+                        # course:前端的等待語可以說在翻課程資料;其他工具(Moodle、修課紀錄…)用中性的句子
+                        yield {**_progress("tool", line), "course": name in progress.COURSE_TOOLS}
                 elif kind == "on_custom_event" and event.get("name") == SEARCH_EVENT:
                     # retrieve_tool 檢索完、回傳之前送的篩選過程(tools/search_progress.py)
                     data = event.get("data")
@@ -551,7 +561,8 @@ class CourseLangGraph:
                     if fresh:
                         seen_ids.update(c["course_id"] for c in fresh)
                         yield {"type": "courses", "courses": fresh}
-                    line = progress.tool_done_text(retrieve_tool.name, output, courses=len(found))
+                    line = progress.tool_done_text(retrieve_tool.name, output, courses=len(found),
+                                                   failed=_tool_failed(event))
                     if line:
                         yield _progress("tool_done", line)
                 elif kind == "on_tool_end" and event.get("name") == schedule_tool.name:
@@ -563,16 +574,21 @@ class CourseLangGraph:
                     plans = pop_plans(output)
                     if plans:
                         yield {"type": "plans", "plans": plans}
-                    line = progress.tool_done_text(schedule_tool.name, output, plans=len(plans or []))
+                    line = progress.tool_done_text(schedule_tool.name, output, plans=len(plans or []),
+                                                   failed=_tool_failed(event))
                     if line:
                         yield _progress("tool_done", line)
                 elif kind == "on_tool_end":
-                    line = progress.tool_done_text(event.get("name") or "", _tool_output_text(event))
+                    line = progress.tool_done_text(event.get("name") or "", _tool_output_text(event),
+                                                   failed=_tool_failed(event))
                     if line:
                         yield _progress("tool_done", line)
 
         finally:
             warm.cancel()
+            if merged is not None:
+                # async for 不會替我們關:沒關的話讀 graph 的 task 會在背景把整輪跑完
+                await merged.aclose()
             if stored is not None:
                 # 要等 graph 跑完:最終那則 AI 訊息在 on_chat_model_end 時還沒寫進 checkpointer。
                 # 客戶端斷線或整體逾時(generator 被關掉或取消)時也要寫回,shield 讓寫回不被取消打斷。
@@ -582,13 +598,69 @@ def _progress(stage: str, text: str) -> dict:
     return {"type": "progress", "stage": stage, "text": text}
 
 
-async def _brain_state(task: asyncio.Task) -> str:
-    """The /api/ps result, waited for at most a little past its own timeout; the Brain call is not held
-    up (astream_events runs the graph in its own task), only this progress line."""
+def _warming() -> dict:
+    return {**_progress("warming", progress.WARM_TEXT), "eta_sec": progress.WARM_ETA_SEC}
+
+
+def _tool_failed(event: dict) -> bool:
+    return getattr((event.get("data") or {}).get("output"), "status", None) == "error"
+
+
+# _with_brain_state 併進來的內部事件(不送前端):{"event": _BRAIN_STATE, "state": loaded|cold|unknown}
+_BRAIN_STATE = "brain_state"
+
+
+class _GraphFailed:
+    def __init__(self, exc: BaseException):
+        self.exc = exc
+
+
+async def _with_brain_state(graph_events, warm: asyncio.Task):
+    """The graph's events plus one {"event": _BRAIN_STATE} when the /api/ps check finishes, in arrival order.
+
+    The graph is read by its own task into a queue, so neither side waits for the other: a slow check
+    delays no event, and the check's result arrives while the first Brain call is still loading the model
+    (no graph event comes in those seconds). Exceptions from the graph are raised here as before; closing
+    this generator (answer done, client gone, timeout) cancels the reader and the check."""
+    queue: asyncio.Queue = asyncio.Queue()
+    end = object()
+
+    async def read():
+        try:
+            async for e in graph_events:
+                await queue.put(e)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as e:  # noqa: BLE001 - handed to the consumer, which raises it
+            await queue.put(_GraphFailed(e))
+            return
+        await queue.put(end)
+
+    def checked(task: asyncio.Task) -> None:
+        if not task.cancelled():
+            state = progress.UNKNOWN if task.exception() else task.result()
+            queue.put_nowait({"event": _BRAIN_STATE, "state": state})
+
+    warm.add_done_callback(checked)
+    reader = asyncio.create_task(read())
     try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
-    except Exception:  # noqa: BLE001 - display only
-        return progress.UNKNOWN
+        while True:
+            item = await queue.get()
+            if item is end:
+                return
+            if isinstance(item, _GraphFailed):
+                raise item.exc
+            yield item
+    finally:
+        warm.remove_done_callback(checked)
+        reader.cancel()
+        try:
+            await reader
+        except BaseException:  # noqa: BLE001 - the reader's cancellation or its last failure
+            pass
+        aclose = getattr(graph_events, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
 async def main():
