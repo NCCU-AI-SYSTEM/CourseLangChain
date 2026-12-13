@@ -113,9 +113,9 @@ def _dedup(value: str) -> str:
 
 
 def clean(value: str | None) -> str:
-    """去控制字元與零寬字元、孤立的 surrogate，換行與連續空白併成一個空格，連續超過 2 個的組合記號只留 2 個，前後去空白。"""
-    text = unicodedata.normalize("NFKC", value or "")
-    text = text.encode("utf-8", "ignore").decode("utf-8")
+    """去控制字元與零寬字元、孤立的 surrogate，換行與連續空白併成一個空格，連續超過 2 個的組合記號只留 2 個，前後去空白。
+    不做 NFKC：全形標點（，！）要照原樣顯示；比對髒話與網址時 is_blocked 自己會先轉 NFKC。"""
+    text = (value or "").encode("utf-8", "ignore").decode("utf-8")
     text = _CONTROL_RE.sub("", text)
     out: list[str] = []
     marks = 0
@@ -134,6 +134,7 @@ def is_blocked(text: str) -> bool:
     """網址、HTML 或攻擊字串、髒話。text 是 clean() 之後的字串。"""
     if not text:
         return False
+    text = _CONTROL_RE.sub("", unicodedata.normalize("NFKC", text))   # 全形字、相容字元與隱形填充字先還原再比對
     if _URL_RE.search(text) or _ATTACK_RE.search(text):
         return True
     lowered = text.lower().translate(_LOOKALIKE)
