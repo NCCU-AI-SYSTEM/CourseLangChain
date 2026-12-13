@@ -274,6 +274,27 @@ def _require_session(session_id: str | None) -> str:
     return session_id
 
 
+@app.post("/api/warmup", status_code=202)
+async def warmup(payload: dict = Body(...)):
+    """選課助理頁打開時呼叫一次:Brain 模型不在記憶體就在背景載入,第一題不必等十幾秒。
+
+    立刻回應,不等載入。每個 session 最多一次;全域同時最多一個預熱、60 秒內不重複開始
+    (utils/brain_warmup.py)。模型已載入時什麼都不送,不會重設它的閒置計時。"""
+    raw = payload.get("session_id")
+    if not isinstance(raw, str) or len(raw) > 128:
+        raise HTTPException(status_code=400, detail="session_id 格式不對")
+    session_id = _require_session(raw)
+    try:
+        from utils.brain_warmup import WARMUP
+
+        status = WARMUP.request(session_id)
+    except Exception as e:  # noqa: BLE001 - warming is only a speed-up; the page goes on without it
+        logger.warning("warmup request failed (%s)", type(e).__name__)
+        status = "error"
+    logger.info("warmup request", extra={"warmup_status": status})
+    return {"status": status}
+
+
 @app.get("/api/health")
 async def get_health():
     """課程檢索實際選到的裝置(cuda / cpu)、重排開關與原因。

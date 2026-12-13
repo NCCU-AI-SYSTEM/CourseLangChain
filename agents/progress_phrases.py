@@ -85,8 +85,29 @@ def _courses(ids: list[str], names: dict[str, str]) -> str:
 READING = ["正在讀懂你想找什麼樣的課…", "正在把你的需求拆成搜尋條件…", "先弄清楚你要的條件，再去找課…"]
 
 
-def retrieve_start(n: int) -> str:
-    return pick(READING, n)
+def retrieve_start(n: int, query: object = "", dim_want=None) -> str:
+    """The first line of a course search, before the planner answers (it takes seconds): the conditions
+    the rules already read from the sentence (course_search.slots, no LLM), or a general line."""
+    conds = ""
+    if query and dim_want is not None:
+        try:
+            from course_search.condition_result import ConditionResult
+            from course_search.planner import Plan, with_assessment
+            from course_search.slots import extract
+
+            text = str(query)
+            r = extract(text)
+            plan = with_assessment(Plan(cond=ConditionResult(must=dict(r.must), must_not=dict(r.must_not))), text)
+            conds = _conds(plan, dim_want)
+        except Exception:  # noqa: BLE001 - display only: the general line instead
+            conds = ""
+    if not conds:
+        return pick(READING, n)
+    you = "你" if conds.startswith(("要", "不要")) else "你要"     # 你要有小考, not 你要要有小考
+    these = "這些條件" if "、" in conds else "這個條件"
+    return pick([f"先抓到{you}{conds}的課，正在讀懂其他需求…",
+                 f"看到{conds}{these}了，正在讀懂其他需求…",
+                 f"條件先記下：{conds}，接著讀懂你想找什麼課…"], n)
 
 
 def _conds(plan, dim_want) -> str:

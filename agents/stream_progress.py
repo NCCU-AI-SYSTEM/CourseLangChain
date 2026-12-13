@@ -11,73 +11,17 @@ Tool names never reach the student: an unknown tool gets the generic line or non
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
-
-import httpx
 
 logger = logging.getLogger(__name__)
 
 # ── model loading (Ollama unloads an idle model; loading it again takes about 16 s) ──────────────
 WARM_ETA_SEC = 15
 WARM_TEXT = f"正在喚醒模型（約 {WARM_ETA_SEC} 秒）…"
-_PS_TIMEOUT_SEC = 1.5
-LOADED, COLD, UNKNOWN = "loaded", "cold", "unknown"
-
-
-def ps_url(base_url: str) -> str | None:
-    """Ollama's /api/ps next to an OpenAI-compatible base URL (…/v1); None when it is not one."""
-    base = (base_url or "").strip().rstrip("/")
-    if not base.endswith("/v1"):
-        return None
-    return base.removesuffix("/v1") + "/api/ps"
-
-
-def _same_model(a: str, b: str) -> bool:
-    norm = lambda s: (s or "").strip().removesuffix(":latest")  # noqa: E731
-    return bool(norm(a)) and norm(a) == norm(b)
-
-
-_warned_mismatch = False
-
-
-def model_state(payload: object, model: str) -> str:
-    """LOADED when /api/ps lists the model, COLD only when it lists no model at all, UNKNOWN otherwise.
-
-    A list with other names is UNKNOWN, not COLD: behind a proxy or with another tag spelling
-    (gemma4:31b vs gemma4:31b-it-q4_K_M) every answer would otherwise claim the model is waking up."""
-    global _warned_mismatch
-    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
-        return UNKNOWN
-    models = [m for m in payload["models"] if isinstance(m, dict)]
-    if not models:
-        return COLD
-    if any(_same_model(m.get("name", ""), model) or _same_model(m.get("model", ""), model) for m in models):
-        return LOADED
-    if not _warned_mismatch:
-        _warned_mismatch = True
-        logger.warning("brain state: /api/ps lists %d models, none named like OPENAI_MODEL; "
-                       "the warming line stays off", len(models))
-    return UNKNOWN
-
-
-async def brain_state(base_url: str, model: str | None, api_key: str | None = None) -> str:
-    """Whether the Brain model is in memory. Never raises; the key goes only to the Brain's own endpoint."""
-    url = ps_url(base_url)
-    if not url or not model:
-        return UNKNOWN
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    try:
-        async with asyncio.timeout(_PS_TIMEOUT_SEC), httpx.AsyncClient(timeout=_PS_TIMEOUT_SEC) as client:
-            resp = await client.get(url, headers=headers)
-        if resp.status_code != 200:
-            return UNKNOWN
-        return model_state(resp.json(), model)
-    except Exception as e:  # noqa: BLE001 - display only; the answer goes on
-        logger.debug("brain state check failed (%s)", type(e).__name__)
-        return UNKNOWN
-
+# Ollama's model state lives in utils/ollama_state.py (also used by the warm-up, which must not import the
+# agents package: importing it builds the Brain). Re-exported here; tests and main.py patch brain_state here.
+from utils.ollama_state import COLD, LOADED, UNKNOWN, brain_state, model_state, native_url, ps_url  # noqa: E402,F401
 
 # ── the agent's steps ─────────────────────────────────────────────────────────
 # Course tools: the frontend's waiting lines may say it is looking through course data only for these
@@ -113,7 +57,9 @@ def tool_text(name: str, data: object, labels: dict[str, str], names: dict[str, 
 
     args, names = _args(data), names or {}
     if name == "retrieve_tool":
-        return say.retrieve_start(n)
+        from tools.retrieve import _dim_want
+
+        return say.retrieve_start(n, args.get("query"), _dim_want)
     if name == "course_info_tool":
         return say.course_info(args, names, n)
     if name == "schedule_tool":

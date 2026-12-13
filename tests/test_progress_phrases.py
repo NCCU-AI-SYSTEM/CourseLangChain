@@ -71,6 +71,21 @@ def test_named_course_and_nothing():
     assert "「" not in say.plan_sentence(Plan(named_course="1151703001001"), _dim_want)   # an id is not a name
 
 
+def test_rules_line_before_the_planner():
+    """The planner takes seconds: the first line already says what the rules read (no LLM)."""
+    line = _ok(say.retrieve_start(0, "週三下午英文授課的機器學習", _dim_want))
+    assert line.startswith("先抓到你要星期三 13–18 點、") and line.count("星期三") == 1
+    for i in range(3):
+        _ok(say.retrieve_start(i, "不要早八、不要期中考的通識", _dim_want))
+    assert say.retrieve_start(0, "推薦好課", _dim_want) == say.READING[0]          # nothing read: general line
+    assert _ok(say.retrieve_start(0, "要有小考的課", _dim_want)) == "先抓到你要有小考的課，正在讀懂其他需求…"
+    assert "你不要期中考的課" in _ok(say.retrieve_start(0, "不要期中考的統計", _dim_want))
+    assert "這個條件" in _ok(say.retrieve_start(1, "要有小考的課", _dim_want))
+    assert "這些條件" in _ok(say.retrieve_start(1, "週三下午英文授課", _dim_want))
+    assert say.retrieve_start(1, "", _dim_want) == say.READING[1]
+    assert say.retrieve_start(2, "週三下午", None) == say.READING[2]
+
+
 def test_wordings_rotate():
     assert len({say.retrieve_start(i) for i in range(3)}) == 3
     args = {"course_ids": "1,2,3", "min_credits": 15, "max_credits": 18, "avoid_weekdays": "週五"}

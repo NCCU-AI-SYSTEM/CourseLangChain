@@ -106,6 +106,7 @@ contract.yaml  資料契約（從 CourseDataPrep 原樣複製，不要在這裡�
 | `GET /api/ask?question=…&session_id=…` | 對話，SSE 串流 |
 | `GET /api/health` | 檢索的裝置與 GPU、CPU 兩層的狀態 |
 | `GET /api/terms` | 可選學期 |
+| `POST /api/warmup` | 選課助理頁打開時呼叫：Brain 模型不在記憶體就在背景載入（立刻回 202，`status` 為 accepted、already、busy、throttled 或 error）。全域同時一個，查詢 10 秒一次、載入 60 秒一次；每個 session 只在 accepted 後算用掉。模型已載入或 /api/ps 列了別的模型時什麼都不送，不會重設閒置計時（`utils/brain_warmup.py`） |
 | `GET /api/courses/{course_id}` | 課程卡片 |
 | `GET` / `POST` / `DELETE /api/schedule` | 課表面板的查看、加課、移除 |
 | `POST /api/schedule/apply` | 一鍵套用排課方案 |
@@ -124,7 +125,7 @@ SSE 的 `data` 有兩種：`{"data": "文字"}` 是回答（最後一則是 `SPE
 例：正在找星期三的機器學習相關的課、正在查「統計學」的評分方式），每種工具兩三種說法輪替；`search` 是一次課程檢索的篩選過程（抽出的條件、每一關剩幾門、放寬了哪項）；
 格式寫在 `main.py` 的 `astream` docstring。Brain 端點是 Ollama 時，第一次呼叫前會查同一端點的 `/api/ps`
 （1.5 秒逾時，和 Brain 的第一次呼叫同時進行，誰也不等誰），查到沒有任何模型載入才送「正在喚醒模型」；
-查不到或列了別的模型都不送。模型在工具呼叫旁寫的話只放行中文句子，含英文、工具名、課號或標記的整句不送。這些事件都由既有資料產生，不另外呼叫 LLM。
+查不到或列了別的模型都不送。檢索的第一句在規劃器回來之前就送：用規則（`course_search.slots`，不呼叫 LLM）從句子抽到的條件組成，抽不到就用一般說法。模型在工具呼叫旁寫的話只放行中文句子，含英文、工具名、課號或標記的整句不送。這些事件都由既有資料產生，不另外呼叫 LLM。
 
 ### 測試
 
