@@ -244,6 +244,27 @@ def test_apply_does_not_block_the_loop():
         store.clear_schedule("s-apply")
 
 
+def test_non_streaming_ask_does_not_block_the_loop():
+    import app as app_module
+
+    class SlowAgent:
+        def invoke(self, question, thread_id=None):
+            time.sleep(0.4)
+            return "ok"
+
+    original = app_module._agent
+    app_module._agent = SlowAgent()
+    try:
+        async def work():
+            r = await _get("/api/ask", question="hi", stream="false")
+            assert r.status_code == 200 and '"data": "ok"' in r.text
+
+        stall = asyncio.run(_longest_stall(work))
+        assert stall < 0.2, f"event loop stalled {stall:.2f}s"
+    finally:
+        app_module._agent = original
+
+
 def test_warm_up_failure_does_not_stop_startup():
     import app as app_module
 

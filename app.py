@@ -388,7 +388,8 @@ async def generate_non_streaming(question: str, session_id: str | None = None):
             await ticket.wait_change(_HEARTBEAT_SEC)
         try:
             # invoke 把逾時與失敗轉成一般文字,分不出來,所以非串流的耗時不算進預估
-            result = get_agent().invoke(question, thread_id=session_id)
+            # invoke 是同步的,整輪推論可能幾十秒到幾分鐘:放進 thread,別占住事件迴圈
+            result = await asyncio.to_thread(get_agent().invoke, question, thread_id=session_id)
             yield f"data: {json.dumps({'data': result})}\n\n"
         except Exception as e:
             logger.error("agent invoke failed", exc_info=e, extra=question_fields(question))
