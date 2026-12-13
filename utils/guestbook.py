@@ -159,12 +159,18 @@ def is_blocked(text: str) -> bool:
 
 # ── 取得來源 IP ──────────────────────────────────────────────────────────────
 
+def _is_global(ip) -> bool:
+    """內網、loopback、CGNAT（100.64/10，Tailscale 也在這裡）、保留位址都不算公開。測試會換掉這個函式，
+    讓文件用的範例位址（公開 repo 的掃描只放行那幾段）當成公開位址。"""
+    return ip.is_global
+
+
 def _is_public(addr: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         ip = ipaddress.ip_address(addr.strip())
     except ValueError:
         return None
-    if not ip.is_global:   # 內網、loopback、CGNAT（100.64/10，Tailscale 也在這裡）、保留位址都不算
+    if not _is_global(ip):
         return None
     return ip
 

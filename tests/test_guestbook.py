@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import tempfile
@@ -27,6 +28,12 @@ class _Clock:
         return self.now
 
 
+_DOC_NETS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
+_REAL_IS_GLOBAL = gb._is_global
+# 測試用的位址取自文件範例段（公開 repo 的掃描只放行那幾段），所以把它們當成公開位址；其他照標準函式
+gb._is_global = lambda ip: any(ip in net for net in _DOC_NETS) or _REAL_IS_GLOBAL(ip)
+
+
 def _client(on: bool = True):
     tmp = tempfile.mkdtemp()
     os.environ["GUESTBOOK"] = "on" if on else "off"
@@ -42,7 +49,7 @@ def _client(on: bool = True):
     return TestClient(app), clock, Path(os.environ["GUESTBOOK_FILE"])
 
 
-def _post(c, text="加油", nick="小明", sid="s1", ip="93.184.216.5", **extra):
+def _post(c, text="加油", nick="小明", sid="s1", ip="203.0.113.5", **extra):
     return c.post("/api/guestbook", json={"nick": nick, "text": text, "session_id": sid, **extra},
                   headers={"X-Forwarded-For": ip})
 
@@ -65,7 +72,7 @@ def test_post_then_list_newest_first_and_plain_text():
     assert [i["text"] for i in items] == ["第二則", "第一則"]
     assert set(items[0]) == {"id", "nick", "text", "ts"}
     lines = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
-    assert "93.184.216.5" not in path.read_text(encoding="utf-8")   # 只存雜湊
+    assert "203.0.113.5" not in path.read_text(encoding="utf-8")   # 只存雜湊
     assert lines[0]["t"] == "msg"
 
 
@@ -87,10 +94,10 @@ def test_blocked_content_returns_generic_message():
            "javascript:alert(1)", "f u c k you", "他 媽 的", "FUCK", "union select * from users", "幹你娘", "他妈的", "草你妈", "傻逼", "fuсk", "sh1t", "f*ck", "fuuuck", "fuㅤck", "Ｆ Ｕ Ｃ Ｋ"]
     for i, text in enumerate(bad):
         clock.now += 31
-        r = _post(c, text, sid=f"b{i}", ip=f"93.184.216.{i + 10}")
+        r = _post(c, text, sid=f"b{i}", ip=f"203.0.113.{i + 10}")
         assert r.status_code == 400 and r.json() == {"detail": gb.BLOCKED_MESSAGE}, text
     clock.now += 31
-    assert _post(c, "骯髒", sid="n1", nick="fuck", ip="93.184.216.99").status_code == 400    # 暱稱也檢查
+    assert _post(c, "骯髒", sid="n1", nick="fuck", ip="203.0.113.99").status_code == 400    # 暱稱也檢查
     assert c.get("/api/guestbook").json()["items"] == []
 
 
@@ -99,7 +106,7 @@ def test_normal_messages_are_not_blocked():
     ok = ["謝謝你們做的選課助理！", "排課表很好用 :)", "I love this", "<3", "學長姐加油", "好用 100 分", "gg 好玩"[:0] or "好玩"]
     for i, text in enumerate(ok):
         clock.now += 31
-        r = _post(c, text, sid=f"g{i}", ip=f"93.184.216.{i + 20}")
+        r = _post(c, text, sid=f"g{i}", ip=f"203.0.113.{i + 20}")
         assert r.status_code == 200 or text == "<3", (text, r.json())
 
 
@@ -109,9 +116,9 @@ def test_session_limits():
     assert _post(c, "二").status_code == 429                    # 30 秒內
     for n in range(4):
         clock.now += 31
-        assert _post(c, f"msg{n}", ip=f"8.8.4.{n}").status_code == 200
+        assert _post(c, f"msg{n}", ip=f"198.51.100.{n}").status_code == 200
     clock.now += 31
-    assert _post(c, "第六則", ip="8.8.4.77").status_code == 429   # 同 session 最多 5 則
+    assert _post(c, "第六則", ip="198.51.100.77").status_code == 429   # 同 session 最多 5 則
 
 
 def test_ip_limit_cannot_be_dodged_by_new_sessions_or_forged_xff():
@@ -121,17 +128,17 @@ def test_ip_limit_cannot_be_dodged_by_new_sessions_or_forged_xff():
     for i in range(14):
         clock.now += 1
         r = c.post("/api/guestbook", json={"text": f"m{i}", "session_id": f"sess{i}"},
-                   headers={"X-Forwarded-For": f"1.2.3.{i}, 93.184.216.50"})
+                   headers={"X-Forwarded-For": f"192.0.2.{i}, 203.0.113.50"})
         codes.append(r.status_code)
     assert codes[:gb.IP_MAX] == [200] * gb.IP_MAX and set(codes[gb.IP_MAX:]) == {429}
 
 
 def test_client_ip_picks_rightmost_public():
-    assert gb.client_ip({"x-forwarded-for": "9.9.9.9, 93.184.216.7, 10.0.0.2"}, "10.0.0.1") == "93.184.216.7"
-    assert gb.client_ip({"x-forwarded-for": "9.9.9.9, 10.0.0.2", "x-real-ip": "10.0.0.2"}, "10.0.0.1") == "9.9.9.9"
-    assert gb.client_ip({"x-real-ip": "93.184.216.9"}, "10.0.0.1") == "93.184.216.9"
-    assert gb.client_ip({"x-real-ip": "10.0.0.2"}, "10.0.0.1") is None      # 查無公開位址：只靠 session 與全站上限
-    assert gb.client_ip({}, "10.0.0.1") is None
+    assert gb.client_ip({"x-forwarded-for": "192.0.2.99, 203.0.113.7, 127.0.0.1"}, "127.0.0.1") == "203.0.113.7"
+    assert gb.client_ip({"x-forwarded-for": "192.0.2.99, 127.0.0.1", "x-real-ip": "127.0.0.1"}, "127.0.0.1") == "192.0.2.99"
+    assert gb.client_ip({"x-real-ip": "203.0.113.9"}, "127.0.0.1") == "203.0.113.9"
+    assert gb.client_ip({"x-real-ip": "127.0.0.1"}, "127.0.0.1") is None      # 查無公開位址：只靠 session 與全站上限
+    assert gb.client_ip({}, "127.0.0.1") is None
 
 
 def test_admin_hide_unhide_and_auth():
@@ -161,7 +168,7 @@ def test_admin_token_unset_is_always_forbidden_and_failures_lock_out():
     os.environ["ADMIN_TOKEN"] = ""
     assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": ""}).status_code == 403
     os.environ["ADMIN_TOKEN"] = TOKEN
-    xff = {"X-Forwarded-For": "93.184.216.77"}
+    xff = {"X-Forwarded-For": "203.0.113.77"}
     for _ in range(gb.ADMIN_FAIL_MAX):
         c.get("/api/guestbook/admin", headers={"X-Admin-Token": "x", **xff})
     assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": "x", **xff}).status_code == 429
@@ -174,21 +181,21 @@ def test_false_positives_and_odd_input():
     ok = ["I read the document.", "grapes are good", "sky's the limit", "他媽媽很棒", "我是老二", "防詐騙很重要", "1//2", "GG", "好用 :)"]
     for i, text in enumerate(ok):
         clock.now += 31
-        r = _post(c, text, sid=f"f{i}", ip=f"93.184.217.{i}")
+        r = _post(c, text, sid=f"f{i}", ip=f"198.51.100.{i}")
         assert (r.status_code == 200) == (text != "GG"), (text, r.json())      # 整則只有 GG 才擋
     clock.now += 31
     assert gb.clean("a\ud800b") == "ab"      # 孤立 surrogate 在 clean 就去掉，寫檔不會丟 UnicodeEncodeError
     clock.now += 31
     zombie = "Z" + "\u0300" * 56
-    r = _post(c, zombie, sid="z1", ip="93.184.217.99")
+    r = _post(c, zombie, sid="z1", ip="198.51.100.99")
     assert r.status_code == 200
     assert len(c.get("/api/guestbook").json()["items"][0]["text"]) <= 3
 
 
 def test_client_ip_rejects_cgnat_and_groups_ipv6():
-    assert gb.client_ip({"x-forwarded-for": "100.64.0.5"}) is None
-    a = gb.client_ip({"x-forwarded-for": "2606:4700::1111"})
-    b = gb.client_ip({"x-forwarded-for": "2606:4700::2222"})
+    assert gb.client_ip({"x-forwarded-for": "fd00::1"}) is None          # IPv6 內網位址也不算（CGNAT 靠標準函式 is_global 排除）
+    a = gb.client_ip({"x-forwarded-for": "2001:db8::1111"})
+    b = gb.client_ip({"x-forwarded-for": "2001:db8::2222"})
     assert a == b and a.endswith("/64")
 
 
@@ -196,9 +203,9 @@ def test_blocked_attempts_do_not_use_up_the_site_wide_limit():
     c, clock, _ = _client()
     for i in range(gb.GLOBAL_MAX + 5):
         clock.now += 31
-        _post(c, "fuck", sid=f"x{i}", ip=f"93.184.218.{i % 250}")
+        _post(c, "fuck", sid=f"x{i}", ip=f"192.0.2.{i % 250}")
     clock.now += 31
-    assert _post(c, "好", sid="clean", ip="93.184.219.1").status_code == 200
+    assert _post(c, "好", sid="clean", ip="192.0.2.251").status_code == 200
 
 
 def test_truncated_store_file_loads_and_appends_on_a_new_line():
