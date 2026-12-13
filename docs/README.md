@@ -118,8 +118,12 @@ contract.yaml  資料契約（從 CourseDataPrep 原樣複製，不要在這裡�
 資料範圍的限制見「已知問題」。
 
 SSE 的 `data` 有兩種：`{"data": "文字"}` 是回答（最後一則是 `SPECIAL_END_TOKEN`）；
-`{"type": "status" | "courses" | "plans", …}` 是側通道。每 15 秒送一行 `: keepalive`（`app.py` 的 `_HEARTBEAT_SEC`），
-避免 nginx 判定連線閒置。
+`{"type": "status" | "progress" | "search" | "courses" | "plans" | "validation", …}` 是側通道。每 15 秒送一行
+`: keepalive`（`app.py` 的 `_HEARTBEAT_SEC`），避免 nginx 判定連線閒置。`progress` 是回答過程的一句話（喚醒模型、
+思考、準備呼叫哪個工具、拿到什麼結果），`search` 是一次課程檢索的篩選過程（抽出的條件、每一關剩幾門、放寬了哪項）；
+格式寫在 `main.py` 的 `astream` docstring。Brain 端點是 Ollama 時，第一次呼叫前會查同一端點的 `/api/ps`
+（1.5 秒逾時，和 Brain 的第一次呼叫同時進行，誰也不等誰），查到沒有任何模型載入才送「正在喚醒模型」；
+查不到或列了別的模型都不送。模型在工具呼叫旁寫的話只放行中文句子，含英文、工具名、課號或標記的整句不送。這些事件都由既有資料產生，不另外呼叫 LLM。
 
 ### 測試
 

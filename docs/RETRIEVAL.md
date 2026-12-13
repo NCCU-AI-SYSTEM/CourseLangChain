@@ -153,6 +153,9 @@ for t in tests/test_cs_*.py; do uv run python -m tests.$(basename $t .py); done
 
 - `main.py` 的 `astream` 在 `retrieve_tool` 結束時，用 `parse_formatted_docs` 把回傳文字解析成結構化資料，
   以 `{"type": "courses", …}` 經 SSE 送給前端，課號不經模型轉述。同一輪查兩次時以課號去重。
+- 送 courses 之前，`retrieve_tool` 用 LangChain 的 custom event 送出篩選過程（`tools/search_progress.py`），
+  `astream` 轉成 `{"type": "search", …}`：抽出的條件、全部課程經過硬性限制與每個條件後剩幾門（`SearchDiag.funnel`，
+  時間條件先算，只供顯示，檢索本身仍一次套用所有條件）、放寬了哪項、怎麼排序。
 - 課號格式由 `tools/course_code.py` 統一定義。115-1 有 133 門課的科目代號含大寫字母（例如 `ZU1850001`、`044M01001`），
   PR #12 之前解析、補學期、志願序查表都只收數字，這些課拿不到候選卡片。
 - 前端點課程卡片時呼叫 `GET /api/courses/{course_id}`（`tools/course_info.py`）：格式不對回 400、找不到回 404、

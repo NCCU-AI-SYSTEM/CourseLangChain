@@ -105,7 +105,7 @@ def test_stream_fabricated_course_id_replaced() -> None:
     assert event["status"] == "replaced" and event["message"]
     assert {"code": "unknown_course_id", "course": "1151999999999"} in event["issues"]
     # 順序:候選課卡片 → 文字 → validation
-    kinds = [x["type"] if isinstance(x, dict) else "text" for x in items if not (isinstance(x, dict) and x.get("type") == "status")]
+    kinds = [x["type"] if isinstance(x, dict) else "text" for x in items if not (isinstance(x, dict) and x.get("type") in ("status", "progress"))]
     assert kinds == ["courses", "text", "validation"]
 
 

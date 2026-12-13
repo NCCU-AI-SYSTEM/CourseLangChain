@@ -96,6 +96,10 @@ class SearchDiag:
     alone       per condition dimension, how many meet that one alone
     steps       (dimension relaxed, courses left) in ladder order; empty when nothing was relaxed.
                 Never filled when the hard filters leave nothing: no condition is to blame then.
+    funnel      (dimension, courses left) with the conditions applied one after another in FUNNEL_ORDER,
+                counted like full (so the last count is full); for the progress display, not the search
+    scope       courses the counts above start from when that is not after_hard (a named course's
+                own classes); None otherwise
     """
     total: int = 0
     hard: list[tuple[str, int]] = field(default_factory=list)
@@ -103,6 +107,24 @@ class SearchDiag:
     full: int = 0
     alone: dict[str, int] = field(default_factory=dict)
     steps: list[tuple[str, int]] = field(default_factory=list)
+    funnel: list[tuple[str, int]] = field(default_factory=list)
+    scope: int | None = None
+
+
+# The order the progress display narrows the list in (time first, as students say it). Display only:
+# the search applies every condition at once and relaxes in RELAX_ORDER.
+FUNNEL_ORDER = ["weekday", "slot", "hour_range", "course_lang", "point", "kind", "kind_ge", "lmt_kind", "unit",
+                ASSESSMENT]
+
+
+def _funnel(scope: np.ndarray, by_dim: dict[str, np.ndarray], dims: list[str]) -> list[tuple[str, int]]:
+    """Courses left in scope after each condition, applied one after another; unknown dimensions last."""
+    order = [d for d in FUNNEL_ORDER if d in dims] + [d for d in dims if d not in FUNNEL_ORDER]
+    left, out = scope.copy(), []
+    for d in order:
+        left &= by_dim[d]
+        out.append((d, int(left.sum())))
+    return out
 
 
 @dataclass
@@ -216,7 +238,9 @@ class V4Search:
         active = list(dims)
         counted = pool(scope, active)
         diag = SearchDiag(total=len(self.cat), after_hard=int(base.sum()), full=int(counted.sum()),
-                          alone={d: int((scope & by_dim[d]).sum()) for d in dims})
+                          alone={d: int((scope & by_dim[d]).sum()) for d in dims},
+                          funnel=_funnel(scope, by_dim, dims),
+                          scope=None if scope is base else int(scope.sum()))
         relaxed: list[str] = []
         while base.any() and counted.sum() < min_pool:
             d = next((x for x in RELAX_ORDER if x in active), None)
