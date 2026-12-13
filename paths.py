@@ -109,6 +109,25 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 # 仍能列出 40 個可用模型。寫死的話，換一把金鑰就壞。
 OPENAI_MODEL = os.getenv("OPENAI_MODEL")
 
+# Brain Agent 的 thinking(OpenAI 相容 API 的 reasoning_effort)。空白 = 不送這個參數,端點用它自己的預設
+# (gemma4 在 Ollama 上預設會 thinking)。none 關掉 thinking,回得快很多,輸出 token 也少。
+# 只影響 Brain,規劃器不讀這個。
+BRAIN_REASONING_EFFORTS = ("none", "low", "medium", "high")
+
+
+def _brain_reasoning_effort() -> str | None:
+    raw = (os.getenv("BRAIN_REASONING_EFFORT") or "").strip().lower()
+    if not raw:
+        return None
+    if raw not in BRAIN_REASONING_EFFORTS:
+        # 打錯字時寧可開機失敗:靜靜退回預設,會讓人以為已經關了 thinking
+        raise RuntimeError(
+            f"BRAIN_REASONING_EFFORT={raw!r} 不是 {', '.join(BRAIN_REASONING_EFFORTS)} 之一(留空 = 不送)")
+    return raw
+
+
+BRAIN_REASONING_EFFORT = _brain_reasoning_effort()
+
 # ── External MCP tools (env) ─────────────────────────────────────────────────
 
 # 使用者本人的 NCCU Moodle(Daniel 維護的 nccu-moodle-mcp,例如 http://localhost:3033/mcp)。

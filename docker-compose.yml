@@ -39,6 +39,8 @@ services:
       OPENAI_BASE_URL: ${DOCKER_OPENAI_BASE_URL:-http://host.docker.internal:4000/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
+      # Brain 的 thinking:空白不送 reasoning_effort(端點預設),none 關掉(paths.py)
+      BRAIN_REASONING_EFFORT: ${BRAIN_REASONING_EFFORT:-}
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       # 課程檢索(paths.py、course_search/)。規劃器預設走上面同一個端點。
