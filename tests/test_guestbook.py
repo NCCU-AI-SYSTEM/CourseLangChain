@@ -176,6 +176,18 @@ def test_admin_token_unset_is_always_forbidden_and_failures_lock_out():
     assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": "x"}).status_code == 403            # 來源不明不鎖
 
 
+def test_fullwidth_punctuation_is_kept_but_still_filtered():
+    c, clock, _ = _client()
+    assert _post(c, "謝謝，加油！！！").status_code == 200
+    assert c.get("/api/guestbook").json()["items"][0]["text"] == "謝謝，加油！！！"
+    clock.now += 31
+    assert _post(c, "ｈｔｔｐｓ：／／ｅｖｉｌ．ｃｏｍ", sid="fw1", ip="198.51.100.8").status_code == 400    # 全形網址
+    clock.now += 31
+    assert _post(c, "ＦＵＣＫ", sid="fw2", ip="198.51.100.9").status_code == 400                      # 全形髒話
+    clock.now += 31
+    assert _post(c, "＜script＞", sid="fw3", ip="198.51.100.10").status_code == 400
+
+
 def test_false_positives_and_odd_input():
     c, clock, _ = _client()
     ok = ["I read the document.", "grapes are good", "sky's the limit", "他媽媽很棒", "我是老二", "防詐騙很重要", "1//2", "GG", "好用 :)"]
