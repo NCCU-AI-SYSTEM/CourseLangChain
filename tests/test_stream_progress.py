@@ -14,6 +14,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 import main
+from agents import progress_phrases
 from agents import stream_progress as progress
 from course_search.condition_result import ConditionResult
 from course_search.pipeline import Config, SearchDiag, V4Search
@@ -93,16 +94,18 @@ def test_brain_state_asks_ps_with_the_key_and_never_raises():
 
 # ── 工具與中間文字的句子 ───────────────────────────────────────────────────────
 
-def test_tool_lines_summarise_arguments_without_tool_names():
-    labels = {"my_schedule_tool": "正在更新你的課表…"}
+def test_tool_lines_are_sentences_without_tool_names():
+    labels = {"some_mcp_tool": "正在查 Moodle…"}
     q = progress.tool_text("retrieve_tool", {"input": {"query": "星期三下午英文授課", "config": {}}}, labels)
-    assert q == "準備查詢課程：「星期三下午英文授課」"
-    long = progress.tool_text("retrieve_tool", {"input": {"query": "很" * 50}}, labels)
-    assert len(long) < 45 and long.endswith("…」")
-    assert progress.tool_text("course_info_tool", {"input": {"course_ids": "a,b,c"}}, labels) == "正在讀 3 門課的課程資料…"
+    assert q in progress_phrases.READING
+    info = progress.tool_text("course_info_tool", {"input": {"course_ids": "1151703001001", "fields": "grading"}},
+                              labels, {"1151703001001": "統計學"})
+    assert "「統計學」" in info and "評分方式" in info
     assert "5 門候選課" in progress.tool_text("schedule_tool", {"input": {"course_ids": "1,2,3,4,5"}}, labels)
-    assert progress.tool_text("my_schedule_tool", {}, labels) == "正在更新你的課表…"
-    assert progress.tool_text("some_mcp_tool", {}, labels) is None
+    assert progress.tool_text("my_schedule_tool", {"input": {"action": "view"}}, labels) in (
+        "正在看你目前排了哪些課…", "正在打開你的課表看看…")
+    assert progress.tool_text("some_mcp_tool", {}, labels) == "正在查 Moodle…"
+    assert progress.tool_text("unknown_tool", {}, labels) is None
 
 
 def test_tool_done_lines():
@@ -178,6 +181,8 @@ def _turn(name: str = retrieve_tool.name, output: str = RETRIEVE_OUT) -> list[di
         _brain_start(),
         _brain_end("我先查星期三的機器學習課。", [call]),
         {"event": "on_tool_start", "name": name, "run_id": "r1", "data": {"input": {"query": "星期三的機器學習"}}},
+        {"event": "on_custom_event", "name": search_progress.PLAN_EVENT, "run_id": "r1",
+         "data": {"text": "正在找星期三的機器學習相關的課…"}},
         {"event": "on_custom_event", "name": search_progress.SEARCH_EVENT, "run_id": "r1", "data": SEARCH},
         {"event": "on_tool_end", "name": name, "run_id": "r1", "data": {"output": output}},
         _brain_start(),
@@ -215,13 +220,13 @@ def _kinds(items: list) -> list[str]:
 
 def test_warm_model_turn_order():
     items = _collect(_graph(_turn()), progress.LOADED)
-    assert _kinds(items) == ["progress:thinking", "progress:note", "status", "progress:tool", "search",
-                             "courses", "progress:tool_done", "progress:thinking", "text"]
+    assert _kinds(items) == ["progress:thinking", "progress:note", "status", "progress:tool", "progress:tool",
+                             "search", "courses", "progress:tool_done", "progress:thinking", "text"]
     progress_texts = [x["text"] for x in items if isinstance(x, dict) and x.get("type") == "progress"]
-    assert progress_texts == [progress.FIRST_THOUGHT, "我先查星期三的機器學習課。", "準備查詢課程：「星期三的機器學習」",
-                              "找到 2 門候選課", progress.NEXT_THOUGHT]
-    (tool_line,) = [x for x in items if isinstance(x, dict) and x.get("stage") == "tool"]
-    assert tool_line["course"] is True
+    assert progress_texts == [progress.FIRST_THOUGHT, "我先查星期三的機器學習課。", progress_phrases.READING[0],
+                              "正在找星期三的機器學習相關的課…", "找到 2 門候選課", progress.NEXT_THOUGHT]
+    tool_lines = [x for x in items if isinstance(x, dict) and x.get("stage") == "tool"]
+    assert all(x["course"] is True for x in tool_lines)
     (search,) = [x for x in items if isinstance(x, dict) and x.get("type") == "search"]
     assert search == {"type": "search", **SEARCH}
 
@@ -319,6 +324,17 @@ def test_search_event_text():
     assert "weekday" not in str(ev) and "course_lang" not in str(ev) and "identity" not in str(ev)
 
 
+def test_search_event_says_a_weekday_bound_time_once():
+    """The rules give 週三下午 as slot and as weekday: the funnel and the chips show 星期三 13–18 點 once."""
+    slot = [{"weekday": [3], "hour_range": [13, 18]}]
+    plan = Plan(cond=ConditionResult(must={"weekday": [3], "slot": slot, "course_lang": ["英語"]}))
+    diag = SearchDiag(total=2813, after_hard=2813, full=71,
+                      funnel=[("weekday", 611), ("slot", 331), ("course_lang", 71)])
+    ev = search_progress.search_event(SimpleNamespace(plan=plan, diag=diag, hits=[]), 10)
+    assert [s["left"] for s in ev["funnel"]] == [2813, 331, 71]
+    assert [c["label"] for c in ev["conditions"]] == ["星期與時段", "授課語言"]
+
+
 def test_search_event_reaches_astream_events_as_a_custom_event():
     plan = Plan(need="統計")
     result = SimpleNamespace(plan=plan, diag=SearchDiag(total=5, after_hard=5, full=5), hits=[])
@@ -336,6 +352,21 @@ def test_search_event_reaches_astream_events_as_a_custom_event():
     custom = [e for e in events if e["event"] == "on_custom_event"]
     assert len(custom) == 1 and custom[0]["name"] == search_progress.SEARCH_EVENT
     assert custom[0]["data"]["funnel"] == [{"text": "全部課程", "left": 5}]
+
+
+def test_plan_sentence_reaches_astream_events():
+    @tool("fake_plan")
+    def fake_plan(query: str) -> str:
+        """fake"""
+        search_progress.emit_plan(Plan(need="機器學習", cond=ConditionResult(must={"weekday": [3]})))
+        return "ok"
+
+    async def go():
+        return [e async for e in fake_plan.astream_events({"query": "x"}, version="v2")]
+
+    custom = [e for e in asyncio.run(go()) if e["event"] == "on_custom_event"]
+    assert len(custom) == 1 and custom[0]["name"] == search_progress.PLAN_EVENT
+    assert "機器學習" in custom[0]["data"]["text"] and "星期三" in custom[0]["data"]["text"]
 
 
 def test_emit_outside_a_run_is_silent():

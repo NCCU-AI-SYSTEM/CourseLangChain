@@ -238,7 +238,7 @@ class CourseSearch:
         return plan
 
     def query(self, text: str, top_k: int = 10, profile: dict | None = None,
-              planned: Plan | None = None) -> Result:
+              planned: Plan | None = None, on_plan=None) -> Result:
         """profile: CourseLangChain's de-identified session profile, or None (no identity filter).
         planned: the plan from an earlier attempt at this request; skips the planner.
 
@@ -248,6 +248,13 @@ class CourseSearch:
         # 統計課 is a topic: no named lookup, no premise check (production 2026/12/07)
         plan = vet_named(plan, text, self.named_keys)
         plan, guess = resolve_teacher(plan, self.teacher_set, text)
+        # the progress display (tools.search_progress); never fails the search. Not again for a retry with
+        # the same plan (GPU failure answered on the CPU): the student already saw the line.
+        if on_plan is not None and planned is None:
+            try:
+                on_plan(plan)
+            except Exception:  # noqa: BLE001
+                logger.warning("on_plan callback failed", exc_info=True)
         premise = None
         if nothing_but_the_teacher(plan):
             # 周一騰老師的課: with no such teacher this term there is nothing to search by. Searching would
