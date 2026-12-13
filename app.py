@@ -84,6 +84,10 @@ app = FastAPI(lifespan=lifespan)
 # GlitchTip); see observability/middleware.py for why not app.exception_handler(Exception).
 app.add_middleware(RequestContextMiddleware)
 
+# 專題展留言板（GUESTBOOK=on 才有；展後刪 routers/guestbook.py 與這兩行）
+from routers.guestbook import router as guestbook_router  # noqa: E402
+app.include_router(guestbook_router)
+
 
 public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
 secret_key = os.getenv("LANGFUSE_SECRET_KEY")

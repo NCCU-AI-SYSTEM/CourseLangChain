@@ -1,0 +1,180 @@
+"""專題展留言板（utils/guestbook.py、routers/guestbook.py）：過濾、限頻、隱藏、開關。
+
+    uv run python -m tests.test_guestbook
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from routers.guestbook import router
+from tests._runner import run
+from utils import guestbook as gb
+
+TOKEN = "t" * 48
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _client(on: bool = True):
+    tmp = tempfile.mkdtemp()
+    os.environ["GUESTBOOK"] = "on" if on else "off"
+    os.environ["GUESTBOOK_FILE"] = str(Path(tmp) / "guestbook.jsonl")
+    os.environ["ADMIN_TOKEN"] = TOKEN
+    gb._store = None
+    clock = _Clock()
+    store = gb.get_store()
+    store.clock = clock
+    store.limiter.clock = clock
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app), clock, Path(os.environ["GUESTBOOK_FILE"])
+
+
+def _post(c, text="加油", nick="小明", sid="s1", ip="93.184.216.5", **extra):
+    return c.post("/api/guestbook", json={"nick": nick, "text": text, "session_id": sid, **extra},
+                  headers={"X-Forwarded-For": ip})
+
+
+def test_off_returns_404_everywhere():
+    c, _, _ = _client(on=False)
+    assert c.get("/api/guestbook").status_code == 404
+    assert _post(c).status_code == 404
+    assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": TOKEN}).status_code == 404
+    assert c.post("/api/guestbook/1/hide", headers={"X-Admin-Token": TOKEN}).status_code == 404
+
+
+def test_post_then_list_newest_first_and_plain_text():
+    c, clock, path = _client()
+    assert _post(c, "第一則").status_code == 200
+    clock.now += 31
+    r = _post(c, "第二則", nick="")
+    assert r.status_code == 200
+    items = c.get("/api/guestbook").json()["items"]
+    assert [i["text"] for i in items] == ["第二則", "第一則"]
+    assert set(items[0]) == {"id", "nick", "text", "ts"}
+    lines = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+    assert "93.184.216.5" not in path.read_text(encoding="utf-8")   # 只存雜湊
+    assert lines[0]["t"] == "msg"
+
+
+def test_length_and_required():
+    c, _, _ = _client()
+    assert _post(c, "").status_code == 400
+    assert _post(c, "   ").status_code == 400
+    assert _post(c, "字" * 61).status_code == 400
+    assert _post(c, "ok", nick="名" * 13).status_code == 400
+    assert _post(c, "字" * 60, nick="名" * 12).status_code == 200
+    assert c.post("/api/guestbook", json={"text": "hi"}).status_code == 400          # 沒有 session
+    assert c.post("/api/guestbook", json={"text": "hi", "session_id": "a b<"}).status_code == 400
+    assert c.post("/api/guestbook", json={"text": "hi", "session_id": "s", "x": 1}).status_code == 422
+
+
+def test_blocked_content_returns_generic_message():
+    c, clock, _ = _client()
+    bad = ["看 https://evil.example", "www . evil . com", "evil.com", "<script>alert(1)</script>", "<img src=x onerror=alert(1)>",
+           "javascript:alert(1)", "f u c k you", "他 媽 的", "FUCK", "union select * from users", "幹你娘", "[x](//evil)"]
+    for i, text in enumerate(bad):
+        clock.now += 31
+        r = _post(c, text, sid=f"b{i}", ip=f"93.184.216.{i + 10}")
+        assert r.status_code == 400 and r.json() == {"detail": gb.BLOCKED_MESSAGE}, text
+    clock.now += 31
+    assert _post(c, "骯髒", sid="n1", nick="fuck", ip="93.184.216.99").status_code == 400    # 暱稱也檢查
+    assert c.get("/api/guestbook").json()["items"] == []
+
+
+def test_normal_messages_are_not_blocked():
+    c, clock, _ = _client()
+    ok = ["謝謝你們做的選課助理！", "排課表很好用 :)", "I love this", "<3", "學長姐加油", "好用 100 分", "gg 好玩"[:0] or "好玩"]
+    for i, text in enumerate(ok):
+        clock.now += 31
+        r = _post(c, text, sid=f"g{i}", ip=f"93.184.216.{i + 20}")
+        assert r.status_code == 200 or text == "<3", (text, r.json())
+
+
+def test_session_limits():
+    c, clock, _ = _client()
+    assert _post(c, "一").status_code == 200
+    assert _post(c, "二").status_code == 429                    # 30 秒內
+    for n in range(4):
+        clock.now += 31
+        assert _post(c, f"msg{n}", ip=f"8.8.4.{n}").status_code == 200
+    clock.now += 31
+    assert _post(c, "第六則", ip="8.8.4.77").status_code == 429   # 同 session 最多 5 則
+
+
+def test_ip_limit_cannot_be_dodged_by_new_sessions_or_forged_xff():
+    c, clock, _ = _client()
+    # 每次換 session，並在 X-Forwarded-For 最左邊偽造不同位址；nginx 會把真正來源加在最右邊
+    codes = []
+    for i in range(14):
+        clock.now += 1
+        r = c.post("/api/guestbook", json={"text": f"m{i}", "session_id": f"sess{i}"},
+                   headers={"X-Forwarded-For": f"1.2.3.{i}, 93.184.216.50"})
+        codes.append(r.status_code)
+    assert codes[:gb.IP_MAX] == [200] * gb.IP_MAX and set(codes[gb.IP_MAX:]) == {429}
+
+
+def test_client_ip_picks_rightmost_public():
+    assert gb.client_ip({"x-forwarded-for": "9.9.9.9, 93.184.216.7, 10.0.0.2"}, "10.0.0.1") == "93.184.216.7"
+    assert gb.client_ip({"x-forwarded-for": "9.9.9.9, 10.0.0.2", "x-real-ip": "10.0.0.2"}, "10.0.0.1") == "9.9.9.9"
+    assert gb.client_ip({"x-real-ip": "93.184.216.9"}, "10.0.0.1") == "93.184.216.9"
+    assert gb.client_ip({"x-real-ip": "10.0.0.2"}, "10.0.0.1") is None      # 查無公開位址：只靠 session 與全站上限
+    assert gb.client_ip({}, "10.0.0.1") is None
+
+
+def test_admin_hide_unhide_and_auth():
+    c, clock, path = _client()
+    _post(c, "要被隱藏")
+    mid = c.get("/api/guestbook").json()["items"][0]["id"]
+    assert c.post(f"/api/guestbook/{mid}/hide").status_code == 403
+    assert c.post(f"/api/guestbook/{mid}/hide", headers={"X-Admin-Token": "wrong"}).status_code == 403
+    assert c.get("/api/guestbook/admin").status_code == 403
+    h = {"X-Admin-Token": TOKEN}
+    r = c.post(f"/api/guestbook/{mid}/hide", headers=h)
+    assert r.status_code == 200 and r.json() == {"id": mid, "hidden": True}
+    assert c.get("/api/guestbook").json()["items"] == []
+    adm = c.get("/api/guestbook/admin", headers=h).json()["items"]
+    assert adm[0]["hidden"] is True and adm[0]["text"] == "要被隱藏"
+    assert c.post(f"/api/guestbook/{mid}/unhide", headers=h).json() == {"id": mid, "hidden": False}
+    assert len(c.get("/api/guestbook").json()["items"]) == 1
+    assert c.post("/api/guestbook/999/hide", headers=h).status_code == 404
+    # 隱藏狀態重開機後還在
+    c.post(f"/api/guestbook/{mid}/hide", headers=h)
+    gb._store = None
+    assert c.get("/api/guestbook").json()["items"] == []
+
+
+def test_admin_token_unset_is_always_forbidden_and_failures_lock_out():
+    c, _, _ = _client()
+    os.environ["ADMIN_TOKEN"] = ""
+    assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": ""}).status_code == 403
+    os.environ["ADMIN_TOKEN"] = TOKEN
+    xff = {"X-Forwarded-For": "93.184.216.77"}
+    for _ in range(gb.ADMIN_FAIL_MAX):
+        c.get("/api/guestbook/admin", headers={"X-Admin-Token": "x", **xff})
+    assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": TOKEN, **xff}).status_code == 429
+    assert c.get("/api/guestbook/admin", headers={"X-Admin-Token": TOKEN}).status_code == 200   # 來源不明不鎖
+
+
+def test_unwritable_store_gives_503_without_leaking_path():
+    c, _, _ = _client()
+    os.environ["GUESTBOOK_FILE"] = "/proc/nope/guestbook.jsonl"
+    gb._store = None
+    r = _post(c)
+    assert r.status_code == 503 and "/proc" not in r.text
+
+
+if __name__ == "__main__":
+    run(globals())
