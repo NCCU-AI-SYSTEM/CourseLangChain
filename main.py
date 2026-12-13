@@ -546,8 +546,12 @@ class CourseLangGraph:
                     if status:
                         yield {"type": "status", "text": status}
                     labels = {**_TOOL_STATUS, **({name: status} if status else {})}
-                    _remember_names(names, event.get("data"))
-                    line = progress.tool_text(name, event.get("data"), labels, names, tool_calls)
+                    try:
+                        _remember_names(names, event.get("data"))
+                        line = progress.tool_text(name, event.get("data"), labels, names, tool_calls)
+                    except Exception as e:  # noqa: BLE001 - a display bug must not end the answer
+                        logger.warning("progress line skipped (bug, %s) for %s", type(e).__name__, name)
+                        line = labels.get(name)
                     tool_calls += 1
                     if line:
                         # course:前端的等待語可以說在翻課程資料;其他工具(Moodle、修課紀錄…)用中性的句子

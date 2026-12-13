@@ -248,7 +248,9 @@ class CourseSearch:
         # 統計課 is a topic: no named lookup, no premise check (production 2026/12/07)
         plan = vet_named(plan, text, self.named_keys)
         plan, guess = resolve_teacher(plan, self.teacher_set, text)
-        if on_plan is not None:   # the progress display (tools.search_progress); never fails the search
+        # the progress display (tools.search_progress); never fails the search. Not again for a retry with
+        # the same plan (GPU failure answered on the CPU): the student already saw the line.
+        if on_plan is not None and planned is None:
             try:
                 on_plan(plan)
             except Exception:  # noqa: BLE001

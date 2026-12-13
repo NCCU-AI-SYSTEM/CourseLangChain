@@ -154,6 +154,29 @@ def test_query_can_reuse_the_plan_of_an_earlier_attempt():
     assert result.plan.need == "個體經濟學"
 
 
+def test_on_plan_sees_the_plan_once_and_cannot_break_the_search():
+    """The progress display's hook (tools.search_progress.emit_plan): called after the planner, not again
+    for a retry with the same plan, and a failing hook still returns the result."""
+    import course_search.engine as E
+    from course_search.planner import Plan
+
+    orig = E.plan_open
+    seen = []
+    try:
+        eng = _engine_with_planner()
+        result = eng.query("統計學", on_plan=seen.append)
+        assert [p.need for p in seen] == ["統計學"] and result.plan.need == "統計學"
+
+        def boom(plan):
+            raise ValueError("display bug")
+
+        assert eng.query("統計學", on_plan=boom).plan.need == "統計學"
+        eng.query("統計學", planned=Plan(need="統計學"), on_plan=seen.append)
+        assert len(seen) == 1
+    finally:
+        E.plan_open = orig
+
+
 def test_cpu_twin_shares_the_release_runs_on_cpu_and_does_not_rerank():
     import numpy as np
 

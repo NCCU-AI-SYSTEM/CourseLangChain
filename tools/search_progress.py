@@ -27,6 +27,12 @@ def _short(text: str) -> str:
     return text if len(text) <= _TEXT_MAX else text[: _TEXT_MAX - 1] + "…"
 
 
+def _covered_by_slot(dims: list[str]) -> set[str]:
+    """The rules give a weekday-bound time as slot and also as weekday (and hour_range); slot says both, so
+    the display shows it once (星期三 13–18 點, not 星期三 then 星期三 13–18 點)."""
+    return {"weekday", "hour_range"} if "slot" in dims else set()
+
+
 def _label(dim: str) -> str:
     from tools.retrieve import _RELAX_ZH
 
@@ -41,6 +47,7 @@ def _conditions(plan) -> list[dict]:
         return []
     out = []
     dims = list(dict.fromkeys([*plan.cond.must, *plan.cond.must_not]))
+    dims = [d for d in dims if d not in _covered_by_slot(dims)]
     if plan.assess_must or plan.assess_not:
         dims.append("assessment")
     for dim in dims:
@@ -69,7 +76,10 @@ def _funnel(plan, diag) -> list[dict]:
     out += [{"text": _HARD_TEXT.get(name, "其他限制"), "left": n} for name, n in diag.hard]
     if diag.scope is not None and plan is not None and plan.named_course:
         out.append({"text": f"指名課程 {_short(plan.named_course)}", "left": diag.scope})
+    covered = _covered_by_slot([d for d, _ in diag.funnel])
     for dim, n in diag.funnel:
+        if dim in covered:
+            continue
         out.append({"text": _short(_dim_want(plan, dim)) or _label(dim), "left": n})
     return out
 

@@ -324,6 +324,17 @@ def test_search_event_text():
     assert "weekday" not in str(ev) and "course_lang" not in str(ev) and "identity" not in str(ev)
 
 
+def test_search_event_says_a_weekday_bound_time_once():
+    """The rules give 週三下午 as slot and as weekday: the funnel and the chips show 星期三 13–18 點 once."""
+    slot = [{"weekday": [3], "hour_range": [13, 18]}]
+    plan = Plan(cond=ConditionResult(must={"weekday": [3], "slot": slot, "course_lang": ["英語"]}))
+    diag = SearchDiag(total=2813, after_hard=2813, full=71,
+                      funnel=[("weekday", 611), ("slot", 331), ("course_lang", 71)])
+    ev = search_progress.search_event(SimpleNamespace(plan=plan, diag=diag, hits=[]), 10)
+    assert [s["left"] for s in ev["funnel"]] == [2813, 331, 71]
+    assert [c["label"] for c in ev["conditions"]] == ["星期與時段", "授課語言"]
+
+
 def test_search_event_reaches_astream_events_as_a_custom_event():
     plan = Plan(need="統計")
     result = SimpleNamespace(plan=plan, diag=SearchDiag(total=5, after_hard=5, full=5), hits=[])

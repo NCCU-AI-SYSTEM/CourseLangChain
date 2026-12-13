@@ -85,7 +85,6 @@ COURSE_TOOLS = frozenset({"retrieve_tool", "course_info_tool", "schedule_tool"})
 FIRST_THOUGHT = "正在理解你的問題…"
 NEXT_THOUGHT = "正在看剛拿到的資料，想下一步…"
 _NOTE_MAX = 60
-_ARG_MAX = 30
 
 
 def thinking_text(call_index: int) -> str:
@@ -97,11 +96,6 @@ def _clip(text: str, n: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= n else text[: n - 1] + "…"
 
-
-def _count_ids(value: object) -> int:
-    if isinstance(value, list):
-        return len([v for v in value if str(v).strip()])
-    return len([v for v in re.split(r"[,，、\s]+", str(value or "")) if v])
 
 
 def _args(data: object) -> dict:
@@ -127,7 +121,7 @@ def tool_text(name: str, data: object, labels: dict[str, str], names: dict[str, 
     if name == "my_schedule_tool":
         return say.my_schedule(args, names, n)
     if name == "preference_order_tool":
-        return say.preference(args, n)
+        return say.preference(args, names, n)
     if name == "user_profile_tool":
         return say.profile(n)
     return labels.get(name)
