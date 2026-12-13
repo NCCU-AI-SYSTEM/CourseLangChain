@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1.17-labs
 ARG BASE_IMAGE=python:3.13-slim
 
+# The only place the uv version is written; the stages below copy or mount it from here.
+FROM ghcr.io/astral-sh/uv:0.13.15 AS uv
+
 FROM $BASE_IMAGE AS base
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -45,7 +48,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         # useful tools
         git vim wget curl ca-certificates build-essential tmux
 
-COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /uvx /bin/
+COPY --from=uv /uv /uvx /bin/
 
 WORKDIR ${PROJECT_PATH}
 
@@ -81,7 +84,7 @@ WORKDIR ${PROJECT_PATH}
 #     gh auth login --with-token < /run/secrets/GIT_AUTH_TOKEN
 # RUN gh auth setup-git
 
-# RUN --mount=from=ghcr.io/astral-sh/uv:0.13.15,source=/uv,target=/bin/uv \
+# RUN --mount=from=uv,source=/uv,target=/bin/uv \
 #     --mount=from=mikefarah/yq:latest,source=/usr/bin/yq,target=/bin/yq \
 #     --mount=type=cache,target=/opt/conda/pkgs \
 #     --mount=type=bind,source=environment.yml,target=${PROJECT_PATH}/environment.yml \
@@ -109,7 +112,7 @@ WORKDIR ${PROJECT_PATH}
 # the build context is copied into this stage, so editing any other file keeps the venv cached.
 # The project is not a package (no build-system), so there is no second sync to install it.
     # uv itself
-RUN --mount=from=ghcr.io/astral-sh/uv:0.13.15,source=/uv,target=/bin/uv \
+RUN --mount=from=uv,source=/uv,target=/bin/uv \
     # Project files
     --mount=type=bind,source=pyproject.toml,target=${PROJECT_PATH}/pyproject.toml \
     --mount=type=bind,source=uv.lock,target=${PROJECT_PATH}/uv.lock \
@@ -124,7 +127,7 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.13.15,source=/uv,target=/bin/uv \
 # (RTX 50 series is sm_120 and needs CUDA 12.8 or newer). Versions come from what uv just
 # installed, so they follow uv.lock.
 ARG TORCH_CUDA=""
-RUN --mount=from=ghcr.io/astral-sh/uv:0.13.15,source=/uv,target=/bin/uv \
+RUN --mount=from=uv,source=/uv,target=/bin/uv \
     --mount=type=cache,target=${UV_CACHE_DIR},uid=${APP_UID},gid=${APP_UID} \
     if [ -n "$TORCH_CUDA" ]; then \
       TV=$(${VENV_PATH}/bin/python -c "import torch; print(torch.__version__.split('+')[0])") && \
